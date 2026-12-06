@@ -1,12 +1,14 @@
 # Image Inspector — Acceptance Criteria
 
+Status: Phase 0 (revision 1).
+
 General criteria for **every** phase (G):
 
 - G-1: All automated tests for the phase are executed. The real command and output summary are recorded in `docs/phases/PHASE_N.md`.
 - G-2: `ruff` and `mypy` pass on the changed code (when relevant tooling exists, from Phase 1 on).
 - G-3: The phase documentation is written: scope delivered, decisions, deviations, known limitations, how to run its tests.
 - G-4: One separate commit (or a clearly grouped set) per phase on the development branch. No secrets in git.
-- G-5: No paid AI API, no AGPL/GPL runtime dependency, no runtime model download introduced.
+- G-5: No paid AI API, no AGPL/GPL runtime dependency, no runtime model download introduced. No dependency or model added without a verified licence entry (TD-17).
 - G-6: Any user-visible numbers produced in the phase use ASCII digits only.
 - G-7: The owner explicitly approves before the next phase starts.
 
@@ -17,42 +19,56 @@ General criteria for **every** phase (G):
 - [ ] The 8 documents exist in `docs/` and are consistent with each other.
 - [ ] Open questions are listed for the owner.
 - [ ] No code, no dependency installation, no model download, no VPS changes.
+- [ ] Revision 1 corrections applied: worker timeout/termination design, logical-order bidi handling, OCR model claims treated as hypotheses, classifier weight licensing, raw vs normalised text, pseudonymous statistics with retention.
 
 ## Phase 1 — Foundation
 
 - [ ] The package skeleton matches ARCHITECTURE §4 (or the deviations are documented).
 - [ ] `config.py` loads from env, rejects invalid values with clear errors, and the tests cover defaults and validation failures.
-- [ ] The bot token is read from env/secret, never printed. A test asserts the token value never appears in log output.
-- [ ] The logging redaction filter is tested: message text, OCR text and raw user IDs do not appear in logs.
-- [ ] Temp file manager: job dirs are created only under the configured root. Path-escape attempts are rejected (tested). Cleanup runs on both success and exception (tested). The sweeper removes stale dirs (tested).
-- [ ] `normalize_digits`: all 20 Persian/Arabic-Indic digits map to ASCII. A property test shows every non-digit code point is unchanged, the function is idempotent, and Persian words with ZWNJ are preserved.
+- [ ] `BOT_TOKEN` and `PSEUDONYM_KEY` are read from env/secret and never printed. A test asserts that neither value appears in log output.
+- [ ] `pseudonym.py`: HMAC-SHA256 user key. The same ID gives the same key, different keys give different results, and the raw ID never appears in the output (tested). The documentation calls it pseudonymous, not anonymous.
+- [ ] The logging redaction filter is tested: message text, captions, filenames, OCR text and raw user IDs do not appear in logs.
+- [ ] Temp file manager: job and worker-scratch dirs are created only under the configured root. Path-escape attempts are rejected (tested). Cleanup runs on both success and exception (tested). The sweeper removes stale dirs (tested).
+- [ ] `normalize_digits`: all 20 Persian/Arabic-Indic digits map to ASCII. A property test shows every non-digit code point is unchanged (including ZWNJ, ZWJ, `ي`, `ك`, `٫`, `٪`) and the function is idempotent.
 - [ ] `docker build` succeeds. The container runs as non-root and starts a placeholder entrypoint that validates the config.
-- [ ] `THIRD_PARTY_LICENSES.md` exists. Wheel availability for Python 3.12 + the OCR runtime on the target CPU architecture is verified and recorded.
+- [ ] `THIRD_PARTY_LICENSES.md` exists with exact versions and licences. Wheel availability for Python 3.12 + each candidate OCR runtime on the target CPU architecture is verified and recorded.
 
 ## Phase 2 — Bot core
 
 - [ ] `/start`, `/help`, `/settings`, `/stats` respond in Persian (tested with mocked Telegram).
-- [ ] Settings persist in SQLite and survive a restart.
+- [ ] Settings persist in SQLite (keyed by `user_key`) and survive a restart.
 - [ ] Photo and image-document messages are accepted. Non-image content is rejected politely.
 - [ ] Oversized files are rejected *before* download (tested via `file_size`).
 - [ ] Invalid, corrupt and decompression-bomb files are rejected with the correct Persian message (fixtures tested).
 - [ ] EXIF orientation is applied and metadata is stripped (tested with a fixture that carries orientation and GPS tags).
 - [ ] Per-user rate limit and single active job are enforced. The global queue is bounded and overflow is rejected with a message (tested).
-- [ ] The stub pipeline runs in the process pool. A timeout kills and replaces the worker and cleans the temp dir (tested).
-- [ ] After N success and failure jobs the temp root is empty (tested).
+- [ ] **Worker supervision** (tested with stub workers):
+  - [ ] Workers are started with the `spawn` context and each leads its own process group.
+  - [ ] A job that blocks inside native code (not interruptible from Python) is terminated at its deadline. Afterwards the worker PID **and every PID in its process group, including a child process the stub started**, no longer exist.
+  - [ ] After termination, the job dir and the worker scratch dir are deleted, and a replacement worker reaches `READY`. The replacement starts only after the old worker is confirmed dead.
+  - [ ] A job running on another worker at the same time completes normally (no pool-wide failure).
+  - [ ] A worker crash (abrupt exit) fails only its own job, is cleaned up and is replaced.
+  - [ ] Exceeding the RSS cap triggers the termination sequence.
+  - [ ] If the bot process is killed, the workers exit (parent-death signal) (tested on Linux).
+  - [ ] Graceful shutdown leaves no worker processes and empty temp dirs.
+- [ ] After N success, failure, timeout and crash jobs, the temp root is empty (tested).
+- [ ] **Storage privacy**: a schema test asserts that no table has columns for image data, OCR text, message text, filenames, Telegram file IDs or raw user IDs, and that `events` has no image class.
+- [ ] **Retention**: pruning deletes rows older than the configured retention for each table (tested with a fake clock). The "delete my data" action removes the user's settings, daily usage and events rows (tested).
 - [ ] Users never see stack traces. A correlation ID is shown on errors.
 
 ## Phase 3 — OCR
 
-- [ ] A benchmark report exists comparing the candidate engines: CER and WER for Persian, English and mixed sets, p50/p95 latency, peak RSS. The primary engine choice is justified.
-- [ ] **Quantitative targets on the clean printed synthetic set** (rendered at ≥ 24 px text height): Persian CER ≤ 5%, English CER ≤ 3%. On the moderately degraded set the results are reported, with no hard gate. The targets will be revisited if the benchmark shows them unrealistic, with owner approval.
-- [ ] Output text is in Unicode logical order: tests with known Persian, English and mixed strings pass.
-- [ ] Reading order: on multi-line and two-column Persian fixtures, the extracted order matches the expected order.
+- [ ] **Model registry**: every benchmarked model has a complete `MANIFEST.json` entry (exact name, version, source, SHA-256, code licence, weight licence, usage restrictions, redistribution terms, conversion provenance). The build verifies checksums.
+- [ ] **Persian capability check**: for each candidate recognition model, the dictionary inspection result (Persian-specific letters, Persian digits, ZWNJ handling) is recorded. The Arabic-script-for-Persian hypothesis is confirmed or rejected by data.
+- [ ] **Benchmark report** comparing RapidOCR/ONNX, PaddleOCR and Tesseract (any of them may be excluded only with a recorded reason, for example an unavailable model or a licence problem). It reports Persian CER and WER, English CER and WER, mixed-text CER, p50/p95 latency and peak RSS, on clean and degraded sets. The selected engine is justified from these numbers and approved by the owner.
+- [ ] **Quantitative targets on the clean printed synthetic set** (text rendered at ≥ 24 px height): Persian CER ≤ 5%, English CER ≤ 3%. On the degraded set the results are reported, with no hard gate. If the benchmark shows a target is unrealistic, a change requires owner approval.
+- [ ] **Output order**: for the selected engine, the output-order fixture suite (pure Persian, Persian + ASCII/Persian digits, Persian + English words, punctuation, ZWNJ) matches the ground truth code point by code point. The code base contains no generic string or character reversal (review checklist item, plus a test of the layout stage on mixed lines).
+- [ ] **Raw text preservation**: a test confirms that `text_raw` equals the engine output exactly (no substitution, digit conversion, Unicode normalisation or inserted control characters).
+- [ ] Reading order: on multi-line and two-column Persian fixtures, the extracted line/block order matches the expected order.
 - [ ] Each line has a bounding box and a confidence. Low-confidence and unreadable regions are produced on degraded fixtures.
 - [ ] An image without text produces "no text detected" (not an error).
 - [ ] Rotated (90/180/270) fixtures are corrected before recognition.
-- [ ] No post-correction or dictionary substitution is applied. A test confirms the engine output passes through unchanged except for the documented normalisations.
-- [ ] Model files are pinned, their checksums verified at build time, and no network access is needed at runtime (tested with the network disabled in the container).
+- [ ] No runtime network access is needed (tested with the network disabled in the container).
 
 ## Phase 4 — Quality analysis
 
@@ -64,40 +80,50 @@ General criteria for **every** phase (G):
 
 ## Phase 5 — Classification
 
-- [ ] The rule-based classifier works with no ML model present.
-- [ ] Evaluation on a labelled set (≥ 10 images per class where feasible, synthetic or real): confusion matrix and per-class accuracy are reported. Top-1 accuracy is reported for the rules mode and the ML mode.
+- [ ] The rule-based classifier passes its tests in an environment **without any ML model or ML runtime installed**.
+- [ ] Evaluation on a labelled set (≥ 10 images per class where feasible, synthetic or real): confusion matrix and per-class accuracy are reported for rules mode (and ML mode, if a checkpoint was cleared).
 - [ ] Low-confidence results return "other/uncertain" (tested).
 - [ ] If the ML model fails to load, the classifier falls back to rules automatically (tested).
-- [ ] The RAM and latency added by ML mode are measured and recorded.
+- [ ] **If an ML checkpoint is proposed**: its code licence, weight licence, usage restrictions (model card/AUP), redistribution terms and conversion provenance are verified from primary sources, recorded in `MANIFEST.json`, and approved by the owner *before* it is included in the image. Otherwise ML mode is not shipped, and this is recorded.
+- [ ] The RAM and latency added by ML mode (if shipped) are measured and recorded.
 
 ## Phase 6 — Report engine
 
 - [ ] Quality and readability scores are deterministic for given metrics, bounded to 0-100, and monotonic in each penalty (property tests).
 - [ ] Readability is N/A when no text exists.
 - [ ] Every score lists its top contributing factors.
-- [ ] **No Persian or Arabic-Indic digit appears in any rendered report** (tested across all snapshot fixtures, including OCR text containing Persian digits).
+- [ ] **No Persian or Arabic-Indic digit appears in any rendered report or in `text_norm`** (tested across all snapshot fixtures, including OCR text containing Persian digits).
+- [ ] **Text representations**:
+  - [ ] `text_norm` differs from `text_raw` only at positions covered by enabled rules N1–N4 (a character-level diff test).
+  - [ ] N4 (Yeh/Kaf) fires only when enabled.
+  - [ ] `text_raw` is never modified.
+  - [ ] ZWNJ and all uncovered characters are preserved (property test).
+- [ ] **Bidi**:
+  - [ ] Tests assert that no directional control characters (U+200E, U+200F, U+202A–U+202E, U+2066–U+2069) appear in `text_raw`, `text_norm`, the extracted-text section of the report or the TXT attachment.
+  - [ ] Template text contains only the marks chosen from the rendering test.
+  - [ ] Logical order of extracted text is unchanged from the OCR stage to the delivered message and the TXT (code-point equality test).
+- [ ] **Telegram rendering test** (manual, documented with screenshots): Telegram Android, iOS, Desktop and Web (at least those available to the owner/dev, minimum 2), covering Persian with ASCII numbers, percentages, scores like `87/100`, dates like `1405/09/15`, embedded English words, and lines starting with a number or a Latin word. Problems found are fixed or recorded.
 - [ ] HTML escaping: OCR text containing `<`, `>`, `&` renders safely (tested).
 - [ ] Messages ≤ 4096 characters each. Long text produces a `.txt` attachment (tested at the threshold boundaries).
 - [ ] Uncertain text is visibly marked. The "OCR confidence is not accuracy" wording is present.
 - [ ] Snapshot tests for short and full reports, for a document, a photo without text, and a severely degraded image.
-- [ ] Manual check on at least 2 Telegram clients that the RTL layout and the numbers display correctly (screenshots in the phase doc).
 
 ## Phase 7 — Integration and testing
 
-- [ ] End-to-end tests (mocked Telegram → real pipeline → report) pass for every image category.
+- [ ] End-to-end tests (mocked Telegram → real supervised workers → report) pass for every image category.
 - [ ] A real-image campaign across all categories (owner-supplied, non-sensitive) has its results documented, including failures.
-- [ ] Performance measured on a machine matching the target VPS tier: p50/p95 latency, peak RSS per worker, cold start time. Targets from NFR-PERF are met, or the deviations are documented and approved.
-- [ ] A soak test of ≥ 200 sequential jobs shows no unbounded RSS growth, and the temp dir is empty afterwards.
-- [ ] Privacy audit: a log scan finds no OCR text or message content. Failure-path tests leave no files.
+- [ ] Performance measured on a machine matching the target VPS tier: p50/p95 latency, peak RSS per worker, cold start and worker-replacement time. Targets from NFR-PERF are met, or the deviations are documented and approved.
+- [ ] A soak test of ≥ 200 sequential jobs, including induced timeouts and crashes, shows no unbounded RSS growth, **no surviving orphan processes** (process count back to baseline), and an empty temp dir afterwards.
+- [ ] Privacy audit: a log scan finds no OCR text, message content or filenames. A database scan finds only allowed fields. Failure-path tests leave no files.
 - [ ] Every known bug is fixed or tracked with severity.
 
 ## Phase 8 — Production deployment (only with explicit authorisation)
 
 - [ ] Pre-flight report of the VPS (read-only inspection) is approved by the owner before any change.
-- [ ] Deployed as an isolated Compose project with resource limits. No other service's config, ports or volumes are modified.
+- [ ] Deployed as an isolated Compose project with `init: true`, `mem_limit`, `cpus`, `pids_limit`. No other service's config, ports or volumes are modified.
 - [ ] Container: non-root, read-only rootfs (except the data/tmp volumes), `no-new-privileges`, no published ports.
-- [ ] The secret does not appear in the image layers (`docker history` / scan checked) or in the logs.
+- [ ] Secrets do not appear in the image layers (`docker history` / scan checked) or in the logs.
 - [ ] Image vulnerability scan results are recorded, with no unaddressed critical findings.
-- [ ] Health check is green. A restart-on-failure test passes. A backup and restore of SQLite is tested.
-- [ ] Production smoke test: `/start` plus 3 image types processed successfully on the live bot.
-- [ ] `DEPLOYMENT.md`, `OPERATIONS.md` and `USER_GUIDE_FA.md` are complete.
+- [ ] Health check is green. A restart-on-failure test passes. A backup and restore of SQLite is tested. Backup rotation matches the documented retention.
+- [ ] Production smoke test: `/start` plus 3 image types processed successfully on the live bot. After the test, no worker processes beyond the configured count exist.
+- [ ] `DEPLOYMENT.md`, `OPERATIONS.md` and `USER_GUIDE_FA.md` are complete. The user guide states the privacy and retention policy (pseudonymous statistics, retention periods, how to delete one's data).

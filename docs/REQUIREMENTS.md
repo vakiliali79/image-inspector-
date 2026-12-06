@@ -1,6 +1,6 @@
 # Image Inspector — Requirements
 
-Status: Phase 0. IDs are referenced by `ACCEPTANCE_CRITERIA.md` and `ROADMAP.md`.
+Status: Phase 0 (revision 1). IDs are referenced by `ACCEPTANCE_CRITERIA.md` and `ROADMAP.md`.
 Priority: **M** = must, **S** = should, **C** = could (v1 if time and resources allow).
 
 ---
@@ -13,8 +13,8 @@ Priority: **M** = must, **S** = should, **C** = could (v1 if time and resources 
 |---|---|---|
 | FR-BOT-01 | `/start` shows a Persian welcome message that explains capabilities and how to send images (recommends sending as a file). | M |
 | FR-BOT-02 | `/help` shows Persian usage help: supported formats, size limit, tips for good photos, privacy statement. | M |
-| FR-BOT-03 | `/settings` lets the user change per-user preferences with inline buttons: report detail level (short/full), whether to always attach a TXT file, and whether to include the low-confidence text list. | M |
-| FR-BOT-04 | `/stats` shows the user's own anonymous usage counters (images processed, average processing time). The admin additionally sees global counters. No image content appears. | M |
+| FR-BOT-03 | `/settings` lets the user change per-user preferences with inline buttons: report detail level (short/full), whether to always attach a TXT file, and whether to include the low-confidence text list. It also offers a "حذف داده‌های من" (delete my data) action (FR-ADM-04). | M |
+| FR-BOT-04 | `/stats` shows the user's own usage counters, stored under a pseudonymous key (images processed, average processing time, within the retention window). The admin additionally sees global counters. No image content appears. | M |
 | FR-BOT-05 | Accept images sent as Telegram *photo* and as *document* (file) with an image MIME type. | M |
 | FR-BOT-06 | When a compressed photo is received, tell the user that sending as a file gives better OCR. | S |
 | FR-BOT-07 | Show a processing status (a "در حال پردازش…" message, edited when finished, plus the `upload_document`/`typing` chat action). | M |
@@ -37,14 +37,14 @@ Priority: **M** = must, **S** = should, **C** = could (v1 if time and resources 
 | FR-IN-04 | Enforce a maximum pixel count to prevent decompression bombs (default 40 MP), and a minimum size (for example 32×32). | M |
 | FR-IN-05 | Apply the EXIF orientation, then remove all metadata (including GPS) from the working copy. | M |
 | FR-IN-06 | Save temporary files only under a dedicated temp directory, with server-generated random names (never user-supplied names). | M |
-| FR-IN-07 | Delete temporary files in a `finally` path. A periodic sweeper also removes leftovers older than N minutes. | M |
+| FR-IN-07 | The bot process owns each job dir and deletes it after the worker has returned a result or has been confirmed dead (never while a worker may still write to it), including on timeout and crash paths. A startup and periodic sweeper also removes leftovers older than N minutes. | M |
 | FR-IN-08 | Downscale very large images to a working resolution for analysis (configurable, for example a 2560 px long side for OCR), while quality metrics account for the original resolution. | M |
 
 ### 1.3 OCR (FR-OCR)
 
 | ID | Requirement | Pri |
 |---|---|---|
-| FR-OCR-01 | Recognise printed Persian text. | M |
+| FR-OCR-01 | Recognise printed Persian text. The capability of any candidate model is verified by measurement in Phase 3, never assumed (see FR-OCR-19). | M |
 | FR-OCR-02 | Recognise printed English text. | M |
 | FR-OCR-03 | Handle mixed Persian/English images, and mixed lines where feasible. | M |
 | FR-OCR-04 | Detect text lines with bounding boxes (quadrilaterals). | M |
@@ -55,11 +55,14 @@ Priority: **M** = must, **S** = should, **C** = could (v1 if time and resources 
 | FR-OCR-09 | Detect regions that look like text but cannot be read (detected but recognition failed or confidence is very low) and report them as unreadable, with location. | M |
 | FR-OCR-10 | Never substitute, autocomplete or "fix" words. Output only what the engine recognised, with marks on uncertain parts. | M |
 | FR-OCR-11 | Keep the text in its original language. No translation. | M |
-| FR-OCR-12 | Keep text in Unicode *logical* order. Correct any visual-order (reversed) output from the engine. | M |
+| FR-OCR-12 | All stored and produced text is in Unicode *logical* order. Visual ordering is left to the Telegram client. No component reverses strings, words or characters as a generic RTL fix. An engine whose output is not in logical order is not selected unless a verified, owner-approved visual-to-logical conversion passes the full fixture suite (ARCHITECTURE §6.3). | M |
 | FR-OCR-13 | Detect page and text orientation (0/90/180/270) and correct it before recognition. | S |
 | FR-OCR-14 | Basic table detection (ruled grids) and row/column text grouping. | C |
 | FR-OCR-15 | Best-effort handwriting recognition, always reported as low confidence. | C |
 | FR-OCR-16 | When no text is detected, say so clearly. Do not treat it as an error. | M |
+| FR-OCR-17 | Each line has two representations: `text_raw` (exact engine output, never modified: no character substitution, digit conversion, Unicode normalisation or inserted control characters) and `text_norm` (derived by the documented rules N0–N4 only; ARCHITECTURE §6.4). | M |
+| FR-OCR-18 | `text_norm` preserves ZWNJ (U+200C) and every code point not covered by an enabled, documented rule. Arabic Yeh/Kaf → Persian Yeh/Kaf (N4) is optional and never applied to `text_raw`. | M |
+| FR-OCR-19 | Model selection is based on the Phase 3 benchmark (Persian CER/WER, English CER/WER, latency, peak RSS) and on a complete, verified model registry entry (exact name, version, source, checksum, licences, restrictions; TECHNICAL_DECISIONS TD-17). | M |
 
 ### 1.4 Image quality inspection (FR-QA)
 
@@ -90,7 +93,8 @@ Each check produces: `name`, `severity` (none/low/medium/high), `region` (whole 
 | FR-CLS-01 | Classify into: document, identity document, invoice, receipt, screenshot, poster/advertisement, handwritten note, table, chart/diagram, product photo, natural photo, other. | M |
 | FR-CLS-02 | Give a confidence for the top class, plus up to 2 alternatives when they are close. | M |
 | FR-CLS-03 | A rule-based classifier (OCR layout, colour statistics, keywords) is always available as a fallback. | M |
-| FR-CLS-04 | An optional local ML classifier (zero-shot image-text model) can be switched on in configuration when the VPS has enough resources. | S |
+| FR-CLS-04 | An optional local ML classifier (zero-shot image-text model) can be switched on in configuration when the VPS has enough resources, **only** if its exact checkpoint passed verification of code licence, weight licence, usage restrictions and redistribution terms (TD-05). | S |
+| FR-CLS-06 | The rules-based classifier works independently, with no ML model or ML runtime installed. | M |
 | FR-CLS-05 | Below a confidence threshold, report "uncertain / other" instead of forcing a label. | M |
 
 ### 1.6 Scoring and report (FR-REP)
@@ -104,18 +108,23 @@ Each check produces: `name`, `severity` (none/low/medium/high), `region` (whole 
 | FR-REP-05 | Every score shows its main contributing factors (explainable). | M |
 | FR-REP-06 | Wording keeps OCR confidence separate from transcription accuracy. | M |
 | FR-REP-07 | The report is in Persian and RTL-friendly. | M |
-| FR-REP-08 | **All digits in the report are ASCII `0-9`**, including numbers taken from OCR text in the normalised view. | M |
-| FR-REP-09 | Digit normalisation maps U+06F0–U+06F9 (Persian) and U+0660–U+0669 (Arabic-Indic) to U+0030–U+0039, and leaves every other character unchanged. | M |
-| FR-REP-10 | Normalise `٪` (U+066A) to `%` in report-generated numbers. Whether to normalise `٫`/`٬` (Arabic decimal and thousands separators) in OCR text is a configuration decision; default: decimal `٫` → `.`. | M |
+| FR-REP-08 | **All digits in the report and in `text_norm` are ASCII `0-9`**, including numbers taken from OCR text. | M |
+| FR-REP-09 | Digit normalisation (rule N1, mandatory) maps U+06F0–U+06F9 (Persian) and U+0660–U+0669 (Arabic-Indic) to U+0030–U+0039, and leaves every other character unchanged. It is never applied to `text_raw`. | M |
+| FR-REP-10 | Report-generated numbers always use `%` and `.`. In `text_norm`, the Arabic separators `٫`/`٬` (rule N2) and the Arabic percent sign `٪` (rule N3) are converted only if enabled (proposed default: on; owner decision). | M |
 | FR-REP-11 | Escape all user/OCR text for Telegram HTML parse mode. | M |
 | FR-REP-12 | Mark uncertain OCR text visibly (for example wrap it in `⟦…⟧` or list it under a "نامطمئن" section). | M |
+| FR-REP-13 | The report and the TXT attachment show `text_norm`. A clearly labelled raw section in the TXT is optional (default off; owner decision). | M |
+| FR-REP-14 | Directional marks (RLM/LRM or isolates) appear only in generated report template text, never in extracted text or the TXT attachment. | M |
 
 ### 1.7 Admin and stats (FR-ADM)
 
 | ID | Requirement | Pri |
 |---|---|---|
-| FR-ADM-01 | SQLite stores only: user ID (or a salted hash), settings, counters, timestamps, durations, image class, error codes. No images, no OCR text. | M |
+| FR-ADM-01 | SQLite stores only: a pseudonymous user key (`HMAC-SHA256(secret key, user ID)`), settings, counters, timestamps, durations, status and error codes, and image-class counts in *global* aggregates only. It never stores image content, OCR text (raw or normalised), Telegram message text or captions, original filenames, Telegram file IDs, metadata, or raw user IDs (ARCHITECTURE §5.2). | M |
 | FR-ADM-02 | Health check endpoint or command for monitoring (Phase 8). | S |
+| FR-ADM-03 | Retention is enforced by automatic pruning. Proposed defaults (configurable, owner to confirm): events 30 days; per-user daily usage 90 days; user settings until deletion or 365 days inactive; global daily stats 365 days; logs 14 days; backups 7 daily copies. | M |
+| FR-ADM-04 | A user can delete their own settings, usage counters and events immediately (FR-BOT-03). | M |
+| FR-ADM-05 | Documentation and UI describe the stored statistics as **pseudonymous**, never as anonymous. | M |
 
 ---
 
@@ -126,7 +135,7 @@ Each check produces: `name`, `severity` (none/low/medium/high), `region` (whole 
 | ID | Requirement |
 |---|---|
 | NFR-LIC-01 | No paid AI/OCR/vision APIs at runtime. No outbound calls during inference. |
-| NFR-LIC-02 | Every runtime dependency and model has a verified permissive licence (Apache-2.0, MIT, BSD, HPND). **No AGPL/GPL runtime dependencies** (for example no Ultralytics YOLO, no PyMuPDF). |
+| NFR-LIC-02 | Every runtime dependency and model has a verified permissive licence (Apache-2.0, MIT, BSD, HPND). For models, the code licence, the weight licence, the usage restrictions and the redistribution terms are verified separately for the exact file. **No AGPL/GPL runtime dependencies** (for example no Ultralytics YOLO, no PyMuPDF). |
 | NFR-LIC-03 | A licence inventory (`THIRD_PARTY_LICENSES.md`) is kept up to date from Phase 1. |
 
 ### 2.2 Performance and resources (NFR-PERF)
@@ -139,9 +148,10 @@ Targets are provisional. They will be confirmed against the real VPS specs and m
 | NFR-PERF-02 | Target p50 processing time ≤ 10 s and p95 ≤ 30 s for a typical 12 MP document photo on the *recommended* VPS tier. |
 | NFR-PERF-03 | Peak RSS of the analysis worker ≤ 1.5 GB (standard tier) or ≤ 3 GB (with the ML classifier). |
 | NFR-PERF-04 | Bounded concurrency: N analysis workers (default 1), bounded queue (default 10). Excess requests are politely rejected. |
-| NFR-PERF-05 | Per-image hard timeout (default 60 s), after which the job is cancelled and cleaned up. |
+| NFR-PERF-05 | Per-image hard timeout (default 60 s), enforced by the supervisor killing the worker's whole process group (SIGTERM, grace, SIGKILL), confirming exit, then cleaning up and replacing the worker. Cancelling an asyncio/executor future does not count as enforcement (ARCHITECTURE §11). |
 | NFR-PERF-06 | Models are loaded once per worker, not per request. |
 | NFR-PERF-07 | The Telegram event loop is never blocked by CPU-bound work. |
+| NFR-PERF-08 | A timed-out or crashed job leaves no running process (including child processes) and no temp files behind, and does not affect jobs on other workers. |
 
 ### 2.3 Privacy and security (NFR-SEC)
 
@@ -149,13 +159,14 @@ Targets are provisional. They will be confirmed against the real VPS specs and m
 |---|---|
 | NFR-SEC-01 | Original images and OCR text are not stored permanently. Temp files are deleted after each job. |
 | NFR-SEC-02 | The bot token comes from an environment variable or a Docker secret. It is never committed or logged. `.env` is git-ignored. |
-| NFR-SEC-03 | Logs contain no image content, no OCR text, no file names from users, and no message text. User IDs are pseudonymised (salted hash) in logs. |
+| NFR-SEC-03 | Logs contain no image content, no OCR text, no file names from users, and no message text or captions. User IDs appear only as the pseudonymous HMAC key. Pseudonymised data is still treated as personal data. |
 | NFR-SEC-04 | Path traversal is impossible: there are no user-controlled paths, and all paths are resolved and checked to be under the temp root. |
 | NFR-SEC-05 | Containers run as a non-root user with a read-only root filesystem except temp/data volumes, and `no-new-privileges`. |
 | NFR-SEC-06 | Size, pixel, rate and concurrency limits are enforced (see FR-IN, FR-BOT-13, NFR-PERF-04). |
 | NFR-SEC-07 | No inbound ports are needed (long polling) unless webhooks are chosen later. |
 | NFR-SEC-08 | Dependencies are pinned with hashes, and an image vulnerability scan runs in Phase 8. |
 | NFR-SEC-09 | Internal exceptions are logged with a correlation ID. The user sees only a generic message and that ID. |
+| NFR-SEC-10 | `PSEUDONYM_KEY` is a secret (env/Docker secret), never stored in the database, logs or image. |
 
 ### 2.4 Reliability and operability (NFR-OPS)
 
@@ -183,7 +194,7 @@ Targets are provisional. They will be confirmed against the real VPS specs and m
 |---|---|
 | NFR-L10N-01 | All user-facing strings are Persian and kept in one message catalogue module. |
 | NFR-L10N-02 | ASCII digits everywhere in output (see FR-REP-08). |
-| NFR-L10N-03 | Mixed RTL/LTR fragments (numbers, English words, percentages) render correctly in Telegram clients. Unicode bidi marks (RLM U+200F / LRM U+200E) are used where needed, and their use is tested. |
+| NFR-L10N-03 | Mixed RTL/LTR fragments (numbers, English words, percentages) render correctly in Telegram clients. Directional marks are presentation-only (FR-REP-14). Rendering is verified manually on several Telegram clients, and logical-order preservation is verified by automated tests. No bidi library is introduced without verified licence and compatibility. |
 
 ---
 

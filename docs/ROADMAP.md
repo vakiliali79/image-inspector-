@@ -17,6 +17,8 @@ Effort estimates are rough working-session sizes, not calendar promises.
 ## Phase 0 — Vision and technical planning ✅ (this phase)
 
 Deliverables: `PROJECT_VISION.md`, `REQUIREMENTS.md`, `ARCHITECTURE.md`, `ROADMAP.md`, `TECHNICAL_DECISIONS.md`, `RISK_REGISTER.md`, `ACCEPTANCE_CRITERIA.md`, `VPS_REQUIREMENTS.md`.
+Revision 1 (documentation only) corrected: the worker timeout/termination design, bidirectional text handling, OCR model claims (now hypotheses to benchmark), classifier weight licensing, raw vs normalised text, and pseudonymous statistics with retention.
+
 Exit: owner reviews the documents, answers the open questions, and approves Phase 1.
 
 ## Phase 1 — Project foundation (size: S)
@@ -24,8 +26,8 @@ Exit: owner reviews the documents, answers the open questions, and approves Phas
 Scope:
 - Repository layout (`image_inspector/` package skeleton per ARCHITECTURE §4), `pyproject.toml`, lockfile, ruff/mypy/pytest config, pre-commit.
 - `config.py` (pydantic-settings) with all limits and defaults. `.env.example`, `.gitignore`, secrets handling.
-- `logging_setup.py`: JSON logs, correlation IDs, redaction filter, user-ID hashing.
-- `security/tempfiles.py`: job directories under a fixed root, safe path resolution, guaranteed cleanup, sweeper.
+- `logging_setup.py`: JSON logs, correlation IDs, redaction filter. `security/pseudonym.py`: HMAC-SHA256 user key (pseudonymous).
+- `security/tempfiles.py`: job and worker-scratch directories under a fixed root, safe path resolution, guaranteed cleanup, sweeper.
 - `report/digits.py`: the digit normaliser. It is foundational, so it is built and tested here even though the report engine comes in Phase 6.
 - Dockerfile (multi-stage skeleton, non-root) and `compose.yaml` for local development. No models yet.
 - `THIRD_PARTY_LICENSES.md`, plus verification of cp312 wheel availability for the chosen OCR runtime on the target architecture.
@@ -40,16 +42,18 @@ Scope:
 - `/start`, `/help`, `/settings` (inline keyboard), `/stats`, all with Persian strings in `messages_fa.py`.
 - Access control (allow-list/admins), rate limiting, per-user single job, bounded queue with position feedback.
 - Photo and image-document reception, size pre-check, streamed download, `security/validation.py` (magic bytes, decode, pixel limits, EXIF transpose, metadata strip).
-- Process-pool executor wiring with a **stub pipeline** that returns basic image metadata, to prove the end-to-end flow, timeouts and cleanup.
-- SQLite storage for settings and counters.
+- `WorkerSupervisor` with dedicated `spawn` worker processes (process groups, parent-death signal, deadline → SIGTERM/SIGKILL of the group → confirmed exit → cleanup → replacement, RSS cap, recycling), running a **stub pipeline** that returns basic image metadata, to prove the end-to-end flow, timeouts, crash handling and cleanup.
+- SQLite storage for settings and pseudonymous counters, retention pruning, and the "delete my data" action.
 - Error boundary with Persian messages and correlation IDs.
 
 ## Phase 3 — Persian and English OCR (size: L)
 
 Scope:
 - Build the labelled synthetic + small real benchmark set (Persian, English, mixed; clean and degraded).
-- Benchmark the candidate engines (TD-03) on CER/WER, latency and peak RSS, then pick the primary engine and record the decision.
-- `ocr/` engine adapter(s), orientation handling, script detection, logical-order (bidi) correction.
+- Complete and verify model registry entries (TD-17) for every candidate model. Inspect recognition dictionaries for Persian letters and digits (the Arabic-script-for-Persian hypothesis).
+- Benchmark RapidOCR/ONNX, PaddleOCR and Tesseract (TD-03) on Persian CER/WER, English CER/WER, mixed CER, latency and peak RSS. Pick the engine from the measurements and record the decision with owner approval.
+- Output-order verification fixtures per engine (logical order; no generic reversal).
+- `ocr/` engine adapter(s), orientation handling, script detection, geometric segment ordering, `text_raw` preservation.
 - Layout: line → block grouping, RTL/LTR reading order, basic table grid detection (could-have).
 - Confidence tiers, low-confidence and unreadable region identification.
 - Model files pinned with checksums, fetched in the Docker build stage.
@@ -66,7 +70,8 @@ Scope:
 
 Scope:
 - Rule-based classifier with documented features and lexicons (fa/en).
-- Optional CLIP-ONNX zero-shot classifier behind a flag. Offline export and prompt-embedding precomputation in the Docker build stage.
+- Optional zero-shot ML classifier behind a flag, **only** for a checkpoint whose code licence, weight licence, usage restrictions and redistribution terms are verified and approved. Otherwise ML mode is not shipped.
+- The rules classifier is tested with no ML runtime installed.
 - Fusion logic, uncertainty threshold, fallback when the model is missing.
 - Evaluation on a labelled category set: confusion matrix, latency, RAM. Decision on the default mode per VPS tier.
 
@@ -75,7 +80,8 @@ Scope:
 Scope:
 - Quality score and readability score (ARCHITECTURE §9) with factor explanations.
 - Persian report templates (short/full), bidi handling, HTML escaping, message splitting, TXT attachment.
-- Final digit normalisation pass and Persian text normalisation options (TD-12/TD-13).
+- `text_norm` builder (rules N1–N4; N4 optional), final digit pass over the report, raw/normalised separation tests (TD-12/TD-13).
+- Presentation-only directional marks, chosen from a manual rendering test on several Telegram clients (TD-16).
 - Uncertain-text marking and the "OCR confidence ≠ accuracy" wording.
 - Snapshot tests of rendered reports.
 
@@ -94,7 +100,7 @@ Scope:
 - `compose.prod.yaml`: resource limits, read-only rootfs, tmpfs, health check, restart policy, log rotation.
 - VPS pre-flight: inspect existing services and ports (read-only), confirm free resources, and agree on the install path with the owner.
 - Deploy, smoke test, verify security (non-root, no open ports, secrets not in the image or logs), run an image vulnerability scan.
-- Monitoring (health check, optional alert to the admin chat), SQLite backup job, a log retention policy.
+- Monitoring (health check, optional alert to the admin chat), a SQLite backup job with rotation matching the retention policy, log rotation, `init: true` and `pids_limit`.
 - Final documentation: `DEPLOYMENT.md`, `OPERATIONS.md` (update, rollback, backup and restore), `USER_GUIDE_FA.md`.
 
 ---

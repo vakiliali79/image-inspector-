@@ -1,6 +1,6 @@
 # Image Inspector — VPS Requirements
 
-Status: Phase 0. **The actual VPS specifications are unknown.** The figures below are planning estimates based on typical footprints of the candidate libraries and models. They are **not measurements**. They will be replaced by measured values in Phase 3 (OCR), Phase 5 (classifier) and Phase 7 (full pipeline).
+Status: Phase 0 (revision 1). **The actual VPS specifications are unknown.** The figures below are planning estimates based on typical footprints of the candidate libraries and models. They are **not measurements**. They will be replaced by measured values in Phase 3 (OCR), Phase 5 (classifier) and Phase 7 (full pipeline).
 
 ## 1. Hard prerequisites
 
@@ -26,15 +26,17 @@ curl -sS -o /dev/null -w '%{http_code}\n' https://api.telegram.org   # reachabil
 
 ## 2. Estimated component footprints (planning estimates)
 
+The rows below describe *candidate* components only. No model is selected: exact model names, versions, sizes and licences are verified in Phase 3/5 (TECHNICAL_DECISIONS TD-17), and Persian capability is a hypothesis until measured.
+
 | Component | Disk (image/models) | RAM (resident, per worker) | CPU time per 12 MP image (4 vCPU, rough) |
 |---|---|---|---|
 | Python + aiogram bot process | ~150 MB | ~80-150 MB | negligible |
 | OpenCV-headless + NumPy + Pillow | ~150 MB | ~100-300 MB while processing | 0.3-1.5 s (quality checks) |
-| PP-OCR mobile det + rec models (fa/ar + en) via ONNX Runtime | ~50-100 MB | ~300-700 MB | 2-8 s (depends on text density) |
+| Candidate: small PP-OCR-family det + rec models (Arabic-script rec, Persian capability unverified; + en) via ONNX Runtime | ~50-100 MB | ~300-700 MB | 2-8 s (depends on text density) |
 | Same models via PaddlePaddle runtime | ~0.8-1.2 GB | ~600 MB-1.2 GB | similar or slower |
 | PP-OCR *server* models (higher accuracy) | +100-200 MB | +0.5-1 GB | 2-4× slower than mobile |
 | Tesseract 5 + `fas` + `eng` (best) | ~100-150 MB | ~100-250 MB | 1-5 s |
-| CLIP ViT-B/32 image encoder (ONNX fp32 / int8) | ~350 MB / ~90 MB | ~400-600 MB / ~200-300 MB | 0.2-1 s |
+| Optional zero-shot classifier, CLIP-ViT-B/32-class size (ONNX fp32 / int8); only if a checkpoint passes licence verification | ~350 MB / ~90 MB | ~400-600 MB / ~200-300 MB | 0.2-1 s |
 | SQLite, logs | < 100 MB | negligible | negligible |
 | Docker image total (expected) | **~1.5-3 GB** | — | — |
 
@@ -45,19 +47,19 @@ Concurrency = number of analysis workers. Each worker holds its own copy of the 
 ### Tier L (Lite / minimum viable)
 
 - **2 vCPU (AVX2), 2 GB RAM (+2 GB swap), 15 GB free disk**
-- OCR mobile models via ONNX Runtime, rules-only classifier, 1 worker, queue of 5.
+- Lightest OCR configuration that passes Phase 3 (likely small models via ONNX Runtime, or Tesseract), rules-only classifier, 1 worker (or `WORKER_MODE=per_job` if measurements favour it), queue of 5.
 - Expected latency: roughly 8-25 s per image. Not suitable if other heavy services share the VPS.
 
 ### Tier S (Standard / recommended minimum)
 
 - **2-4 vCPU (AVX2), 4 GB RAM, 20 GB free disk**
-- OCR mobile models (+ optional Tesseract cross-check), rules classifier (+ CLIP int8 if RAM allows), 1 worker, queue of 10.
+- OCR engine selected in Phase 3, rules classifier (+ optional ML classifier if licence-cleared and RAM allows), 1 worker, queue of 10.
 - Expected latency: roughly 5-15 s per image.
 
 ### Tier R (Recommended)
 
 - **4 vCPU (AVX2), 8 GB RAM, 40 GB free SSD**
-- OCR: best engine from the Phase 3 benchmark (possibly server models), CLIP classifier on, 2 workers, queue of 20.
+- OCR: best engine from the Phase 3 benchmark (possibly larger models), optional ML classifier on if licence-cleared, 2 workers, queue of 20.
 - Expected latency: roughly 3-10 s per image. Leaves headroom for other services.
 
 ### Tier P (Comfortable / multi-user)
@@ -72,6 +74,8 @@ Concurrency = number of analysis workers. Each worker holds its own copy of the 
 - Compose limits (`mem_limit`, `cpus`) are set to the budget so the bot cannot starve other VPS services. The values are agreed with the owner in Phase 8.
 - tmpfs for `/tmp/jobs`: size = queue length × max file size × 3 (original + working copies). Example: 10 × 20 MB × 3 ≈ 600 MB. On low-RAM tiers, use a disk volume instead.
 - Swap is a safety net only. Sustained swapping makes OCR unusably slow.
+- Each worker is a separate OS process holding its own models. When a worker is killed (timeout, RSS cap, crash), its replacement is started only after the old process is confirmed dead, so memory is never held twice. Budget for the replacement's model-load time (measured in Phase 7).
+- `pids_limit` in Compose bounds the process count (bot + workers + any helper subprocesses), so a runaway process cannot exhaust host PIDs.
 
 ## 5. Model deployment constraints
 

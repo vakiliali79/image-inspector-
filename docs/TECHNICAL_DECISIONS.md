@@ -1,105 +1,132 @@
 # Image Inspector — Technical Decisions
 
-Status: Phase 0. Each decision has a status:
+Status: Phase 0 (revision 1). Each decision has a status:
 - **Proposed** — the default we will build with unless the owner objects.
-- **To benchmark** — the final choice is made by measurement in the named phase.
+- **To benchmark** — the choice is made by measurement in the named phase. No default is assumed.
+- **To verify** — facts (licences, versions, model contents) must be checked against primary sources before use.
 - **Pending input** — blocked on owner answers (see `PROJECT_VISION.md` §8).
 
-Licence statements reflect the projects' published licences as known at planning time. They will be re-verified against the exact pinned versions in Phase 1 (`THIRD_PARTY_LICENSES.md`). Nothing has been installed or downloaded in Phase 0.
+Licence statements below are planning-time recollections, **not verified facts**. Every dependency and model is verified against the exact pinned version or checkpoint before use (TD-17, `THIRD_PARTY_LICENSES.md`, `models/MANIFEST.json`). Nothing has been installed or downloaded in Phase 0.
 
 ---
 
 ## TD-01 Language runtime: Python 3.12 — Proposed
 
-- **Why**: required by the brief; mature CV/OCR ecosystem; supported by aiogram 3, OpenCV, NumPy 2.x and Pillow.
-- **Risk**: native ML wheels sometimes lag new Python versions. Before Phase 1 is locked, confirm that `paddlepaddle` (or `onnxruntime`) publishes cp312 wheels for the VPS CPU architecture. If it does not, fall back to 3.11 (documented trade-off).
+- **Why**: required by the brief; mature CV/OCR ecosystem.
+- **Risk**: native ML wheels sometimes lag new Python versions. In Phase 1, verify cp312 wheels for every candidate OCR runtime (`onnxruntime`, `paddlepaddle`) on the VPS CPU architecture. If they are missing, the fallback to 3.11 is a documented trade-off that needs owner approval.
+- **Version-specific consequence**: Python 3.12 has no way to terminate a running `ProcessPoolExecutor` task, hence TD-06.
 
-## TD-02 Telegram framework: aiogram 3.x — Proposed
+## TD-02 Telegram framework: aiogram 3.x — Proposed (licence to verify)
 
-- **Licence**: MIT. Actively maintained, asyncio-native, routers, middlewares, FSM, inline keyboards.
-- **Alternatives**: python-telegram-bot v21+ (LGPLv3, also good). Raw Bot API over httpx (too much plumbing).
+- Believed MIT-licensed. Actively maintained, asyncio-native, routers, middlewares, FSM, inline keyboards.
+- **Alternatives**: python-telegram-bot v21+ (believed LGPLv3). Raw Bot API over httpx (too much plumbing).
 - **Mode**: long polling (no inbound port, no TLS certificate). Webhook is a later option.
-- **File size**: the cloud Bot API serves downloads up to 20 MB. A self-hosted `telegram-bot-api` server (Boost licence) raises this, but adds a service. Not in v1 unless the owner requests it.
+- **File size**: the cloud Bot API serves downloads up to 20 MB. A self-hosted `telegram-bot-api` server raises this but adds a service. Not in v1 unless the owner requests it.
 
-## TD-03 OCR engine — To benchmark (Phase 3); proposed default below
+## TD-03 OCR engine — To benchmark (Phase 3); no default selected
 
-The most important decision. Persian is the primary language.
+Persian is the primary language. Persian support of every candidate is a **hypothesis until measured**.
 
-| Candidate | Licence | Persian | CPU footprint | Notes |
+| Candidate | Licence (to verify per version and model) | Persian: hypothesis to test | Footprint (unmeasured estimate) | Notes |
 |---|---|---|---|---|
-| **PaddleOCR (PP-OCR det + Arabic-script rec + English rec)** | Apache-2.0 (code and models) | Via the Arabic-script recognition model (covers Persian letters). Quality on Persian is *unverified* for our data. | Mobile models are small (tens of MB). The PaddlePaddle runtime is heavy (~500 MB+ installed). | Best-in-class detection, angle classifier, layout tools. The PaddleOCR 3.x API changed significantly from 2.x, so pin the version. Historical issue: Arabic output in visual order. |
-| **RapidOCR (PaddleOCR models on ONNX Runtime)** | Apache-2.0; onnxruntime MIT | Same models as above (after ONNX conversion) | Much lighter runtime than PaddlePaddle. Good CPU performance. | Strong option to cut RAM/disk. Must confirm that Arabic/Persian recognition models are available or convertible. |
-| **Tesseract 5 (LSTM) + `fas` + `eng` traineddata** | Apache-2.0 (engine and tessdata) | Dedicated Persian model; decent on clean printed text; weak on photos and layout. | Very light (~100-200 MB RAM) | Needs good binarisation. Gives word-level confidence and good OSD for orientation. Useful as fallback/cross-check. |
-| EasyOCR | Apache-2.0 | Supports `fa` | Requires PyTorch (~1 GB+ RAM/disk) | Heavier, slower on CPU. Not preferred. |
+| **RapidOCR (PP-OCR-family models on ONNX Runtime)** | Code believed Apache-2.0; onnxruntime believed MIT; model licences per file | Whether an Arabic-script recognition model is available for it in ONNX form, and whether it handles Persian, is **unverified** | Lighter runtime than PaddlePaddle | Must confirm which exact model files exist, their origin and their conversion provenance. |
+| **PaddleOCR (PP-OCR det + Arabic-script rec + English rec)** | Code believed Apache-2.0; model licences per file | **Unverified**: an Arabic-script model may lack Persian-specific letters or perform poorly on Persian | PaddlePaddle runtime is large | The PaddleOCR API changed significantly between major versions, so pin the exact version. Output order must be verified (ARCHITECTURE §6.3). |
+| **Tesseract 5 (LSTM) + `fas` + `eng` traineddata** | Engine and tessdata believed Apache-2.0 | A dedicated Persian model exists; quality on photos is **unmeasured** | Light | Benefits from binarisation. Gives word-level confidence and orientation detection. An equal candidate, not just a fallback. |
+| EasyOCR | Believed Apache-2.0 | Lists `fa`; unmeasured | Requires PyTorch (heavy) | Low priority because of the PyTorch footprint. Included only if the other three fail. |
 | Cloud OCR (Google, Azure…) | Paid | — | — | **Forbidden** by requirement. |
 
-**Proposed default**: PP-OCR detection plus Arabic-script and English recognition, served through **RapidOCR/ONNX Runtime if the Persian models work there, otherwise through PaddleOCR itself**, with **Tesseract `fas+eng` as a pluggable secondary engine**. The Phase 3 benchmark (CER/WER on a labelled Persian/English set, latency, peak RSS) picks the primary engine and decides whether a per-line "best of two engines" mode is worth its cost.
+**Before any candidate model is benchmarked**, its model registry entry (TD-17) must be complete. Before it is *selected*, the following must also hold:
+- its character dictionary has been inspected for Persian-specific letters (`پ چ ژ گ ک ی`), Persian digits, and the handling of ZWNJ;
+- its output order has passed the verification of ARCHITECTURE §6.3.
 
-**Persian handwriting**: none of the free CPU options is reliable. It is treated as best effort, always low confidence (see risk R-03).
+**Decision basis (Phase 3 benchmark report)**, measured on the same fixture sets for every candidate:
+- Persian CER and WER, English CER and WER, and mixed-text CER, on both clean and degraded sets;
+- p50/p95 latency per image on a CPU comparable to the target VPS;
+- peak RSS per worker;
+- output-order correctness;
+- licence and redistribution status.
 
-## TD-04 Image processing: OpenCV (headless) + NumPy + Pillow — Proposed
+The final engine, models and any two-engine combination strategy are chosen from these measurements and recorded with the owner's approval.
 
-- `opencv-python-headless` (Apache-2.0 since 4.5): no GUI dependencies, smaller image. NumPy (BSD-3). Pillow (MIT-CMU/HPND) for safe decoding, EXIF and format detection.
-- Possibly scikit-image (BSD-3) for specific metrics. Avoid it if OpenCV suffices (image size).
+**Persian handwriting**: assumed weak for all free CPU options (risk R-03). Best effort only, always low confidence.
 
-## TD-05 Classification — Proposed: rules always; optional CLIP-ONNX
+## TD-04 Image processing: OpenCV (headless) + NumPy + Pillow — Proposed (licences to verify)
 
-| Option | Licence | RAM | Pros | Cons |
-|---|---|---|---|---|
-| **Rule-based (OCR features + colour + layout + keywords)** | own code | ~0 | Explainable, free, good for document subtypes | Weak on photo subtypes |
-| **CLIP ViT-B/32 (OpenAI or LAION/OpenCLIP weights) image encoder in ONNX, zero-shot** | MIT (weights and code, to be verified per checkpoint) | ~300-600 MB | No training, broad categories (photo/poster/chart/screenshot) | Weak on invoice vs receipt; ~0.2-1 s per image on CPU |
-| MobileNetV3/EfficientNet ImageNet classifier | Apache-2.0/BSD | small | Fast | ImageNet labels don't match our classes. Needs fine-tuning data we don't have. |
-| SigLIP / MobileCLIP | Apache-2.0 / Apple custom licence | varies | Better accuracy per FLOP | Licence and ONNX availability need verification. Candidate later. |
-| YOLO (Ultralytics) | **AGPL-3.0** | — | — | **Rejected** (licence). |
+- `opencv-python-headless` (believed Apache-2.0 for 4.5+): no GUI dependencies. NumPy (believed BSD-3). Pillow (believed MIT-CMU/HPND) for safe decoding, EXIF and format detection.
+- scikit-image (believed BSD-3) only if OpenCV is insufficient for a metric.
 
-Decision: ship **rules** in Phase 5 as the guaranteed path. Implement CLIP-ONNX behind a flag, and enable it only on VPS tiers with enough RAM (see `VPS_REQUIREMENTS.md`). PyTorch is not used at runtime: export and embedding precomputation are done offline at image build time in a separate build stage.
+## TD-05 Classification — Proposed: rules always; ML optional, only after checkpoint verification
 
-## TD-06 Concurrency model — Proposed
+- **Rules-based classifier (own code)**: the guaranteed path. It must meet its acceptance criteria with no ML model or ML runtime installed. Default `CLASSIFIER=rules`.
+- **Optional zero-shot ML classifier**: candidates to *evaluate* (none is selected):
+  - CLIP ViT-B/32 weights released by OpenAI;
+  - OpenCLIP checkpoints trained on LAION or other datasets;
+  - SigLIP checkpoints;
+  - MobileCLIP checkpoints.
+- **A code licence does not cover pretrained weights automatically.** For example, the `open_clip` code may be MIT-licensed while individual checkpoints carry their own terms, and model cards can contain use restrictions. As recalled at planning time, OpenAI's CLIP model card describes deployed use cases as out of scope. This must be re-read from the source and assessed.
+- **For each exact checkpoint, verify and record** (TD-17):
+  1. the code licence (training/inference repository);
+  2. the weight licence;
+  3. usage restrictions in the model card, acceptable-use policy or paper;
+  4. redistribution terms (our Docker image contains the weights, and the ONNX export is a derivative);
+  5. training-data notes relevant to deployment;
+  6. exact source URL, version or commit, and SHA-256.
+- If no checkpoint passes, or the owner does not approve, the ML classifier is not built into the image and the product ships with rules only.
+- **Rejected**: YOLO from Ultralytics (believed AGPL-3.0). ImageNet-only classifiers (their label sets don't match our classes, and we have no fine-tuning data).
+- PyTorch is not used at runtime. Any export or prompt-embedding precomputation happens in a separate build stage, and only for a verified checkpoint.
 
-- asyncio bot process + `concurrent.futures.ProcessPoolExecutor` (spawn context), with models loaded in the worker initializer.
-- Rejected for v1: Celery/RQ + Redis (an extra service for a single-VPS bot); threads (GIL and native memory accounting).
-- Limits library threads per worker (`OMP_NUM_THREADS`, `cv2.setNumThreads`, ONNX `intra_op_num_threads`) to avoid oversubscription: worker threads × workers ≤ vCPUs.
+## TD-06 Worker isolation and timeouts — Proposed
+
+- **Chosen**: a custom `WorkerSupervisor` in the bot process, managing N dedicated `spawn`-context worker processes. Each worker leads its own process group and has a parent-death signal. Deadlines are enforced by `SIGTERM` → grace → `SIGKILL` of the whole process group, followed by confirmation of exit, then cleanup, then replacement (full design in ARCHITECTURE §11).
+- **Rejected: `ProcessPoolExecutor` + `asyncio.wait_for`.** On Python 3.12, a timeout cancels only the asyncio wrapper; the running task cannot be cancelled and keeps consuming resources. There is no public API to kill one worker, and an abrupt worker death breaks the whole pool (`BrokenProcessPool`). Python 3.14's `terminate_workers()`/`kill_workers()` are pool-wide and not available on 3.12.
+- **Rejected: threads; `signal.alarm` inside the worker.** Neither can interrupt native code.
+- **Not introduced: third-party pools with timeouts** (for example `pebble`). Licence and compatibility would need verification, and the supervisor is small.
+- **Option**: `WORKER_MODE=per_job` (one fresh process per job) for very-low-RAM tiers, measured in Phase 7.
+- Thread caps per worker (`OMP_NUM_THREADS`, OpenCV/ONNX thread settings) so that worker threads × workers ≤ vCPUs.
+- Celery/RQ + Redis are rejected for v1: an extra service for a single-VPS bot.
 
 ## TD-07 Storage: SQLite via aiosqlite — Proposed
 
-- Holds only settings and aggregate stats. One file in a volume, WAL mode.
-- Postgres is unnecessary at this scale. Migration path: SQLAlchemy Core if needed later.
+- Holds only settings and pseudonymous counters (ARCHITECTURE §5.2). One file in a volume, WAL mode, with pruning jobs for retention.
 
 ## TD-08 Configuration: pydantic-settings — Proposed
 
-- Typed env-var config with validation at startup. Secrets come from env or Docker secrets files. `.env.example` is committed; `.env` is git-ignored.
+- Typed env-var config with validation at startup. Secrets (`BOT_TOKEN`, `PSEUDONYM_KEY`) come from env or Docker secrets files. `.env.example` is committed; `.env` is git-ignored.
 
-## TD-09 Logging: stdlib `logging` + JSON formatter — Proposed
+## TD-09 Logging and pseudonymisation — Proposed
 
-- A redaction filter drops message text and OCR content. User IDs are salted-hashed. Correlation ID per job.
-- `structlog` is an acceptable alternative. Keep dependencies minimal.
+- stdlib `logging` + JSON formatter. A redaction filter drops message text, captions, filenames and OCR content.
+- Users are identified in logs and the database only by `user_key = HMAC-SHA256(PSEUDONYM_KEY, user_id)`. This is **pseudonymous, not anonymous**: the key holder can re-link it, so it is treated as personal data with defined retention (ARCHITECTURE §5.2).
+- Correlation ID per job.
 
 ## TD-10 Packaging and containers — Proposed
 
 - `pyproject.toml`, dependencies locked with `uv` (or `pip-tools`) with hashes.
 - Docker multi-stage build:
-  1. *model stage*: fetch the pinned model files, verify SHA-256, (optional) export/quantise CLIP and precompute prompt embeddings.
-  2. *runtime stage*: `python:3.12-slim-bookworm`, non-root user, only runtime libs (`libgomp1`, `tesseract-ocr` + `fas`/`eng` if the Tesseract engine is enabled).
-- Docker Compose v2 for local and prod, with `mem_limit`/`cpus` set.
-- **Models are baked at build time**, never downloaded at runtime (offline-safe, reproducible, avoids blocked hosts).
+  1. *model stage*: fetch the model files listed in `models/MANIFEST.json` from their recorded sources and **fail the build on SHA-256 mismatch**. Optionally export/quantise a *verified* ML checkpoint.
+  2. *runtime stage*: `python:3.12-slim-bookworm`, non-root user, only the runtime libraries the selected engine needs.
+- Docker Compose v2 with `init: true`, `mem_limit`, `cpus`, `pids_limit`.
+- Models are baked at build time, never downloaded at runtime.
 
 ## TD-11 Testing — Proposed
 
-- `pytest`, `pytest-asyncio`, `hypothesis` (property tests for digit normalisation and bidi), `coverage`.
-- Synthetic test images generated by code: rendered Persian/English text with Pillow and a Vazirmatn font (OFL licence), then programmatically blurred, darkened, rotated, cropped, JPEG-compressed, etc. This gives ground truth for both quality checks and OCR CER.
+- `pytest`, `pytest-asyncio`, `hypothesis` (property tests for digit normalisation, text-representation rules and non-reordering), `coverage`.
+- Synthetic test images generated by code: rendered Persian/English text with Pillow and a Persian font (the font's licence is verified before use; Vazirmatn, believed OFL, is a candidate), programmatically degraded. This gives ground truth for both quality checks and OCR CER/WER, including output-order fixtures.
+- Process-supervision tests use stub workers that block in native code, spawn child processes, crash, or exceed the RSS cap.
 - A small set of real photos supplied by the owner, consented and non-sensitive, kept *outside* git or anonymised.
-- Bot handler tests with mocked Bot API (aiogram test utilities / a fake session).
+- Manual Telegram rendering tests on several clients for bidi presentation.
 
-## TD-12 Digit normalisation — Proposed
+## TD-12 Digit normalisation and text representations — Proposed
 
-- A `str.maketrans` table for U+06F0–U+06F9 and U+0660–U+0669 → `0`–`9`. Applied (a) to every rendered report string as a final pass, and (b) to the normalised OCR text view.
-- `٪` → `%` in report-generated text. Arabic decimal separator `٫` → `.` (configurable).
-- The raw OCR text (in the TXT attachment) has two sections, "normalised" (ASCII digits) and optionally "raw". **Default: normalised only**, to satisfy the numeric rule. Pending owner confirmation.
+- Two representations per line: `text_raw` (engine output, never modified) and `text_norm` (built by documented rules N0–N4). Full definition in ARCHITECTURE §6.4.
+- N1 (digits → ASCII) is mandatory. It uses a `str.maketrans` table for U+06F0–U+06F9 and U+0660–U+0669 only. It is also applied as a final pass over generated report text.
+- N2 (`٫`→`.`, `٬`→`,`) and N3 (`٪`→`%`) are optional, proposed on, pending the owner.
+- The report and the TXT attachment use `text_norm`. A labelled raw section in the TXT is optional, default off, pending the owner. It is the only place non-ASCII digits could appear, and it is not part of the report or the normalised text.
 
-## TD-13 Persian text normalisation — Pending input
+## TD-13 Persian letter-form normalisation — Pending input
 
-- Arabic `ي` (U+064A) → Persian `ی` (U+06CC) and `ك` (U+0643) → `ک` (U+06A9). Recognisers trained on Arabic often output the Arabic forms. This changes code points, not words, but it is still a transformation. Default proposal: apply it in the normalised view; do not apply it in the raw view.
-- Preserve ZWNJ (U+200C). Do not use a full NLP normaliser such as hazm in the default path, because it rewrites spacing and characters too aggressively for a "never alter text" rule.
+- N4: Arabic `ي` (U+064A) → `ی` (U+06CC) and `ك` (U+0643) → `ک` (U+06A9). **Optional, default off** until the owner decides. Applies only to `text_norm`, never to `text_raw`.
+- No other character is changed. ZWNJ (U+200C) and every code point not covered by an enabled rule are preserved. No NFC/NFKC normalisation. No NLP normaliser (for example hazm) in the text path, because such tools rewrite spacing and characters.
 
 ## TD-14 Report delivery — Proposed
 
@@ -111,7 +138,37 @@ Decision: ship **rules** in Phase 5 as the guaranteed path. Implement CLIP-ONNX 
 | Rejected | Reason |
 |---|---|
 | Any paid/cloud AI API | Hard requirement |
-| AGPL/GPL runtime deps (Ultralytics, PyMuPDF, Ghostscript bindings) | Licence risk for a hosted service |
-| PyTorch at runtime | RAM/disk cost on a CPU VPS. ONNX Runtime covers our needs. |
-| LLM-based "text correction" | Would invent words. Violates FR-OCR-10. |
+| AGPL/GPL runtime deps (for example Ultralytics, PyMuPDF; licences believed AGPL, to be confirmed if ever reconsidered) | Licence risk for a hosted service |
+| PyTorch at runtime | RAM/disk cost on a CPU VPS |
+| LLM, dictionary or spell-check text "correction" | Would invent or alter words. Violates FR-OCR-10 |
 | Runtime model downloads | Reproducibility, offline safety, blocked hosts |
+| Generic string or character reversal as an RTL fix | Corrupts numbers and Latin runs. Violates logical-order handling (TD-16) |
+| `ProcessPoolExecutor` + `asyncio.wait_for` as a timeout mechanism | Cannot stop running native work (TD-06) |
+
+## TD-16 Bidirectional text handling — Proposed
+
+- All stored and produced text is in Unicode logical order. Visual ordering is done by the Telegram client (ARCHITECTURE §6.3).
+- No generic reversal. Engines whose output is not in logical order are not selected unless a verified, owner-approved visual-to-logical conversion (rule N0) passes the full fixture suite.
+- Segments of one line are ordered geometrically, without reordering characters inside segments (ARCHITECTURE §6.2).
+- Directional marks (RLM/LRM, possibly isolates) are inserted only into generated report template text, never into extracted text or the TXT attachment. The exact marks are chosen by the Phase 6 rendering test on Telegram Android, iOS, Desktop and Web.
+- **No bidi library is selected.** Introducing one requires verification of its exact version, licence, Python 3.12 compatibility and maintenance status, plus owner approval.
+
+## TD-17 Model and dependency registry — Proposed
+
+For every model file (OCR detection/recognition/orientation, Tesseract traineddata, optional classifier), the following is recorded in `models/MANIFEST.json` **and verified from primary sources before the model is selected**:
+
+| Field | Example of what is required |
+|---|---|
+| Exact model name | the published model identifier, not a family name |
+| Version | release tag, version number or commit hash |
+| Download source | official URL (project release page, official model host) |
+| SHA-256 | checksum of the exact file; the build fails on mismatch |
+| Code licence | of the repository that publishes and runs the model |
+| Weight licence | of the model file itself (may differ from the code licence) |
+| Usage restrictions | from the model card, acceptable-use policy or paper |
+| Redistribution terms | whether the file may be shipped inside our Docker image |
+| Conversion provenance | for converted models (for example ONNX): who converted it, from what, and how |
+| Character set (OCR rec) | dictionary contents relevant to Persian/English |
+| Verified by / date | the person and date of verification |
+
+Python dependencies are recorded in `THIRD_PARTY_LICENSES.md` with exact version and licence, generated from the lockfile and reviewed by hand for anything unclear.

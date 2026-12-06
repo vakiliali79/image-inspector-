@@ -1,6 +1,6 @@
 # Image Inspector — Project Vision
 
-Status: Phase 0 (planning). No application code exists yet.
+Status: Phase 0 (planning, revision 1). No application code exists yet.
 Date: 2026-12-06
 
 ## 1. One-line summary
@@ -28,7 +28,7 @@ Existing OCR bots mostly dump text. They do not:
 | **Inspector, not just OCR** | Every report combines image type, text, quality problems, readability and advice. |
 | **Honest** | It never invents words. Uncertain text is marked as uncertain. Scores are labelled as estimates. |
 | **Persian-first** | Persian UI, RTL-aware reading order, Persian + English OCR, ASCII digits (0-9) in every number shown. |
-| **Private** | Images and extracted text are processed in temporary storage and deleted. Nothing is sent to third-party AI services. |
+| **Private** | Images and extracted text are processed in temporary storage and deleted. Nothing is sent to third-party AI services. Only pseudonymous, non-content usage counters are kept, for limited periods, and users can delete them. |
 | **Free to run** | No paid APIs. CPU-only inference on the owner's VPS. |
 
 ## 4. Target users
@@ -76,8 +76,10 @@ These decide model tiers and deployment. Answers are needed before Phase 1 is fi
 5. **Expected load**: roughly how many images per day, and how many at the same time?
 6. **Handwriting expectations**: free CPU models are weak on Persian handwriting. Is "best effort, clearly marked as low confidence" acceptable?
 7. **Maximum file size**: the Telegram cloud Bot API allows bots to download files up to 20 MB. Is that enough, or is a self-hosted Bot API server wanted?
-8. **Stats retention**: is it acceptable to keep anonymous aggregate stats (counts, durations, image types; no content) in SQLite?
-9. **Arabic vs Persian letters**: may the *normalised* text convert Arabic `ي`/`ك` to Persian `ی`/`ک`? The raw text would still be kept in the `.txt` file.
+8. **Stats and retention**: is it acceptable to keep *pseudonymous* statistics in SQLite (per-user counters keyed by a secret-key HMAC of the Telegram ID, which the key holder could re-link to the user; plus global counts with no user key; never content)? Are the proposed retention periods acceptable (events 30 days, per-user daily usage 90 days, settings until deleted or 365 days inactive, global stats 365 days, logs 14 days, backups 7 days)?
+9. **Arabic vs Persian letters**: should the normalised text (`text_norm`) convert Arabic `ي`/`ك` to Persian `ی`/`ک` (rule N4)? It is off until you decide. The raw OCR output is never changed either way.
+10. **Raw text in the TXT file**: should the TXT attachment also include a clearly labelled raw OCR section (which may contain Persian digits), or only the normalised text? Proposed default: normalised only.
+11. **Separators and percent sign**: in `text_norm`, convert `٫`→`.`, `٬`→`,` and `٪`→`%` (rules N2/N3)? Proposed default: yes.
 
 ## 9. Success definition
 
