@@ -1,0 +1,108 @@
+# Image Inspector — Roadmap
+
+## Governance (applies to every phase)
+
+1. Phases run strictly in order. None is skipped or started early.
+2. Each phase is self-contained, with its own automated tests and its own documentation (`docs/phases/PHASE_N.md`).
+3. Each phase is committed separately on the development branch, with real test output in the phase doc.
+4. A test is reported as passed only if it was actually executed in that phase.
+5. **The next phase starts only after explicit approval from the owner.**
+6. No deployment and no change to the VPS without explicit authorisation. Unrelated VPS services are never touched.
+7. No paid AI APIs. Persian OCR requirements are never compromised. ASCII digits in all numeric output.
+
+Effort estimates are rough working-session sizes, not calendar promises.
+
+---
+
+## Phase 0 — Vision and technical planning ✅ (this phase)
+
+Deliverables: `PROJECT_VISION.md`, `REQUIREMENTS.md`, `ARCHITECTURE.md`, `ROADMAP.md`, `TECHNICAL_DECISIONS.md`, `RISK_REGISTER.md`, `ACCEPTANCE_CRITERIA.md`, `VPS_REQUIREMENTS.md`.
+Exit: owner reviews the documents, answers the open questions, and approves Phase 1.
+
+## Phase 1 — Project foundation (size: S)
+
+Scope:
+- Repository layout (`image_inspector/` package skeleton per ARCHITECTURE §4), `pyproject.toml`, lockfile, ruff/mypy/pytest config, pre-commit.
+- `config.py` (pydantic-settings) with all limits and defaults. `.env.example`, `.gitignore`, secrets handling.
+- `logging_setup.py`: JSON logs, correlation IDs, redaction filter, user-ID hashing.
+- `security/tempfiles.py`: job directories under a fixed root, safe path resolution, guaranteed cleanup, sweeper.
+- `report/digits.py`: the digit normaliser. It is foundational, so it is built and tested here even though the report engine comes in Phase 6.
+- Dockerfile (multi-stage skeleton, non-root) and `compose.yaml` for local development. No models yet.
+- `THIRD_PARTY_LICENSES.md`, plus verification of cp312 wheel availability for the chosen OCR runtime on the target architecture.
+- CI-style local script (`make check`: lint, type-check, test).
+
+Out of scope: Telegram handlers, OCR, models.
+
+## Phase 2 — Telegram bot core (size: M)
+
+Scope:
+- aiogram app, long polling, graceful shutdown.
+- `/start`, `/help`, `/settings` (inline keyboard), `/stats`, all with Persian strings in `messages_fa.py`.
+- Access control (allow-list/admins), rate limiting, per-user single job, bounded queue with position feedback.
+- Photo and image-document reception, size pre-check, streamed download, `security/validation.py` (magic bytes, decode, pixel limits, EXIF transpose, metadata strip).
+- Process-pool executor wiring with a **stub pipeline** that returns basic image metadata, to prove the end-to-end flow, timeouts and cleanup.
+- SQLite storage for settings and counters.
+- Error boundary with Persian messages and correlation IDs.
+
+## Phase 3 — Persian and English OCR (size: L)
+
+Scope:
+- Build the labelled synthetic + small real benchmark set (Persian, English, mixed; clean and degraded).
+- Benchmark the candidate engines (TD-03) on CER/WER, latency and peak RSS, then pick the primary engine and record the decision.
+- `ocr/` engine adapter(s), orientation handling, script detection, logical-order (bidi) correction.
+- Layout: line → block grouping, RTL/LTR reading order, basic table grid detection (could-have).
+- Confidence tiers, low-confidence and unreadable region identification.
+- Model files pinned with checksums, fetched in the Docker build stage.
+
+## Phase 4 — Image quality analysis (size: M)
+
+Scope:
+- All checks in ARCHITECTURE §7 as pure functions returning `QualityIssue`.
+- Region-aware checks (glare regions, cropped text using OCR boxes, text-region blur).
+- Threshold configuration and a first calibration on synthetic degradations, with known ground truth.
+- Persian suggestion texts for each issue (keys only; final wording in Phase 6).
+
+## Phase 5 — Image classification (size: M)
+
+Scope:
+- Rule-based classifier with documented features and lexicons (fa/en).
+- Optional CLIP-ONNX zero-shot classifier behind a flag. Offline export and prompt-embedding precomputation in the Docker build stage.
+- Fusion logic, uncertainty threshold, fallback when the model is missing.
+- Evaluation on a labelled category set: confusion matrix, latency, RAM. Decision on the default mode per VPS tier.
+
+## Phase 6 — Intelligent report engine (size: M)
+
+Scope:
+- Quality score and readability score (ARCHITECTURE §9) with factor explanations.
+- Persian report templates (short/full), bidi handling, HTML escaping, message splitting, TXT attachment.
+- Final digit normalisation pass and Persian text normalisation options (TD-12/TD-13).
+- Uncertain-text marking and the "OCR confidence ≠ accuracy" wording.
+- Snapshot tests of rendered reports.
+
+## Phase 7 — Integration and testing (size: L)
+
+Scope:
+- Replace the stub with the full pipeline. End-to-end tests through mocked Telegram.
+- Real-world image test campaign across all image categories (owner-supplied, non-sensitive).
+- Performance profiling: per-stage timings, peak RSS, throughput at the configured concurrency, cold start time.
+- Memory optimisation (working resolution, thread counts, worker recycling, model choice per tier).
+- Threshold recalibration, bug fixing, privacy audit (logs contain no content; temp dir empty after N jobs, including failure paths).
+
+## Phase 8 — Production deployment (size: M), requires explicit authorisation
+
+Scope:
+- `compose.prod.yaml`: resource limits, read-only rootfs, tmpfs, health check, restart policy, log rotation.
+- VPS pre-flight: inspect existing services and ports (read-only), confirm free resources, and agree on the install path with the owner.
+- Deploy, smoke test, verify security (non-root, no open ports, secrets not in the image or logs), run an image vulnerability scan.
+- Monitoring (health check, optional alert to the admin chat), SQLite backup job, a log retention policy.
+- Final documentation: `DEPLOYMENT.md`, `OPERATIONS.md` (update, rollback, backup and restore), `USER_GUIDE_FA.md`.
+
+---
+
+## Dependency map
+
+```
+P1 foundation ─► P2 bot core ─► P3 OCR ─► P4 quality ─► P5 classify ─► P6 report ─► P7 integration ─► P8 deploy
+                       │             └────── OCR boxes feed P4 region checks and P5 features
+                       └── stub pipeline replaced in P7
+```
