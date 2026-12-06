@@ -1,6 +1,6 @@
 # Image Inspector — Requirements
 
-Status: Phase 0 (revision 1). IDs are referenced by `ACCEPTANCE_CRITERIA.md` and `ROADMAP.md`.
+Status: Phase 0 (revision 2). IDs are referenced by `ACCEPTANCE_CRITERIA.md` and `ROADMAP.md`.
 Priority: **M** = must, **S** = should, **C** = could (v1 if time and resources allow).
 
 ---
@@ -152,6 +152,7 @@ Targets are provisional. They will be confirmed against the real VPS specs and m
 | NFR-PERF-06 | Models are loaded once per worker, not per request. |
 | NFR-PERF-07 | The Telegram event loop is never blocked by CPU-bound work. |
 | NFR-PERF-08 | A timed-out or crashed job leaves no running process (including child processes) and no temp files behind, and does not affect jobs on other workers. |
+| NFR-PERF-09 | If the bot process exits for any reason, no worker or helper subprocess remains alive. This must be verified by Linux tests, both without a container and in the production container. Workers are supported on Linux only (ARCHITECTURE §11.2–11.3). |
 
 ### 2.3 Privacy and security (NFR-SEC)
 

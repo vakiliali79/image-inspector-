@@ -19,6 +19,8 @@ Effort estimates are rough working-session sizes, not calendar promises.
 Deliverables: `PROJECT_VISION.md`, `REQUIREMENTS.md`, `ARCHITECTURE.md`, `ROADMAP.md`, `TECHNICAL_DECISIONS.md`, `RISK_REGISTER.md`, `ACCEPTANCE_CRITERIA.md`, `VPS_REQUIREMENTS.md`.
 Revision 1 (documentation only) corrected: the worker timeout/termination design, bidirectional text handling, OCR model claims (now hypotheses to benchmark), classifier weight licensing, raw vs normalised text, and pseudonymous statistics with retention.
 
+Revision 2 (documentation only) corrected the parent-death signal start-up race and defined helper subprocess containment (ARCHITECTURE §11.2–11.3).
+
 Exit: owner reviews the documents, answers the open questions, and approves Phase 1.
 
 ## Phase 1 — Project foundation (size: S)
@@ -27,7 +29,7 @@ Scope:
 - Repository layout (`image_inspector/` package skeleton per ARCHITECTURE §4), `pyproject.toml`, lockfile, ruff/mypy/pytest config, pre-commit.
 - `config.py` (pydantic-settings) with all limits and defaults. `.env.example`, `.gitignore`, secrets handling.
 - `logging_setup.py`: JSON logs, correlation IDs, redaction filter. `security/pseudonym.py`: HMAC-SHA256 user key (pseudonymous).
-- `security/tempfiles.py`: job and worker-scratch directories under a fixed root, safe path resolution, guaranteed cleanup, sweeper.
+- `security/tempfiles.py`: job and worker-scratch directories under a fixed root, safe path resolution, cleanup on both success and exception paths, sweeper.
 - `report/digits.py`: the digit normaliser. It is foundational, so it is built and tested here even though the report engine comes in Phase 6.
 - Dockerfile (multi-stage skeleton, non-root) and `compose.yaml` for local development. No models yet.
 - `THIRD_PARTY_LICENSES.md`, plus verification of cp312 wheel availability for the chosen OCR runtime on the target architecture.
@@ -42,7 +44,7 @@ Scope:
 - `/start`, `/help`, `/settings` (inline keyboard), `/stats`, all with Persian strings in `messages_fa.py`.
 - Access control (allow-list/admins), rate limiting, per-user single job, bounded queue with position feedback.
 - Photo and image-document reception, size pre-check, streamed download, `security/validation.py` (magic bytes, decode, pixel limits, EXIF transpose, metadata strip).
-- `WorkerSupervisor` with dedicated `spawn` worker processes (process groups, parent-death signal, deadline → SIGTERM/SIGKILL of the group → confirmed exit → cleanup → replacement, RSS cap, recycling), running a **stub pipeline** that returns basic image metadata, to prove the end-to-end flow, timeouts, crash handling and cleanup.
+- `WorkerSupervisor` with dedicated `spawn` worker processes (process groups, race-safe parent-death signal, helper wrapper and exec launcher, startup sweep, deadline → SIGTERM/SIGKILL of the group → confirmed exit → cleanup → replacement, RSS cap, recycling), running a **stub pipeline** that returns basic image metadata, to prove the end-to-end flow, timeouts, crash handling and cleanup.
 - SQLite storage for settings and pseudonymous counters, retention pruning, and the "delete my data" action.
 - Error boundary with Persian messages and correlation IDs.
 

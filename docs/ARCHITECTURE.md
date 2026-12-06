@@ -1,6 +1,6 @@
 # Image Inspector — Architecture
 
-Status: Phase 0 proposal (revision 1). Module names and the layout are proposals that Phase 1 will fix in code.
+Status: Phase 0 proposal (revision 2). Module names and the layout are proposals that Phase 1 will fix in code.
 
 ## 1. Architectural principles
 
@@ -89,8 +89,9 @@ image_inspector/
 │   └── messages_fa.py   # all Persian UI strings
 ├── workers/
 │   ├── supervisor.py    # WorkerSupervisor: spawn, dispatch, deadlines, kill, replace, RSS cap
-│   ├── worker_main.py   # worker entry: setsid, parent-death signal, thread caps, model load, job loop
-│   └── protocol.py      # message types over the pipe (READY, JOB, RESULT, ERROR, STOP)
+│   ├── worker_main.py   # worker entry: race-safe parent-death setup, setsid, thread caps, model load, job loop
+│   ├── protocol.py      # message types over the pipe (READY, JOB, RESULT, ERROR, STOP)
+│   └── helpers.py       # the only way to run helper subprocesses: allow-list, timeout, exec launcher (§11.3)
 ├── pipeline/
 │   ├── runner.py        # orchestrates stages and timings (runs inside a worker)
 │   └── models.py        # dataclasses: TextLine, Block, QualityIssue, InspectionResult...
@@ -300,11 +301,18 @@ Thresholds live in a single configuration file with references. They are calibra
 
 **Workers**
 - N long-lived worker processes are created with `multiprocessing.get_context("spawn")`. They are never forked from the multi-threaded asyncio process. On Linux the Python 3.12 default start method is `fork`, so the context is set explicitly.
-- At start-up each worker:
-  1. calls `os.setsid()`, which makes it the leader of a new process group, so the whole group, including any helper subprocess (for example a `tesseract` binary if the Tesseract engine is used through a CLI wrapper), can be signalled at once;
-  2. on Linux, sets `prctl(PR_SET_PDEATHSIG, SIGKILL)` so that it is killed if the bot process dies (the supervisor creates workers from the main thread, because the signal is tied to the creating thread);
-  3. sets thread-count limits (`OMP_NUM_THREADS`, ONNX/OpenCV thread settings) and points `TMPDIR` at its own scratch dir `tmp/workers/<worker_id>/`;
-  4. loads its models, then sends `READY`.
+- The supervisor records `expected_parent_pid = os.getpid()` **in the bot process before spawning** and passes it to the worker as an explicit argument. The worker must not derive it from `os.getppid()` at start-up: by then the parent may already have died and the worker may have been re-parented.
+- Workers are spawned only from the bot's long-lived main (event-loop) thread. On Linux, the parent-death signal fires when the *thread* that created the child exits, not only when the whole parent process exits, so spawning from a short-lived thread would kill workers early.
+- **Race-safe start-up sequence** (Linux), executed as the very first statements of the worker entry function, before importing OCR/CV libraries or loading models:
+  1. `prctl(PR_SET_PDEATHSIG, SIGKILL)`;
+  2. **immediately afterwards** check `os.getppid() == expected_parent_pid`. If it does not match, the parent exited before step 1 took effect and no death signal will ever arrive, so the worker calls `os._exit()` at once (no cleanup handlers, no model loading).
+
+  The comparison is against the exact expected PID, not against `1`: inside a container with an init process, or under a subreaper, an orphan is re-parented to that process, not to PID 1. Python code still runs before step 1 (interpreter start-up and the `spawn` bootstrap, which re-imports the main module). That code must stay light and side-effect-free, because the window cannot be closed fully; it can only be detected right after it ends. Step 2 is what makes the sequence race-safe.
+- Then the worker:
+  3. calls `os.setsid()`, which makes it the leader of a new session and process group (PGID = worker PID). Helper subprocesses stay in this group (§11.3);
+  4. writes its PGID and its process start time (from `/proc/self/stat`) to `tmp/workers/<worker_id>/pgid`, for the startup sweep (§11.3, L4);
+  5. sets thread-count limits (`OMP_NUM_THREADS`, ONNX/OpenCV thread settings) and points `TMPDIR` at its own scratch dir `tmp/workers/<worker_id>/`;
+  6. loads its models, then sends `READY`.
 - Each worker processes one job at a time. It receives `{job_id, job_dir, settings}` over a `multiprocessing` Pipe and returns `RESULT` (plain data) or `ERROR` (error code only).
 
 **Supervisor (in the bot process)**
@@ -327,13 +335,55 @@ Thresholds live in a single configuration file with references. They are calibra
 - **Startup:** the sweeper deletes any `tmp/jobs/*` and `tmp/workers/*` left by a previous crash before workers start.
 
 **Outer backstops**
-- The container runs with an init process (`init: true`, tini) that reaps zombies and forwards signals. If the bot process exits, the container stops and the kernel kills every process in it. `PR_SET_PDEATHSIG` covers the case of the bot dying while the container keeps running.
 - Compose `mem_limit`, `cpus` and `pids_limit` bound the whole project, so even a supervisor bug cannot consume the VPS.
-- A worker in uninterruptible kernel sleep (`D` state, rare, I/O-bound) cannot be killed until the I/O completes. Temp files on tmpfs make this unlikely. It is listed as a residual risk.
+- Container lifecycle (L3 in §11.3).
+- A process in uninterruptible kernel sleep (`D` state, rare, I/O-bound) cannot be killed by any signal until the I/O completes. Temp files on tmpfs make this unlikely. It is a residual risk (R-26).
 
 **Alternative kept as a configuration option:** `WORKER_MODE=per_job` starts a fresh worker process for every job and kills it afterwards. Kill semantics are the same, but models load per job. It may suit very-low-RAM tiers. Its cost is measured in Phase 7.
 
-### 11.3 Other limits
+### 11.3 Helper subprocess containment
+
+A worker may run helper programs as subprocesses, for example the `tesseract` CLI if the Tesseract engine is used through a command-line wrapper. **The parent-death signal is not inherited across `fork`.** Killing a worker, whether by the supervisor, by a crash, or by `PR_SET_PDEATHSIG` after the bot dies, therefore does not by itself kill the helpers. An orphaned helper is re-parented to the container's init or a subreaper and keeps running. Containment is built from four layers:
+
+**Rules for launching helpers**
+- Helpers are started only through a single worker-side wrapper (`workers/helpers.py`). Ad-hoc `subprocess` or `os.system` calls are forbidden (a test scans the code).
+- The wrapper never uses `start_new_session=True`, `process_group=…`, `setsid` or `shell=True`, so the helper inherits the worker's process group. `preexec_fn` is not used, because Python documents it as unsafe in multi-threaded processes and workers run native thread pools.
+- Only allow-listed helper executables may run. They must not daemonise, must not change their own process group or session, and must not be set-user-ID, set-group-ID or carry file capabilities (any of these would clear an inherited parent-death signal or escape the group). This is verified per binary when it is adopted (Phase 3 for Tesseract).
+- Every helper call has its own timeout, shorter than the job deadline. On expiry the wrapper kills the helper.
+- Helpers are launched from the worker's main thread only (same thread rule as §11.2).
+
+**Layer L1: shared process group (supervisor alive).** Helpers share the worker's PGID. Every supervisor termination sends `SIGTERM`/`SIGKILL` with `os.killpg` to the whole group, so worker and helpers die together on timeout, RSS cap breach, recycling and shutdown. A process group stays valid while any member is alive, even after its leader has exited.
+
+**Layer L2: chained parent-death signal (any worker death, including bot death).** Each helper is started through a small exec launcher: a minimal interpreter invocation run in isolated mode, with no third-party imports. The launcher repeats the race-safe sequence of §11.2 for its own parent:
+1. receive `expected_parent_pid` (the worker's PID) as an argument;
+2. `prctl(PR_SET_PDEATHSIG, SIGKILL)`;
+3. verify `os.getppid() == expected_parent_pid`, else `os._exit()`;
+4. `os.execv()` the allow-listed helper binary.
+
+The parent-death signal setting survives `execve` (except for set-ID or capability binaries, which are forbidden above). Death chain: the bot dies → the worker gets `SIGKILL` → the helper gets `SIGKILL`. This works with or without a container. Cost: one extra short interpreter start per helper call, to be measured in Phase 3. If the cost is unacceptable, an alternative with the same guarantee must be designed and approved; L2 may not simply be dropped.
+
+**Layer L3: container PID namespace (production).** In production the bot is the only direct child of the container's init (`init: true`), in a private PID namespace (`pid: host` is forbidden). When the bot exits, the init exits, the container stops, and the kernel kills every remaining process in the namespace. This holds even if L1 and L2 failed.
+
+**Layer L4: supervisor post-mortem and startup sweep (backstop and verification).**
+- After any worker exit (crash, kill or `STOP`), the supervisor sends `SIGKILL` to the worker's PGID again and scans `/proc/*/stat` for processes still in that group. The replacement worker starts only when the group is empty.
+- At bot start-up, before new workers start, the sweeper reads every `tmp/workers/*/pgid` record. Processes found in a recorded group are killed only if their start time and executable match the record's expectations, which guards against the PGID having been reused by an unrelated process. Then the records are deleted.
+
+**What is and is not guaranteed**
+
+| Situation | Worker | Helper | Mechanism |
+|---|---|---|---|
+| Timeout, RSS cap breach, recycling, shutdown (bot alive) | Killed | Killed | L1, verified by L4 |
+| Worker crashes (bot alive) | Dead | Killed | L2 (immediate), L1 + L4 (verified) |
+| Bot process killed, production container | Killed | Killed | L3 (kernel), plus L2 |
+| Bot process killed, no container (development) | Killed | Killed | L2 (chained parent-death signal), or L4 at the next start-up if L2 failed |
+| Parent dies before the parent-death signal is installed | Exits immediately | Exits immediately | Race-safe check (§11.2, L2 step 3) |
+| Helper that forks its own children which leave the group, or a set-ID helper | **Not guaranteed** | **Not guaranteed** | Prevented by the allow-list rules; L3 still applies in production |
+| Process stuck in `D` state | Dies when the I/O completes | Same | Residual risk (R-26) |
+| Non-Linux development host | Not guaranteed | Not guaranteed | `PR_SET_PDEATHSIG` is Linux-only. Only Linux is supported for running workers. |
+
+All of these behaviours must be tested on Linux (ACCEPTANCE_CRITERIA Phase 2, 3, 7 and 8). The guarantees above are design claims until those tests pass.
+
+### 11.4 Other limits
 
 - Bounded `asyncio.Queue` of jobs, a per-user lock, and dispatch only to `READY` workers.
 - An error-boundary middleware maps exceptions → error code → Persian message plus a correlation ID.
@@ -342,7 +392,7 @@ Thresholds live in a single configuration file with references. They are calibra
 ## 12. Deployment architecture (Phase 8)
 
 - One Compose project `image-inspector`: a `bot` service whose container also holds the supervised worker processes (simplest; adequate for one VPS). Splitting workers into a separate service with a queue is a documented future option, not v1.
-- `init: true`, `mem_limit`, `cpus`, `pids_limit`, non-root user, read-only rootfs, `no-new-privileges`.
+- `init: true`, `mem_limit`, `cpus`, `pids_limit`, non-root user, read-only rootfs, `no-new-privileges`. Private PID namespace (never `pid: host`), with the bot as the init's only direct child, which is required for L3 in §11.3.
 - Volumes: `data/` (SQLite), `tmp/` (tmpfs if RAM allows, else a disk volume), read-only `models/`.
 - Long polling, so no exposed ports.
 - A health check verifies that the bot loop is alive (heartbeat file) and that at least one worker is `READY`.

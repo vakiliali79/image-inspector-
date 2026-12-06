@@ -1,6 +1,6 @@
 # Image Inspector — Acceptance Criteria
 
-Status: Phase 0 (revision 1).
+Status: Phase 0 (revision 2).
 
 General criteria for **every** phase (G):
 
@@ -20,6 +20,7 @@ General criteria for **every** phase (G):
 - [ ] Open questions are listed for the owner.
 - [ ] No code, no dependency installation, no model download, no VPS changes.
 - [ ] Revision 1 corrections applied: worker timeout/termination design, logical-order bidi handling, OCR model claims treated as hypotheses, classifier weight licensing, raw vs normalised text, pseudonymous statistics with retention.
+- [ ] Revision 2 corrections applied: race-safe parent-death signal set-up, and helper subprocess containment with an honest statement of what is guaranteed (ARCHITECTURE §11.2–11.3).
 
 ## Phase 1 — Foundation
 
@@ -49,7 +50,14 @@ General criteria for **every** phase (G):
   - [ ] A job running on another worker at the same time completes normally (no pool-wide failure).
   - [ ] A worker crash (abrupt exit) fails only its own job, is cleaned up and is replaced.
   - [ ] Exceeding the RSS cap triggers the termination sequence.
-  - [ ] If the bot process is killed, the workers exit (parent-death signal) (tested on Linux).
+  - [ ] **Linux only**: all items below run on Linux. They are skipped with an explicit "not supported" marker elsewhere, never silently passed.
+  - [ ] **Parent-death race test**: a test hook delays the worker entry *before* `PR_SET_PDEATHSIG` is installed, and the parent (a test harness standing in for the bot) exits during that delay. The worker detects `os.getppid() != expected_parent_pid` right after installing the signal and exits immediately without loading models. A harness acting as subreaper confirms the worker is reaped promptly instead of continuing.
+  - [ ] **Helper launcher race test**: the same scenario one level down. The worker dies before the helper launcher has installed its parent-death signal, and the launcher exits without executing the helper binary.
+  - [ ] **Bot-kill test without a container**: while a worker is running a job *and* a stub helper subprocess (a long-running allow-listed stub program started through `workers/helpers.py`), the bot process gets `SIGKILL`. Within 5 s, neither the worker PID nor the helper PID exists (checked through `/proc`, against PID start times to rule out reuse).
+  - [ ] **Bot-kill test in the container**: the same scenario in the Docker container built from the Phase 1 foundation (`init: true`, private PID namespace). After the bot is killed, the container stops, and neither the worker nor the helper is left running (checked from the host).
+  - [ ] **Worker-crash test with helper**: killing only the worker (`SIGKILL`) while its helper runs leaves no helper alive. The supervisor's post-mortem finds the process group empty before the replacement starts.
+  - [ ] Helpers run in the worker's process group (PGID check). A source scan finds no subprocess call outside `workers/helpers.py`, and no `start_new_session`, `process_group`, `preexec_fn` or `shell=True` in it.
+  - [ ] **Startup sweep test**: stale `pgid` records with a live, matching stub process are cleaned up at start-up. A record whose PGID now belongs to an unrelated process (start time mismatch) is ignored, and that process is left untouched.
   - [ ] Graceful shutdown leaves no worker processes and empty temp dirs.
 - [ ] After N success, failure, timeout and crash jobs, the temp root is empty (tested).
 - [ ] **Storage privacy**: a schema test asserts that no table has columns for image data, OCR text, message text, filenames, Telegram file IDs or raw user IDs, and that `events` has no image class.
@@ -68,6 +76,7 @@ General criteria for **every** phase (G):
 - [ ] Each line has a bounding box and a confidence. Low-confidence and unreadable regions are produced on degraded fixtures.
 - [ ] An image without text produces "no text detected" (not an error).
 - [ ] Rotated (90/180/270) fixtures are corrected before recognition.
+- [ ] If the selected engine uses a helper executable (for example the Tesseract CLI): the binary is verified not to be set-ID or capability-bearing, not to daemonise and not to change its process group. The Phase 2 bot-kill, worker-crash and timeout tests are repeated with the real helper, and no helper process survives.
 - [ ] No runtime network access is needed (tested with the network disabled in the container).
 
 ## Phase 4 — Quality analysis
@@ -113,7 +122,7 @@ General criteria for **every** phase (G):
 - [ ] End-to-end tests (mocked Telegram → real supervised workers → report) pass for every image category.
 - [ ] A real-image campaign across all categories (owner-supplied, non-sensitive) has its results documented, including failures.
 - [ ] Performance measured on a machine matching the target VPS tier: p50/p95 latency, peak RSS per worker, cold start and worker-replacement time. Targets from NFR-PERF are met, or the deviations are documented and approved.
-- [ ] A soak test of ≥ 200 sequential jobs, including induced timeouts and crashes, shows no unbounded RSS growth, **no surviving orphan processes** (process count back to baseline), and an empty temp dir afterwards.
+- [ ] A soak test of ≥ 200 sequential jobs, including induced timeouts and crashes, shows no unbounded RSS growth, **no surviving orphan processes** (worker and helper process count back to baseline, including after at least 10 induced bot-process kills and restarts), and an empty temp dir afterwards.
 - [ ] Privacy audit: a log scan finds no OCR text, message content or filenames. A database scan finds only allowed fields. Failure-path tests leave no files.
 - [ ] Every known bug is fixed or tracked with severity.
 
@@ -125,5 +134,6 @@ General criteria for **every** phase (G):
 - [ ] Secrets do not appear in the image layers (`docker history` / scan checked) or in the logs.
 - [ ] Image vulnerability scan results are recorded, with no unaddressed critical findings.
 - [ ] Health check is green. A restart-on-failure test passes. A backup and restore of SQLite is tested. Backup rotation matches the documented retention.
-- [ ] Production smoke test: `/start` plus 3 image types processed successfully on the live bot. After the test, no worker processes beyond the configured count exist.
+- [ ] Production smoke test: `/start` plus 3 image types processed successfully on the live bot. After the test, no worker or helper processes beyond the configured count exist.
+- [ ] With the owner's authorisation, in the production container configuration on the VPS (before go-live, or in an agreed window), the bot process is killed during a job that runs a helper. The container stops or restarts, and no worker or helper process from the old instance remains (`docker top` / host `ps`). The container is confirmed to use a private PID namespace (not `pid: host`).
 - [ ] `DEPLOYMENT.md`, `OPERATIONS.md` and `USER_GUIDE_FA.md` are complete. The user guide states the privacy and retention policy (pseudonymous statistics, retention periods, how to delete one's data).
