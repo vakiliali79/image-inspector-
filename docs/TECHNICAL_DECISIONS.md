@@ -1,6 +1,6 @@
 # Image Inspector — Technical Decisions
 
-Status: Phase 0 (revision 2). Each decision has a status:
+Status: Phase 0 (revision 3). Each decision has a status:
 - **Proposed** — the default we will build with unless the owner objects.
 - **To benchmark** — the choice is made by measurement in the named phase. No default is assumed.
 - **To verify** — facts (licences, versions, model contents) must be checked against primary sources before use.
@@ -77,7 +77,7 @@ The final engine, models and any two-engine combination strategy are chosen from
 
 ## TD-06 Worker isolation and timeouts — Proposed
 
-- **Chosen**: a custom `WorkerSupervisor` in the bot process, managing N dedicated `spawn`-context worker processes. Each worker installs `PR_SET_PDEATHSIG` race-safely (the expected parent PID is passed explicitly and checked right after installing the signal) and leads its own process group. Helper subprocesses stay in that group and are started through an exec launcher that repeats the race-safe parent-death set-up, because the signal is not inherited across `fork`. Linux only. Deadlines are enforced by `SIGTERM` → grace → `SIGKILL` of the whole process group, followed by confirmation of exit, then cleanup, then replacement (full design in ARCHITECTURE §11).
+- **Chosen**: a custom `WorkerSupervisor` in the bot process, managing N dedicated `spawn`-context worker processes. Each worker installs `PR_SET_PDEATHSIG` race-safely (the expected parent PID is passed explicitly and checked right after installing the signal) and leads its own process group. Helper subprocesses stay in that group and are started through an exec launcher that repeats the race-safe parent-death set-up, because the signal is not inherited across `fork`. Linux only. Immediate containment when the bot dies comes from the parent-death chain (and, in production, PID-namespace teardown). The startup sweep is recovery only. Processes in uninterruptible `D` state are a documented residual limitation. Deadlines are enforced by `SIGTERM` → grace → `SIGKILL` of the whole process group, followed by confirmation of exit, then cleanup, then replacement (full design in ARCHITECTURE §11).
 - **Rejected: `ProcessPoolExecutor` + `asyncio.wait_for`.** On Python 3.12, a timeout cancels only the asyncio wrapper; the running task cannot be cancelled and keeps consuming resources. There is no public API to kill one worker, and an abrupt worker death breaks the whole pool (`BrokenProcessPool`). Python 3.14's `terminate_workers()`/`kill_workers()` are pool-wide and not available on 3.12.
 - **Rejected: threads; `signal.alarm` inside the worker.** Neither can interrupt native code.
 - **Not introduced: third-party pools with timeouts** (for example `pebble`). Licence and compatibility would need verification, and the supervisor is small.

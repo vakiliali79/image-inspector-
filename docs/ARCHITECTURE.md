@@ -1,6 +1,6 @@
 # Image Inspector — Architecture
 
-Status: Phase 0 proposal (revision 2). Module names and the layout are proposals that Phase 1 will fix in code.
+Status: Phase 0 proposal (revision 3). Module names and the layout are proposals that Phase 1 will fix in code.
 
 ## 1. Architectural principles
 
@@ -335,9 +335,9 @@ Thresholds live in a single configuration file with references. They are calibra
 - **Startup:** the sweeper deletes any `tmp/jobs/*` and `tmp/workers/*` left by a previous crash before workers start.
 
 **Outer backstops**
-- Compose `mem_limit`, `cpus` and `pids_limit` bound the whole project, so even a supervisor bug cannot consume the VPS.
+- Compose `mem_limit`, `cpus` and `pids_limit` bound the whole project, which limits how much of the VPS a supervisor bug can consume.
 - Container lifecycle (L3 in §11.3).
-- A process in uninterruptible kernel sleep (`D` state, rare, I/O-bound) cannot be killed by any signal until the I/O completes. Temp files on tmpfs make this unlikely. It is a residual risk (R-26).
+- **Residual limitation: `D` state.** A process in uninterruptible kernel sleep (`D` state, rare, I/O-bound) receives `SIGKILL` but cannot terminate until its kernel I/O operation completes. Linux offers no way to guarantee its immediate death. If termination is not confirmed within the termination bound, the supervisor keeps that worker slot out of service, does not delete or reuse the job dir, logs an alert (process state, no content), and keeps checking. Cleanup and replacement follow only once the exit is confirmed. Temp files on tmpfs make this unlikely (R-26).
 
 **Alternative kept as a configuration option:** `WORKER_MODE=per_job` starts a fresh worker process for every job and kills it afterwards. Kill semantics are the same, but models load per job. It may suit very-low-RAM tiers. Its cost is measured in Phase 7.
 
@@ -360,28 +360,36 @@ A worker may run helper programs as subprocesses, for example the `tesseract` CL
 3. verify `os.getppid() == expected_parent_pid`, else `os._exit()`;
 4. `os.execv()` the allow-listed helper binary.
 
-The parent-death signal setting survives `execve` (except for set-ID or capability binaries, which are forbidden above). Death chain: the bot dies → the worker gets `SIGKILL` → the helper gets `SIGKILL`. This works with or without a container. Cost: one extra short interpreter start per helper call, to be measured in Phase 3. If the cost is unacceptable, an alternative with the same guarantee must be designed and approved; L2 may not simply be dropped.
+The parent-death signal setting survives `execve` (except for set-ID or capability binaries, which are forbidden above). Death chain: the bot dies → the worker gets `SIGKILL` → the helper gets `SIGKILL`. L2 is the immediate containment mechanism with or without a container, and must pass the bot-kill test on its own (for killable processes; `D`-state limitation in §11.2). Cost: one extra short interpreter start per helper call, to be measured in Phase 3. If the cost is unacceptable, an alternative with the same guarantee must be designed and approved; L2 may not simply be dropped.
 
-**Layer L3: container PID namespace (production).** In production the bot is the only direct child of the container's init (`init: true`), in a private PID namespace (`pid: host` is forbidden). When the bot exits, the init exits, the container stops, and the kernel kills every remaining process in the namespace. This holds even if L1 and L2 failed.
+**Layer L3: container PID namespace (production).** In production the bot is the only direct child of the container's init (`init: true`), in a private PID namespace (`pid: host` is forbidden). When the bot exits, the init exits, the container stops, and the kernel sends `SIGKILL` to every remaining process in the namespace. For killable processes this holds even if L1 and L2 failed. L3 is an immediate containment mechanism. A survivor after the bot's death in production is a containment failure (for example a misconfigured PID namespace).
 
-**Layer L4: supervisor post-mortem and startup sweep (backstop and verification).**
-- After any worker exit (crash, kill or `STOP`), the supervisor sends `SIGKILL` to the worker's PGID again and scans `/proc/*/stat` for processes still in that group. The replacement worker starts only when the group is empty.
-- At bot start-up, before new workers start, the sweeper reads every `tmp/workers/*/pgid` record. Processes found in a recorded group are killed only if their start time and executable match the record's expectations, which guards against the PGID having been reused by an unrelated process. Then the records are deleted.
+**Layer L4: supervisor post-mortem verification and startup recovery sweep.** L4 is **not** an immediate containment mechanism for the bot-death case: when the bot is dead, nothing in L4 runs. Its two parts have different roles:
+- *Post-mortem (bot alive, part of the termination sequence):* after any worker exit (crash, kill or `STOP`), the supervisor sends `SIGKILL` to the worker's PGID again and scans `/proc/*/stat` for processes still in that group. The replacement worker starts only when the group is empty.
+- *Startup recovery sweep (next start-up, after an earlier failure):* at bot start-up, before new workers start, the sweeper reads every `tmp/workers/*/pgid` record. Processes found in a recorded group are killed only if their start time and executable match the record's expectations, which guards against the PGID having been reused by an unrelated process. Then the records are deleted. This is **recovery of stale processes and records** after a failure that has already happened. It is never counted as satisfying the bot-death containment requirement: if a compliant worker or helper survives the bot's death, that is reported as an L2/L3 containment failure, even if a later startup sweep removes it.
 
 **What is and is not guaranteed**
 
+Scope: the rows below apply under the **supported Linux process model**:
+- Linux;
+- workers spawned and helpers launched exactly as described in §11.2–11.3;
+- only allow-listed, compliant helpers;
+- in production, a container with `init: true` and a private PID namespace.
+
+"Killed" means that an ordinary, killable process (not in `D` state) is terminated by `SIGKILL` within the termination bound defined in ACCEPTANCE_CRITERIA. This is a mandatory requirement verified by tests, not best effort.
+
 | Situation | Worker | Helper | Mechanism |
 |---|---|---|---|
-| Timeout, RSS cap breach, recycling, shutdown (bot alive) | Killed | Killed | L1, verified by L4 |
-| Worker crashes (bot alive) | Dead | Killed | L2 (immediate), L1 + L4 (verified) |
-| Bot process killed, production container | Killed | Killed | L3 (kernel), plus L2 |
-| Bot process killed, no container (development) | Killed | Killed | L2 (chained parent-death signal), or L4 at the next start-up if L2 failed |
+| Timeout, RSS cap breach, recycling, shutdown (bot alive) | Killed | Killed | L1: `SIGTERM`→`SIGKILL` of the whole process group. L4 post-mortem confirms the group is empty before cleanup and replacement. |
+| Worker crashes (bot alive) | Dead | Killed | Immediate: L2 (the helper's chained parent-death signal). Then L1 group `SIGKILL` by the supervisor post-mortem, which confirms the group is empty (L4 post-mortem). |
+| Bot process killed, production container | Killed | Killed | Immediate containment: L3 (PID-namespace teardown) and L2. A survivor is a containment failure. |
+| Bot process killed, no container (development) | Killed | Killed | Immediate containment: L2 only (chained parent-death signal). A survivor is a containment failure. The L4 startup sweep at the next start-up is recovery only and does **not** satisfy this row. |
 | Parent dies before the parent-death signal is installed | Exits immediately | Exits immediately | Race-safe check (§11.2, L2 step 3) |
-| Helper that forks its own children which leave the group, or a set-ID helper | **Not guaranteed** | **Not guaranteed** | Prevented by the allow-list rules; L3 still applies in production |
-| Process stuck in `D` state | Dies when the I/O completes | Same | Residual risk (R-26) |
+| Helper that forks its own children which leave the group, or a set-ID helper | **Not guaranteed** | **Not guaranteed** | Outside the supported model. Prevented by the allow-list rules. L3 still applies in production. |
+| Process in uninterruptible kernel `D` state | **Not immediately**: `SIGKILL` is delivered but takes effect only when the kernel I/O completes | Same | Explicit residual limitation (R-26). Excluded from immediate-termination guarantees and tests. The supervisor keeps the slot and job dir until exit is confirmed (§11.2). |
 | Non-Linux development host | Not guaranteed | Not guaranteed | `PR_SET_PDEATHSIG` is Linux-only. Only Linux is supported for running workers. |
 
-All of these behaviours must be tested on Linux (ACCEPTANCE_CRITERIA Phase 2, 3, 7 and 8). The guarantees above are design claims until those tests pass.
+All of these behaviours must be tested on Linux (ACCEPTANCE_CRITERIA Phase 2, 3, 7 and 8). The guarantees above are design claims until those tests pass. A failed L2 or L3 containment test is recorded as a failure. It is not turned into a pass by later startup-sweep recovery.
 
 ### 11.4 Other limits
 

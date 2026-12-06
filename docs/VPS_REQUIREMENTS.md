@@ -1,6 +1,6 @@
 # Image Inspector — VPS Requirements
 
-Status: Phase 0 (revision 2). **The actual VPS specifications are unknown.** The figures below are planning estimates based on typical footprints of the candidate libraries and models. They are **not measurements**. They will be replaced by measured values in Phase 3 (OCR), Phase 5 (classifier) and Phase 7 (full pipeline).
+Status: Phase 0 (revision 3). **The actual VPS specifications are unknown.** The figures below are planning estimates based on typical footprints of the candidate libraries and models. They are **not measurements**. They will be replaced by measured values in Phase 3 (OCR), Phase 5 (classifier) and Phase 7 (full pipeline).
 
 ## 1. Hard prerequisites
 
@@ -76,7 +76,7 @@ Concurrency = number of analysis workers. Each worker holds its own copy of the 
 - Swap is a safety net only. Sustained swapping makes OCR unusably slow.
 - Each worker is a separate OS process holding its own models. When a worker is killed (timeout, RSS cap, crash), its replacement is started only after the old process is confirmed dead, so memory is never held twice. Budget for the replacement's model-load time (measured in Phase 7).
 - `pids_limit` in Compose bounds the process count (bot + workers + any helper subprocesses), so a runaway process cannot exhaust host PIDs.
-- The container must use its own PID namespace (never `pid: host`). Worker and helper cleanup after a bot crash relies on it (ARCHITECTURE §11.3, L3). The Linux kernel feature `PR_SET_PDEATHSIG` is required, so workers run on Linux only.
+- The container must use its own PID namespace (never `pid: host`). In production, immediate worker and helper containment after a bot crash relies on it together with the parent-death chain (ARCHITECTURE §11.3, L2 + L3). The Linux kernel feature `PR_SET_PDEATHSIG` is required, so workers run on Linux only.
 
 ## 5. Model deployment constraints
 

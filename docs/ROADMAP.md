@@ -21,6 +21,8 @@ Revision 1 (documentation only) corrected: the worker timeout/termination design
 
 Revision 2 (documentation only) corrected the parent-death signal start-up race and defined helper subprocess containment (ARCHITECTURE §11.2–11.3).
 
+Revision 3 (documentation only) aligned the cleanup requirements with the documented `D`-state limitation, separated immediate containment (L2/L3) from startup recovery (L4), and defined process-cleanup test rules.
+
 Exit: owner reviews the documents, answers the open questions, and approves Phase 1.
 
 ## Phase 1 — Project foundation (size: S)
@@ -44,7 +46,7 @@ Scope:
 - `/start`, `/help`, `/settings` (inline keyboard), `/stats`, all with Persian strings in `messages_fa.py`.
 - Access control (allow-list/admins), rate limiting, per-user single job, bounded queue with position feedback.
 - Photo and image-document reception, size pre-check, streamed download, `security/validation.py` (magic bytes, decode, pixel limits, EXIF transpose, metadata strip).
-- `WorkerSupervisor` with dedicated `spawn` worker processes (process groups, race-safe parent-death signal, helper wrapper and exec launcher, startup sweep, deadline → SIGTERM/SIGKILL of the group → confirmed exit → cleanup → replacement, RSS cap, recycling), running a **stub pipeline** that returns basic image metadata, to prove the end-to-end flow, timeouts, crash handling and cleanup.
+- `WorkerSupervisor` with dedicated `spawn` worker processes (process groups, race-safe parent-death signal, helper wrapper and exec launcher, startup recovery sweep, deadline → SIGTERM/SIGKILL of the group → confirmed exit → cleanup → replacement, RSS cap, recycling), running a **stub pipeline** that returns basic image metadata, to prove the end-to-end flow, timeouts, crash handling and cleanup.
 - SQLite storage for settings and pseudonymous counters, retention pruning, and the "delete my data" action.
 - Error boundary with Persian messages and correlation IDs.
 

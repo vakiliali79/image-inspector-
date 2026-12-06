@@ -1,6 +1,6 @@
 # Image Inspector — Acceptance Criteria
 
-Status: Phase 0 (revision 2).
+Status: Phase 0 (revision 3).
 
 General criteria for **every** phase (G):
 
@@ -14,6 +14,16 @@ General criteria for **every** phase (G):
 
 ---
 
+## Process-cleanup test rules (apply to Phase 2, 3, 7 and 8)
+
+- **Termination bound `T_KILL` = 5 s**, measured from the triggering event (deadline overrun, worker `SIGKILL`, bot `SIGKILL`) to the moment the process no longer exists (or, for container tests, the container has exited and no process from it remains). The bound is a test constant recorded in the phase doc. It allows for scheduling and reaping, not for slow cleanup.
+- **Strict assertions for ordinary killable processes.** Every worker and compliant helper must be gone within `T_KILL`. Liveness is checked through `/proc`, against the PID start time to rule out reuse.
+- **`D`-state exclusion.** The immediate-termination guarantee excludes processes *deliberately* placed in uninterruptible kernel `D` state, because Linux cannot guarantee their immediate death. Regular cleanup tests use only killable stub or real processes. A survivor found during a regular test is a failure, and its `/proc` state is recorded, even if that state is `D`. `D`-state handling is covered by a separate test of supervisor behaviour (Phase 2).
+- **Failures are failures.** A failed containment test (L1, L2 or L3) is recorded as a failure in the phase doc with its output. It is never skipped on Linux, never retried until it passes without recording the failure, and never counted as passed because the L4 startup recovery sweep later removed the survivor. Bot-kill tests assert within `T_KILL` **before** any new bot instance (and thus any startup sweep) is started.
+- **Platform.** These tests run on Linux. On other platforms they report an explicit "not supported" result, which does not count towards phase acceptance. Phase acceptance requires Linux results.
+
+---
+
 ## Phase 0 — Planning
 
 - [ ] The 8 documents exist in `docs/` and are consistent with each other.
@@ -21,6 +31,7 @@ General criteria for **every** phase (G):
 - [ ] No code, no dependency installation, no model download, no VPS changes.
 - [ ] Revision 1 corrections applied: worker timeout/termination design, logical-order bidi handling, OCR model claims treated as hypotheses, classifier weight licensing, raw vs normalised text, pseudonymous statistics with retention.
 - [ ] Revision 2 corrections applied: race-safe parent-death signal set-up, and helper subprocess containment with an honest statement of what is guaranteed (ARCHITECTURE §11.2–11.3).
+- [ ] Revision 3 corrections applied: the `D`-state residual limitation is reflected in NFR-PERF-08/09; immediate containment (L2/L3) is distinguished from startup recovery (L4); test rules and time bounds for process-cleanup tests are defined.
 
 ## Phase 1 — Foundation
 
@@ -45,20 +56,21 @@ General criteria for **every** phase (G):
 - [ ] Per-user rate limit and single active job are enforced. The global queue is bounded and overflow is rejected with a message (tested).
 - [ ] **Worker supervision** (tested with stub workers):
   - [ ] Workers are started with the `spawn` context and each leads its own process group.
-  - [ ] A job that blocks inside native code (not interruptible from Python) is terminated at its deadline. Afterwards the worker PID **and every PID in its process group, including a child process the stub started**, no longer exist.
+  - [ ] A job that blocks inside native code (not interruptible from Python) is terminated at its deadline. Within `T_KILL`, the worker PID **and every PID in its process group, including a child process the stub started**, no longer exist.
   - [ ] After termination, the job dir and the worker scratch dir are deleted, and a replacement worker reaches `READY`. The replacement starts only after the old worker is confirmed dead.
   - [ ] A job running on another worker at the same time completes normally (no pool-wide failure).
   - [ ] A worker crash (abrupt exit) fails only its own job, is cleaned up and is replaced.
   - [ ] Exceeding the RSS cap triggers the termination sequence.
-  - [ ] **Linux only**: all items below run on Linux. They are skipped with an explicit "not supported" marker elsewhere, never silently passed.
+  - [ ] **Linux only**: all items below follow the process-cleanup test rules above (`T_KILL`, `D`-state exclusion, failures recorded as failures).
   - [ ] **Parent-death race test**: a test hook delays the worker entry *before* `PR_SET_PDEATHSIG` is installed, and the parent (a test harness standing in for the bot) exits during that delay. The worker detects `os.getppid() != expected_parent_pid` right after installing the signal and exits immediately without loading models. A harness acting as subreaper confirms the worker is reaped promptly instead of continuing.
   - [ ] **Helper launcher race test**: the same scenario one level down. The worker dies before the helper launcher has installed its parent-death signal, and the launcher exits without executing the helper binary.
-  - [ ] **Bot-kill test without a container**: while a worker is running a job *and* a stub helper subprocess (a long-running allow-listed stub program started through `workers/helpers.py`), the bot process gets `SIGKILL`. Within 5 s, neither the worker PID nor the helper PID exists (checked through `/proc`, against PID start times to rule out reuse).
-  - [ ] **Bot-kill test in the container**: the same scenario in the Docker container built from the Phase 1 foundation (`init: true`, private PID namespace). After the bot is killed, the container stops, and neither the worker nor the helper is left running (checked from the host).
-  - [ ] **Worker-crash test with helper**: killing only the worker (`SIGKILL`) while its helper runs leaves no helper alive. The supervisor's post-mortem finds the process group empty before the replacement starts.
+  - [ ] **Bot-kill test without a container**: while a worker is running a job *and* a stub helper subprocess (a long-running allow-listed stub program started through `workers/helpers.py`), the bot process gets `SIGKILL`. Within `T_KILL`, and **before any new bot instance or startup sweep runs**, neither the worker PID nor the helper PID exists (checked through `/proc`, against PID start times to rule out reuse). This verifies L2 alone. A survivor is an L2 containment failure.
+  - [ ] **Bot-kill test in the container**: the same scenario in the Docker container built from the Phase 1 foundation (`init: true`, private PID namespace). Within `T_KILL` of the bot being killed, the container has exited and neither the worker nor the helper is left running (checked from the host, before any restart). A survivor is an L2/L3 containment failure.
+  - [ ] **Worker-crash test with helper**: killing only the worker (`SIGKILL`) while its helper runs leaves no helper alive within `T_KILL`. The supervisor's post-mortem finds the process group empty before the replacement starts.
   - [ ] Helpers run in the worker's process group (PGID check). A source scan finds no subprocess call outside `workers/helpers.py`, and no `start_new_session`, `process_group`, `preexec_fn` or `shell=True` in it.
-  - [ ] **Startup sweep test**: stale `pgid` records with a live, matching stub process are cleaned up at start-up. A record whose PGID now belongs to an unrelated process (start time mismatch) is ignored, and that process is left untouched.
-  - [ ] Graceful shutdown leaves no worker processes and empty temp dirs.
+  - [ ] **Startup sweep test**: stale `pgid` records with a live, matching stub process are cleaned up at start-up. A record whose PGID now belongs to an unrelated process (start time mismatch) is ignored, and that process is left untouched. This test verifies **recovery only**. It is separate from, and never substitutes for, the bot-kill containment tests.
+  - [ ] **`D`-state supervisor behaviour** (simulated: the process-state reading is injected as `D`, so no real process is put in `D` state): the supervisor keeps the worker slot out of service, does not delete or reuse the job dir, logs an alert, and completes cleanup and replacement only after the exit is confirmed.
+  - [ ] Graceful shutdown leaves no worker or helper processes (within the shutdown grace period plus `T_KILL`) and empty temp dirs.
 - [ ] After N success, failure, timeout and crash jobs, the temp root is empty (tested).
 - [ ] **Storage privacy**: a schema test asserts that no table has columns for image data, OCR text, message text, filenames, Telegram file IDs or raw user IDs, and that `events` has no image class.
 - [ ] **Retention**: pruning deletes rows older than the configured retention for each table (tested with a fake clock). The "delete my data" action removes the user's settings, daily usage and events rows (tested).
@@ -76,7 +88,7 @@ General criteria for **every** phase (G):
 - [ ] Each line has a bounding box and a confidence. Low-confidence and unreadable regions are produced on degraded fixtures.
 - [ ] An image without text produces "no text detected" (not an error).
 - [ ] Rotated (90/180/270) fixtures are corrected before recognition.
-- [ ] If the selected engine uses a helper executable (for example the Tesseract CLI): the binary is verified not to be set-ID or capability-bearing, not to daemonise and not to change its process group. The Phase 2 bot-kill, worker-crash and timeout tests are repeated with the real helper, and no helper process survives.
+- [ ] If the selected engine uses a helper executable (for example the Tesseract CLI): the binary is verified not to be set-ID or capability-bearing, not to daemonise and not to change its process group. The Phase 2 bot-kill, worker-crash and timeout tests are repeated with the real helper under the same process-cleanup test rules (`T_KILL`, no startup sweep before the assertion), and no helper process survives.
 - [ ] No runtime network access is needed (tested with the network disabled in the container).
 
 ## Phase 4 — Quality analysis
@@ -122,7 +134,7 @@ General criteria for **every** phase (G):
 - [ ] End-to-end tests (mocked Telegram → real supervised workers → report) pass for every image category.
 - [ ] A real-image campaign across all categories (owner-supplied, non-sensitive) has its results documented, including failures.
 - [ ] Performance measured on a machine matching the target VPS tier: p50/p95 latency, peak RSS per worker, cold start and worker-replacement time. Targets from NFR-PERF are met, or the deviations are documented and approved.
-- [ ] A soak test of ≥ 200 sequential jobs, including induced timeouts and crashes, shows no unbounded RSS growth, **no surviving orphan processes** (worker and helper process count back to baseline, including after at least 10 induced bot-process kills and restarts), and an empty temp dir afterwards.
+- [ ] A soak test of ≥ 200 sequential jobs, including induced timeouts and crashes, shows no unbounded RSS growth, **no surviving orphan processes** (after each of at least 10 induced bot-process kills, the worker and helper process count returns to baseline within `T_KILL`, before the bot is restarted, so a startup sweep cannot mask a containment failure), and an empty temp dir afterwards. Any survivor is recorded as a containment failure.
 - [ ] Privacy audit: a log scan finds no OCR text, message content or filenames. A database scan finds only allowed fields. Failure-path tests leave no files.
 - [ ] Every known bug is fixed or tracked with severity.
 
@@ -135,5 +147,5 @@ General criteria for **every** phase (G):
 - [ ] Image vulnerability scan results are recorded, with no unaddressed critical findings.
 - [ ] Health check is green. A restart-on-failure test passes. A backup and restore of SQLite is tested. Backup rotation matches the documented retention.
 - [ ] Production smoke test: `/start` plus 3 image types processed successfully on the live bot. After the test, no worker or helper processes beyond the configured count exist.
-- [ ] With the owner's authorisation, in the production container configuration on the VPS (before go-live, or in an agreed window), the bot process is killed during a job that runs a helper. The container stops or restarts, and no worker or helper process from the old instance remains (`docker top` / host `ps`). The container is confirmed to use a private PID namespace (not `pid: host`).
+- [ ] With the owner's authorisation, in the production container configuration on the VPS (before go-live, or in an agreed window), the bot process is killed during a job that runs a helper. Within `T_KILL`, the old container instance has exited and no worker or helper process from it remains (host `ps`, checked before the restarted instance runs its startup sweep). A survivor is recorded as a containment failure, not resolved by the restart. The container is confirmed to use a private PID namespace (not `pid: host`).
 - [ ] `DEPLOYMENT.md`, `OPERATIONS.md` and `USER_GUIDE_FA.md` are complete. The user guide states the privacy and retention policy (pseudonymous statistics, retention periods, how to delete one's data).

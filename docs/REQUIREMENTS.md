@@ -1,6 +1,6 @@
 # Image Inspector — Requirements
 
-Status: Phase 0 (revision 2). IDs are referenced by `ACCEPTANCE_CRITERIA.md` and `ROADMAP.md`.
+Status: Phase 0 (revision 3). IDs are referenced by `ACCEPTANCE_CRITERIA.md` and `ROADMAP.md`.
 Priority: **M** = must, **S** = should, **C** = could (v1 if time and resources allow).
 
 ---
@@ -151,8 +151,8 @@ Targets are provisional. They will be confirmed against the real VPS specs and m
 | NFR-PERF-05 | Per-image hard timeout (default 60 s), enforced by the supervisor killing the worker's whole process group (SIGTERM, grace, SIGKILL), confirming exit, then cleaning up and replacing the worker. Cancelling an asyncio/executor future does not count as enforcement (ARCHITECTURE §11). |
 | NFR-PERF-06 | Models are loaded once per worker, not per request. |
 | NFR-PERF-07 | The Telegram event loop is never blocked by CPU-bound work. |
-| NFR-PERF-08 | A timed-out or crashed job leaves no running process (including child processes) and no temp files behind, and does not affect jobs on other workers. |
-| NFR-PERF-09 | If the bot process exits for any reason, no worker or helper subprocess remains alive. This must be verified by Linux tests, both without a container and in the production container. Workers are supported on Linux only (ARCHITECTURE §11.2–11.3). |
+| NFR-PERF-08 | A timed-out or crashed job must leave no running worker or compliant helper process and no temp files behind, and must not affect jobs on other workers. Termination uses `SIGKILL` of the worker's whole process group (helpers additionally carry the chained parent-death signal) and must be confirmed before the job dir is deleted and a replacement worker starts. For ordinary killable processes this is mandatory and verified by Linux tests within the documented termination bound. **Residual limitation:** a process in uninterruptible kernel `D` state cannot be terminated until its kernel I/O operation completes, so `SIGKILL` cannot guarantee its immediate death. In that case the supervisor keeps the worker slot out of service, keeps the job dir until exit is confirmed, and raises an alert (ARCHITECTURE §11.2). |
+| NFR-PERF-09 | Under the supported Linux process model (ARCHITECTURE §11.2–11.3: workers spawned and helpers launched as documented, allow-listed compliant helpers, production container with `init: true` and a private PID namespace), when the bot process exits for any reason, all worker and helper processes must be terminated. This happens through the race-safe parent-death chain (L2) in every deployment, plus container PID-namespace teardown (L3) in production. For ordinary killable processes this is mandatory, not best effort: Linux tests without a container and in the production container must show that no worker or helper remains alive within the documented termination bound. A survivor is a containment failure and is not satisfied by a later startup recovery sweep (L4). **Residual limitation:** a process in uninterruptible kernel `D` state receives `SIGKILL` but cannot terminate until its kernel I/O completes; Linux cannot guarantee its immediate termination. Workers are supported on Linux only. |
 
 ### 2.3 Privacy and security (NFR-SEC)
 
