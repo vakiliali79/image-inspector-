@@ -1,0 +1,51 @@
+# Image Inspector - Phase 1 Compose foundation (local development only; nothing is deployed).
+#
+# What this provides now: the security settings from ARCHITECTURE.md section 12 applied
+# to the Phase 1 placeholder entrypoint, which validates configuration, prepares the
+# temporary root and exits. There is no Telegram bot and no worker supervisor yet, so
+# this file does NOT provide worker isolation or the L2/L3 containment of section 11.3.
+#
+# Private PID namespace: there is deliberately no `pid:` key. The default is a private
+# namespace; `pid: host` is forbidden by ARCHITECTURE.md section 11.3 (L3).
+#
+# Usage:
+#   cp .env.example .env    # then replace the placeholders
+#   docker compose up --build
+#
+# Resource limits are configurable placeholders, not measured VPS values.
+
+name: image-inspector
+
+services:
+  bot:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: runtime
+    image: image-inspector:phase1
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      TEMP_ROOT: /app/tmp
+    init: true
+    read_only: true
+    tmpfs:
+      - /app/tmp:rw,noexec,nosuid,nodev,size=${TMPFS_SIZE:-256m},mode=0700,uid=10001,gid=10001
+    user: "10001:10001"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${MEM_LIMIT:-1g}
+    cpus: ${CPUS:-1.0}
+    pids_limit: ${PIDS_LIMIT:-64}
+    # The Phase 1 entrypoint exits after its checks, so it must not be restarted in a loop.
+    # A restart policy is introduced with the long-running bot in Phase 2 / Phase 8.
+    restart: "no"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

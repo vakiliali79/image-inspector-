@@ -1,0 +1,24 @@
+# Secrets: never commit real configuration or secret files.
+.env
+.env.*
+!.env.example
+secrets/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.hypothesis/
+.coverage
+.coverage.*
+htmlcov/
+
+# Runtime data (temporary job files, future SQLite data)
+var/
+tmp/
+
+# Models are fetched at image build time (Phase 3+), never committed.
+models/
