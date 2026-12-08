@@ -38,6 +38,7 @@ from typing import Final, Literal
 from image_inspector.errors import ErrorCode, WorkerError
 from image_inspector.log_fields import BoolField, EnumField, IntField
 from image_inspector.logging_setup import declare_event, log_event
+from image_inspector.ocr.result import OcrResult
 from image_inspector.security.tempfiles import TempStorage
 from image_inspector.workers import protocol
 from image_inspector.workers.procutil import ProcessInspector, kill_group
@@ -80,6 +81,9 @@ class SupervisorConfig:
     max_pixels: int
     min_side: int
     pipeline: str = DEFAULT_PIPELINE
+    # JSON-primitive options passed to the pipeline module's optional ``load(options)``,
+    # called in the worker before READY (Phase 3: OCR engine paths and thresholds).
+    pipeline_options: Mapping[str, object] = field(default_factory=dict)
     helper_allowlist: Mapping[str, str] = field(default_factory=dict)
     kill_confirm_timeout: float = 5.0  # T_KILL (ACCEPTANCE_CRITERIA)
     monitor_interval: float = 0.1
@@ -94,6 +98,7 @@ class JobOutcome:
     metadata: protocol.ImageMetadata | None = None
     error_code: ErrorCode | None = None
     duration_ms: int = 0
+    ocr: OcrResult | None = None
 
 
 class SlotState(enum.Enum):
@@ -288,7 +293,9 @@ class WorkerSupervisor:
 
     def _finish(self, outcome: JobOutcome, started: float) -> JobOutcome:
         duration = max(0, int((self._clock() - started) * 1000))
-        final = JobOutcome(outcome.status, outcome.metadata, outcome.error_code, duration)
+        final = JobOutcome(
+            outcome.status, outcome.metadata, outcome.error_code, duration, outcome.ocr
+        )
         log_event(logger, logging.INFO, "job_finished", status=final.status, duration_ms=duration)
         return final
 
@@ -327,6 +334,7 @@ class WorkerSupervisor:
             "scratch_dir": str(scratch),
             "jobs_dir": str(self._storage.jobs_dir),
             "pipeline": self._config.pipeline,
+            "pipeline_options": dict(self._config.pipeline_options),
             "max_pixels": self._config.max_pixels,
             "min_side": self._config.min_side,
             "helper_allowlist": dict(self._config.helper_allowlist),
@@ -388,7 +396,7 @@ class WorkerSupervisor:
             self._begin_terminate(worker, "protocol")
             return
         if isinstance(msg, protocol.Result):
-            outcome = JobOutcome("ok", metadata=msg.metadata)
+            outcome = JobOutcome("ok", metadata=msg.metadata, ocr=msg.ocr)
         else:
             outcome = JobOutcome("rejected", error_code=msg.code)
         worker.job = None

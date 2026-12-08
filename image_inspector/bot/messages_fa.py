@@ -8,9 +8,12 @@
   characters are inserted.
 """
 
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 from image_inspector.errors import ErrorCode
+
+if TYPE_CHECKING:
+    from image_inspector.ocr.result import OcrLine, OcrResult
 
 Z: Final[str] = chr(0x200C)  # zero-width non-joiner (never literal in source)
 
@@ -125,7 +128,7 @@ def queued(position: int) -> str:
     return f"🕒 در صف پردازش؛ نوبت شما: {position}"
 
 
-def result(
+def image_facts(
     *,
     fmt: str,
     width: int,
@@ -135,12 +138,9 @@ def result(
     rotated: bool,
     had_metadata: bool,
     frame_count: int,
-) -> str:
-    lines = [
-        "✅ تصویر دریافت و بررسی اولیه شد.",
-        f"• قالب: {fmt}",
-        f"• ابعاد: {width}×{height} پیکسل",
-    ]
+) -> list[str]:
+    """Facts about the received image (Phase 2), shown with every successful result."""
+    lines = [f"• قالب: {fmt}", f"• ابعاد: {width}×{height} پیکسل"]
     if rotated:
         lines.append(
             f"• جهت تصویر بر اساس اطلاعات دوربین اصلاح شد "
@@ -150,12 +150,105 @@ def result(
         lines.append(f"• فراداده{Z}های تصویر (مانند موقعیت مکانی) در نسخهٔ کاری حذف شد.")
     if frame_count > 1:
         lines.append(f"• فایل {frame_count} صفحه داشت؛ فقط صفحهٔ اول بررسی شد.")
-    lines.append("")
+    return lines
+
+
+def result(facts: list[str]) -> str:
+    """Reply when OCR is disabled (``OCR_ENABLED=false``): image facts only."""
+    lines = ["✅ تصویر دریافت و بررسی اولیه شد.", *facts, ""]
     lines.append(
-        f"ℹ️ استخراج متن، تحلیل کیفیت و تشخیص نوع سند هنوز فعال نیست و در نسخه{Z}های بعدی "
-        f"اضافه می{Z}شود."
+        f"ℹ️ استخراج متن غیرفعال است. تحلیل کیفیت و تشخیص نوع سند در نسخه{Z}های بعدی اضافه می{Z}شود."
     )
     return "\n".join(lines)
+
+
+# ------------------------------------------------------------------ Phase 3 OCR text
+#
+# An interim plain-text display of the OCR result (no parse_mode, so nothing in the
+# text is interpreted). The full report is Phase 6. Recognised text is shown as
+# ``text_norm`` in reading order; it is never corrected or translated. Words below the
+# confident tier are marked, unreadable words and lines are replaced by a marker, never
+# by a guess.
+
+UNREADABLE_MARK: Final[str] = "[ناخوانا]"
+LOW_CONFIDENCE_MARK: Final[str] = "(?)"
+# Telegram's limit is 4096 UTF-16 units per message; leave room for the header.
+MESSAGE_LIMIT: Final[int] = 3800
+# Bidi embedding/override/isolate controls: removed from displayed OCR text so that a
+# recognised string can never reorder the surrounding message.
+_BIDI_CONTROLS: Final[dict[int, None]] = dict.fromkeys(
+    [*range(0x202A, 0x202F), *range(0x2066, 0x206A)]
+)
+
+
+def _display_line(line: "OcrLine") -> str:
+    if line.tier == "unreadable":
+        return UNREADABLE_MARK
+    parts: list[str] = []
+    for word in line.words:
+        if word.tier == "unreadable":
+            if not parts or parts[-1] != UNREADABLE_MARK:
+                parts.append(UNREADABLE_MARK)
+            continue
+        text = word.text_norm.translate(_BIDI_CONTROLS)
+        parts.append(text + LOW_CONFIDENCE_MARK if word.tier == "low" else text)
+    return " ".join(parts)
+
+
+def ocr_result(ocr: "OcrResult", facts: list[str]) -> list[str]:
+    """The OCR reply, split into messages of at most ``MESSAGE_LIMIT`` characters."""
+    head: list[str] = []
+    not_recognised = sum(1 for u in ocr.unreadable if u.reason == "not_recognised")
+    if ocr.text_detected:
+        head.append("✅ متن تصویر استخراج شد.")
+        head.append(f"• تعداد خطوط: {ocr.stats.line_count}")
+        head.append(f"• میانگین اطمینان: {round(ocr.stats.mean_confidence * 100)}%")
+    else:
+        head.append("🔍 متنی در این تصویر شناسایی نشد.")
+    head.extend(facts)
+    if ocr.orientation_degrees:
+        head.append(
+            f"• تصویر چرخیده بود و پیش از خواندن {ocr.orientation_degrees} درجه چرخانده شد."
+        )
+    words = [w for line in ocr.lines for w in line.words]
+    if any(w.tier == "low" for w in words):
+        head.append(f"• کلمات با اطمینان کم با {LOW_CONFIDENCE_MARK} مشخص شده{Z}اند.")
+    if any(line.tier == "unreadable" for line in ocr.lines) or any(
+        w.tier == "unreadable" for w in words
+    ):
+        head.append(
+            f"• بخش{Z}های ناخوانا با {UNREADABLE_MARK} مشخص شده{Z}اند و حدس زده نشده{Z}اند."
+        )
+    if not_recognised:
+        head.append(f"• در {not_recognised} ناحیه از تصویر نشانهٔ متن دیده شد که خوانده نشد.")
+    if ocr.truncated:
+        head.append(f"• متن بیش از حد طولانی بود و فقط بخشی از آن نمایش داده می{Z}شود.")
+    head.append("")
+    head.append(
+        f"ℹ️ تحلیل کیفیت و تشخیص نوع سند هنوز فعال نیست و در نسخه{Z}های بعدی اضافه می{Z}شود."
+    )
+    if not ocr.text_detected:
+        return ["\n".join(head)]
+
+    body: list[str] = ["", "📝 متن:"]
+    previous_block = None
+    for line in ocr.lines:
+        if previous_block is not None and line.block != previous_block:
+            body.append("")
+        previous_block = line.block
+        body.append(_display_line(line))
+
+    messages: list[str] = []
+    current = "\n".join(head)
+    for row in body:
+        candidate = f"{current}\n{row}" if current else row
+        if len(candidate) > MESSAGE_LIMIT and current:
+            messages.append(current)
+            current = row
+        else:
+            current = candidate
+    messages.append(current)
+    return [m[:MESSAGE_LIMIT] for m in messages]
 
 
 NOT_IMAGE_MESSAGE: Final[str] = (

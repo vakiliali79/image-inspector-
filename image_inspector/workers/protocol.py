@@ -14,8 +14,13 @@ from dataclasses import dataclass
 from typing import Any, Final, Literal
 
 from image_inspector.errors import ErrorCode
+from image_inspector.ocr.result import OcrResult, OcrResultError
 
-MAX_MESSAGE_BYTES: Final[int] = 64 * 1024
+# Phase 3: a RESULT carries the OCR result (text, boxes, confidences). Its own limits
+# (ocr/result.py: 400 lines, 20000 characters, 400 unreadable regions) keep a legal
+# result under about 1.5 MB of ASCII-escaped JSON; tests/test_protocol.py checks a
+# maximal one fits. The cap bounds what a compromised worker can make the bot read.
+MAX_MESSAGE_BYTES: Final[int] = 4 * 1024 * 1024
 _JOB_ID_RE: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{32}")
 _WORKER_ID_RE: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 _MAX_DIMENSION: Final[int] = 1_000_000
@@ -27,6 +32,7 @@ WORKER_ERROR_CODES: Final[frozenset[ErrorCode]] = frozenset(
         ErrorCode.IMAGE_CORRUPT,
         ErrorCode.IMAGE_TOO_LARGE,
         ErrorCode.IMAGE_TOO_SMALL,
+        ErrorCode.OCR_FAILED,
         ErrorCode.INTERNAL,
     }
 )
@@ -100,6 +106,7 @@ class Ready:
 class Result:
     job_id: str
     metadata: ImageMetadata
+    ocr: OcrResult | None = None  # None when OCR is disabled (stub pipeline)
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,8 +160,15 @@ def encode_worker_message(msg: WorkerMessage) -> bytes:
     match msg:
         case Ready(worker_id):
             return _dump({"type": "READY", "worker_id": worker_id})
-        case Result(job_id, metadata):
-            return _dump({"type": "RESULT", "job_id": job_id, "metadata": metadata.to_json()})
+        case Result(job_id, metadata, ocr):
+            return _dump(
+                {
+                    "type": "RESULT",
+                    "job_id": job_id,
+                    "metadata": metadata.to_json(),
+                    "ocr": None if ocr is None else ocr.to_json(),
+                }
+            )
         case Error(job_id, code):
             return _dump({"type": "ERROR", "job_id": job_id, "code": code.value})
     raise ProtocolError("unknown message")  # pragma: no cover - exhaustive
@@ -168,8 +182,14 @@ def decode_worker_message(data: bytes) -> WorkerMessage:
         if type(worker_id) is not str or not _WORKER_ID_RE.fullmatch(worker_id):
             raise ProtocolError("invalid worker id")
         return Ready(worker_id)
-    if kind == "RESULT" and set(obj) == {"type", "job_id", "metadata"}:
-        return Result(_job_id(obj["job_id"]), ImageMetadata.from_json(obj["metadata"]))
+    if kind == "RESULT" and set(obj) == {"type", "job_id", "metadata", "ocr"}:
+        ocr = None
+        if obj["ocr"] is not None:
+            try:
+                ocr = OcrResult.from_json(obj["ocr"])
+            except OcrResultError:
+                raise ProtocolError("invalid result") from None
+        return Result(_job_id(obj["job_id"]), ImageMetadata.from_json(obj["metadata"]), ocr)
     if kind == "ERROR" and set(obj) == {"type", "job_id", "code"}:
         code = obj["code"]
         try:

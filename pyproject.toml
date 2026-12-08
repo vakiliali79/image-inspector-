@@ -44,6 +44,12 @@ ignore = []
 # Persian user texts and the tests that check them legitimately contain Arabic-script letters.
 "image_inspector/bot/messages_fa.py" = ["RUF001"]
 "tests/test_bot*.py" = ["RUF001"]
+# Phase 3 OCR: Persian/Arabic characters are the subject of the OCR code and its tests.
+"image_inspector/ocr/*.py" = ["RUF001", "RUF003"]
+"tests/test_ocr*.py" = ["RUF001", "RUF003"]
+# Offline OCR benchmark tooling (not shipped): Persian corpus text, a seeded RNG for
+# reproducible degradations, subprocess calls to the benchmarked CLI, sys.path setup.
+"tools/ocr_bench/**" = ["RUF001", "RUF003", "S311", "S603", "S607", "E402"]
 
 [tool.mypy]
 python_version = "3.12"

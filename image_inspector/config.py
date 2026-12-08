@@ -140,6 +140,24 @@ class Settings(BaseSettings):
     settings_inactive_days: int = Field(default=365, ge=1, le=3_650)
     global_stats_retention_days: int = Field(default=365, ge=1, le=3_650)
 
+    # OCR (Phase 3, docs/phases/PHASE_3.md). The library and models are installed in the
+    # image under /opt/tesseract by the Dockerfile; workers load them before READY.
+    ocr_enabled: bool = True
+    ocr_tesseract_lib: Path = Path("/opt/tesseract/lib/libtesseract.so.5")
+    ocr_tessdata_dir: Path = Path("/opt/tesseract/tessdata")
+    ocr_max_side: int = Field(default=2560, ge=1024, le=8192)
+    ocr_target_line_height: int = Field(default=48, ge=24, le=96)
+    ocr_orientation: bool = True
+    ocr_combine: bool = True
+    ocr_check_missed_text: bool = True
+    ocr_confident_threshold: float = Field(default=0.85, gt=0.0, le=1.0)
+    ocr_unreadable_threshold: float = Field(default=0.60, ge=0.0, lt=1.0)
+    # Normalisation rules N2-N5 (N1, digits to ASCII, is always applied).
+    ocr_norm_separators: bool = True
+    ocr_norm_percent: bool = True
+    ocr_norm_yeh_kaf: bool = False
+    ocr_norm_strip_marks: bool = True
+
     @field_validator("allowed_user_ids", "admin_user_ids", mode="before")
     @classmethod
     def _parse_user_ids(cls, value: object) -> object:
@@ -221,7 +239,27 @@ class Settings(BaseSettings):
             raise ValueError("DATA_DIR must not be TEMP_ROOT or inside it (temp files are swept)")
         if self.temp_root.is_relative_to(self.data_dir):
             raise ValueError("TEMP_ROOT must not be inside DATA_DIR")
+        if self.ocr_unreadable_threshold >= self.ocr_confident_threshold:
+            raise ValueError("OCR_UNREADABLE_THRESHOLD must be lower than OCR_CONFIDENT_THRESHOLD")
         return self
+
+    def ocr_options(self) -> dict[str, object]:
+        """JSON-primitive options for the OCR pipeline's ``load`` (pipeline/ocr_pipeline.py)."""
+        return {
+            "tesseract_lib": str(self.ocr_tesseract_lib),
+            "tessdata_dir": str(self.ocr_tessdata_dir),
+            "max_side": self.ocr_max_side,
+            "target_line_height": self.ocr_target_line_height,
+            "orientation": self.ocr_orientation,
+            "combine": self.ocr_combine,
+            "check_missed_text": self.ocr_check_missed_text,
+            "tier_confident": float(self.ocr_confident_threshold),
+            "tier_unreadable": float(self.ocr_unreadable_threshold),
+            "n2_separators": self.ocr_norm_separators,
+            "n3_percent": self.ocr_norm_percent,
+            "n4_yeh_kaf": self.ocr_norm_yeh_kaf,
+            "n5_strip_marks": self.ocr_norm_strip_marks,
+        }
 
     @property
     def max_file_size_bytes(self) -> int:
@@ -252,6 +290,8 @@ class Settings(BaseSettings):
             "rate_limit_per_minute": self.rate_limit_per_minute,
             "worker_max_jobs": self.worker_max_jobs,
             "worker_rss_limit_mb": self.worker_rss_limit_mb,
+            "ocr_enabled": self.ocr_enabled,
+            "ocr_target_line_height": self.ocr_target_line_height,
             # Counts only: raw Telegram IDs are never logged.
             "allowed_user_count": len(self.allowed_user_ids),
             "admin_user_count": len(self.admin_user_ids),

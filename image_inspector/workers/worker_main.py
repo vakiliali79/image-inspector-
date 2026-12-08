@@ -13,7 +13,10 @@ Start-up sequence, executed first in :func:`worker_entry`:
    which helper subprocesses inherit;
 4. write the PGID record (PGID, start time, executable) for the startup recovery sweep;
 5. limit native thread pools and point ``TMPDIR`` at the worker's scratch dir;
-6. load the pipeline (the "models"), then send ``READY``.
+6. load the pipeline (the "models"): import its module and, if it defines
+   ``load(options)``, call it with the supervisor's ``pipeline_options`` (Phase 3: the
+   OCR engine and models are loaded here); then send ``READY``. A failing ``load``
+   exits with ``EXIT_STARTUP_FAILED`` before ``READY``.
 
 The worker never lets an exception escape: Python's default handling would print a
 traceback, which can contain data, to stderr. It exits with a fixed code instead.
@@ -94,7 +97,15 @@ def _run(conn: object, cfg: dict[str, object]) -> int:
     )
     # Step 6: load the pipeline ("models"), then report READY.
     module_name, _, func_name = str(cfg["pipeline"]).partition(":")
-    pipeline = getattr(importlib.import_module(module_name), func_name)
+    module = importlib.import_module(module_name)
+    pipeline = getattr(module, func_name)
+    load = getattr(module, "load", None)
+    if load is not None:
+        options = cfg.get("pipeline_options", {})
+        try:
+            load(dict(options) if isinstance(options, dict) else {})
+        except Exception:
+            return EXIT_STARTUP_FAILED
     limits = {"max_pixels": int(cfg["max_pixels"]), "min_side": int(cfg["min_side"])}  # type: ignore[call-overload]
     jobs_root = Path(str(cfg["jobs_dir"])).resolve()
     conn.send_bytes(protocol.encode_worker_message(protocol.Ready(worker_id)))
@@ -113,4 +124,8 @@ def _run(conn: object, cfg: dict[str, object]) -> int:
             reply: protocol.WorkerMessage = protocol.Error(msg.job_id, ErrorCode.INTERNAL)
         else:
             reply = pipeline(input_path, msg.job_id, limits)
-        conn.send_bytes(protocol.encode_worker_message(reply))
+        try:
+            encoded = protocol.encode_worker_message(reply)
+        except protocol.ProtocolError:  # e.g. a result over MAX_MESSAGE_BYTES
+            encoded = protocol.encode_worker_message(protocol.Error(msg.job_id, ErrorCode.INTERNAL))
+        conn.send_bytes(encoded)

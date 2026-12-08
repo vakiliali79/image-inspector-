@@ -25,16 +25,22 @@ from image_inspector.bot.handlers import (
 )
 from image_inspector.bot.limits import AdmissionControl
 from image_inspector.config import Settings
+from image_inspector.errors import OcrUnavailableError
 from image_inspector.log_fields import BoolField, IntField
 from image_inspector.logging_setup import correlation_scope, declare_event, log_event
 from image_inspector.security.pseudonym import Pseudonymizer
 from image_inspector.security.tempfiles import TempStorage
 from image_inspector.storage.db import DB_FILENAME, AsyncDatabase, Database, Retention
-from image_inspector.workers.supervisor import SupervisorConfig, WorkerSupervisor
+from image_inspector.workers.supervisor import (
+    DEFAULT_PIPELINE,
+    SupervisorConfig,
+    WorkerSupervisor,
+)
 
 logger = logging.getLogger(__name__)
 
 MAINTENANCE_INTERVAL_SECONDS: Final[float] = 3600.0
+OCR_PIPELINE: Final[str] = "image_inspector.pipeline.ocr_pipeline:run"
 _ROWS = IntField(0, 1_000_000_000)
 
 declare_event(
@@ -67,6 +73,8 @@ def supervisor_config(settings: Settings) -> SupervisorConfig:
         max_jobs_per_worker=settings.worker_max_jobs,
         max_pixels=settings.max_image_pixels,
         min_side=settings.min_image_side,
+        pipeline=OCR_PIPELINE if settings.ocr_enabled else DEFAULT_PIPELINE,
+        pipeline_options=settings.ocr_options() if settings.ocr_enabled else {},
     )
 
 
@@ -79,6 +87,19 @@ def retention(settings: Settings) -> Retention:
     )
 
 
+def check_ocr_files(settings: Settings) -> None:
+    """Fail fast, before any worker starts, when OCR is enabled but not installed."""
+    if not settings.ocr_enabled:
+        return
+    from image_inspector.ocr.engine import MODEL_FILES
+
+    tessdata = settings.ocr_tessdata_dir
+    if not settings.ocr_tesseract_lib.is_file() or not all(
+        (tessdata / name).is_file() for name in MODEL_FILES
+    ):
+        raise OcrUnavailableError("OCR library or model files not found")
+
+
 @dataclass
 class Services:
     temp: TempStorage
@@ -89,6 +110,7 @@ class Services:
 
 async def start_services(settings: Settings) -> Services:
     """Start temp storage, database and workers. Raises on failure (nothing left running)."""
+    check_ocr_files(settings)
     temp = TempStorage(settings.temp_root, stale_after_seconds=settings.stale_dir_max_age_seconds)
     temp.prepare()
     db = AsyncDatabase(Database(settings.data_dir / DB_FILENAME))

@@ -36,6 +36,9 @@ class ErrorCode(StrEnum):
     WORKER_UNAVAILABLE = "E_WORKER_UNAVAILABLE"
     PROTOCOL = "E_PROTOCOL"
     STORAGE = "E_STORAGE"
+    # Phase 3: OCR.
+    OCR_UNAVAILABLE = "E_OCR_UNAVAILABLE"
+    OCR_FAILED = "E_OCR_FAILED"
 
 
 class InspectorError(Exception):
@@ -92,3 +95,9 @@ class StorageError(InspectorError):
     """A persistent-storage (SQLite) operation failed."""
 
     code = ErrorCode.STORAGE
+
+
+class OcrUnavailableError(InspectorError):
+    """The OCR engine or a model could not be loaded or used (no user data in the text)."""
+
+    code = ErrorCode.OCR_UNAVAILABLE

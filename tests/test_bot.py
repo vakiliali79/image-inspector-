@@ -31,6 +31,7 @@ from image_inspector.security.tempfiles import TempStorage
 from image_inspector.storage.db import DB_FILENAME, AsyncDatabase, Database, UserSettings
 from image_inspector.workers.protocol import ImageMetadata
 from image_inspector.workers.supervisor import JobOutcome
+from tests.ocr_engine import ENGINE
 from tests.support import images
 from tests.support.fake_telegram import (
     TOKEN,
@@ -567,7 +568,8 @@ async def test_fixtures_through_real_workers(make_harness: Factory) -> None:
             )
             final = h.session.texts()[-1]
             if code is None:
-                assert final.startswith("✅")
+                # OCR enabled (engine installed): a blank image has no text; else stub.
+                assert final.startswith("🔍" if ENGINE is not None else "✅")
                 assert "40×80" in final
                 assert "فراداده" in final
             else:

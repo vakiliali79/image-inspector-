@@ -37,6 +37,7 @@ from image_inspector.log_fields import (
     EXCEPTION_TYPE_FIELD,
     BoolField,
     EnumField,
+    IntField,
 )
 from image_inspector.logging_setup import (
     correlation_scope,
@@ -44,6 +45,7 @@ from image_inspector.logging_setup import (
     get_correlation_id,
     log_event,
 )
+from image_inspector.ocr.result import OcrResult
 from image_inspector.security.pseudonym import Pseudonymizer
 from image_inspector.security.tempfiles import TempStorage
 from image_inspector.storage.db import AsyncDatabase, EventStatus, UserSettings
@@ -82,6 +84,18 @@ declare_event("image_rejected", stage=EnumField(_STAGES), error_code=ERROR_CODE_
 declare_event("storage_failed", error_code=ERROR_CODE_FIELD)
 declare_event("user_data_deleted", wal_cleared=BoolField())
 declare_event("db_wal_checkpoint_pending")
+# Phase 3: OCR counts and timing only (ocr/result.py limits bound every count).
+declare_event(
+    "ocr_finished",
+    lines=IntField(0, 400),
+    words=IntField(0, 60_000),
+    low_confidence_lines=IntField(0, 400),
+    unreadable_regions=IntField(0, 400),
+    orientation=IntField(0, 270),
+    text_detected=BoolField(),
+    truncated=BoolField(),
+    ocr_ms=IntField(0, 3_600_000),
+)
 
 
 def _error_type(exc: BaseException) -> str:
@@ -367,11 +381,12 @@ async def _record(
         log_event(logger, logging.ERROR, "storage_failed", error_code=exc.code.value)
 
 
-def _result_text(outcome: JobOutcome) -> str:
+def _result_texts(outcome: JobOutcome) -> list[str]:
+    """Reply messages for a successful job: the OCR text if OCR ran, else image facts."""
     meta = outcome.metadata
     if meta is None:  # pragma: no cover - "ok" always carries metadata
-        return fa.error(ErrorCode.INTERNAL, get_correlation_id())
-    return fa.result(
+        return [fa.error(ErrorCode.INTERNAL, get_correlation_id())]
+    facts = fa.image_facts(
         fmt=meta.format,
         width=meta.width,
         height=meta.height,
@@ -381,6 +396,9 @@ def _result_text(outcome: JobOutcome) -> str:
         had_metadata=meta.had_metadata,
         frame_count=meta.frame_count,
     )
+    if outcome.ocr is not None:
+        return fa.ocr_result(outcome.ocr, facts)
+    return [fa.result(facts)]
 
 
 async def process_image(
@@ -452,7 +470,12 @@ async def process_image(
         outcome = await ctx.runner.run_job(job_dir, INPUT_NAME)
         if outcome.status == "ok":
             await _record(ctx, user_key, "ok", None, outcome.duration_ms or _ms(started))
-            await _edit(status, message, _result_text(outcome))
+            if outcome.ocr is not None:
+                _log_ocr(outcome.ocr)
+            first, *rest = _result_texts(outcome)
+            await _edit(status, message, first)
+            for text in rest:
+                await _reply(message, text)
             return
         code = outcome.error_code or ErrorCode.INTERNAL
         log_event(logger, logging.INFO, "image_rejected", stage="worker", error_code=code.value)
@@ -468,6 +491,23 @@ async def process_image(
                 with contextlib.suppress(Exception):
                     ctx.temp.remove_dir(job_dir)
         ctx.admission.release(user_key)
+
+
+def _log_ocr(ocr: OcrResult) -> None:
+    """Counts and timings only: never text, boxes or anything derived from content."""
+    log_event(
+        logger,
+        logging.INFO,
+        "ocr_finished",
+        lines=ocr.stats.line_count,
+        words=ocr.stats.word_count,
+        low_confidence_lines=ocr.stats.low_confidence_lines,
+        unreadable_regions=ocr.stats.unreadable_regions,
+        orientation=ocr.orientation_degrees,
+        text_detected=ocr.text_detected,
+        truncated=ocr.truncated,
+        ocr_ms=ocr.duration_ms,
+    )
 
 
 def _ms(started: float) -> int:

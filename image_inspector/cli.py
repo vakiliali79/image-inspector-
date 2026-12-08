@@ -3,11 +3,13 @@
 * ``python -m image_inspector`` runs the Telegram bot (long polling) until SIGTERM/SIGINT.
 * ``python -m image_inspector --self-check`` validates the configuration, prepares the
   temp root and database, starts the workers, runs one generated test image through the
-  stub pipeline, shuts everything down and exits. It never contacts Telegram, so it is
+  pipeline (with OCR enabled, an image with rendered English text and digits that must
+  be detected), shuts everything down and exits. It never contacts Telegram, so it is
   used for container smoke tests.
 
 Exit codes: 0 = ok, 2 = configuration invalid, 3 = temporary storage error,
-4 = database error, 5 = workers failed to start, 6 = self-check job failed.
+4 = database error, 5 = workers failed to start, 6 = self-check job failed,
+7 = OCR library or model files missing.
 """
 
 import argparse
@@ -19,8 +21,20 @@ from collections.abc import Sequence
 
 from image_inspector import __version__
 from image_inspector.config import Settings, load_settings
-from image_inspector.errors import ConfigError, StorageError, TempStorageError, WorkerError
-from image_inspector.log_fields import ERROR_CODE_FIELD, VERSION_FIELD, EnumField, IntField
+from image_inspector.errors import (
+    ConfigError,
+    OcrUnavailableError,
+    StorageError,
+    TempStorageError,
+    WorkerError,
+)
+from image_inspector.log_fields import (
+    ERROR_CODE_FIELD,
+    VERSION_FIELD,
+    BoolField,
+    EnumField,
+    IntField,
+)
 from image_inspector.logging_setup import (
     configure_logging,
     correlation_scope,
@@ -34,6 +48,7 @@ EXIT_STORAGE = 3
 EXIT_DATABASE = 4
 EXIT_WORKERS = 5
 EXIT_SELF_CHECK = 6
+EXIT_OCR = 7
 
 # Field schemas mirror the Settings constraints (checked by tests/test_log_schemas.py).
 declare_event(
@@ -55,10 +70,15 @@ declare_event(
     allowed_user_count=IntField(0, 10_000),
     admin_user_count=IntField(0, 10_000),
     access_mode=EnumField({"allow_list", "public"}),
+    ocr_enabled=BoolField(),
+    ocr_target_line_height=IntField(24, 96),
 )
 declare_event("temp_storage_unavailable", error_code=ERROR_CODE_FIELD)
 declare_event("database_unavailable", error_code=ERROR_CODE_FIELD)
 declare_event("workers_unavailable", error_code=ERROR_CODE_FIELD)
+declare_event("ocr_unavailable", error_code=ERROR_CODE_FIELD)
+# Self-check OCR: counts only, never the recognised text.
+declare_event("self_check_ocr", lines=IntField(0, 400), text_detected=BoolField())
 declare_event("self_check_passed", width=IntField(1, 10_000), height=IntField(1, 10_000))
 declare_event("self_check_failed", error_code=ERROR_CODE_FIELD)
 
@@ -76,7 +96,8 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
 
 
 async def _self_check(settings: Settings) -> int:
-    from PIL import Image  # self-check only: the bot process otherwise never decodes images
+    # Self-check only: the bot process otherwise never decodes images.
+    from PIL import Image, ImageDraw, ImageFont
 
     from image_inspector.bot.app import start_services, stop_services
     from image_inspector.errors import ErrorCode
@@ -85,17 +106,34 @@ async def _self_check(settings: Settings) -> int:
     try:
         job_dir = services.temp.create_job_dir()
         buffer = io.BytesIO()
-        Image.new("RGB", (64, 48), (200, 100, 50)).save(buffer, format="PNG")
+        if settings.ocr_enabled:
+            image = Image.new("RGB", (480, 96), "white")
+            draw = ImageDraw.Draw(image)
+            draw.text(
+                (16, 24), "SELF CHECK 0123456789", fill="black", font=ImageFont.load_default(32)
+            )
+        else:
+            image = Image.new("RGB", (64, 48), (200, 100, 50))
+        image.save(buffer, format="PNG")
         with services.temp.open_new_file(job_dir, "in.bin") as handle:
             handle.write(buffer.getvalue())
         outcome = await services.supervisor.run_job(job_dir, "in.bin")
     finally:
         await stop_services(services, settings)
     leftovers = [*services.temp.jobs_dir.iterdir(), *services.temp.workers_dir.iterdir()]
-    if outcome.status != "ok" or outcome.metadata is None or leftovers:
+    ocr_missing = settings.ocr_enabled and (outcome.ocr is None or not outcome.ocr.text_detected)
+    if outcome.status != "ok" or outcome.metadata is None or leftovers or ocr_missing:
         code = outcome.error_code or ErrorCode.INTERNAL
         log_event(logger, logging.ERROR, "self_check_failed", error_code=code.value)
         return EXIT_SELF_CHECK
+    if outcome.ocr is not None:
+        log_event(
+            logger,
+            logging.INFO,
+            "self_check_ocr",
+            lines=outcome.ocr.stats.line_count,
+            text_detected=outcome.ocr.text_detected,
+        )
     log_event(
         logger,
         logging.INFO,
@@ -137,6 +175,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         except StorageError as exc:
             log_event(logger, logging.ERROR, "database_unavailable", error_code=exc.code.value)
             return EXIT_DATABASE
+        except OcrUnavailableError as exc:
+            log_event(logger, logging.ERROR, "ocr_unavailable", error_code=exc.code.value)
+            return EXIT_OCR
         except WorkerError as exc:
             log_event(logger, logging.ERROR, "workers_unavailable", error_code=exc.code.value)
             return EXIT_WORKERS

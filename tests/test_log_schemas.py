@@ -233,6 +233,8 @@ def test_startup_schema_mirrors_settings_constraints() -> None:
         "rate_limit_per_minute",
         "worker_max_jobs",
         "worker_rss_limit_mb",
+        "ocr_enabled",
+        "ocr_target_line_height",
     }
     derived = {"allowed_user_count", "admin_user_count", "access_mode"}
     assert set(schema) == public | derived | {"version"}
@@ -249,6 +251,8 @@ def test_startup_schema_mirrors_settings_constraints() -> None:
             ge = next(m.ge for m in info.metadata if isinstance(m, Ge))
             le = next(m.le for m in info.metadata if isinstance(m, Le))
             assert (spec.min_value, spec.max_value) == (ge, le), name
+        elif isinstance(spec, BoolField):
+            assert info.annotation is bool, name
         else:
             assert isinstance(spec, EnumField)
             assert spec.values == frozenset(info.annotation.__args__), name  # type: ignore[union-attr]

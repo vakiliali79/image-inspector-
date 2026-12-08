@@ -88,6 +88,27 @@ Only private chats are served; messages in groups and channels are ignored.
 | `WORKER_KILL_GRACE_SECONDS` | float, 0.1–30 | `2.0` | Time between SIGTERM and SIGKILL to the worker's process group. |
 | `WORKER_START_TIMEOUT_SECONDS` | integer, 1–600 | `60` | A worker that does not report READY in time is killed and restarted (at most 3 consecutive failures per slot, then the slot is disabled). |
 
+## OCR (Phase 3)
+
+See [`docs/phases/PHASE_3.md`](phases/PHASE_3.md) for the engine, models, measurements and the result schema.
+
+| Variable | Type | Default | Rules |
+|---|---|---|---|
+| `OCR_ENABLED` | boolean | `true` | `false` runs the Phase 2 stub pipeline (metadata only, no text). With `true`, startup fails with exit code 7 (`E_OCR_UNAVAILABLE`) if the library or a model file is missing. |
+| `OCR_TESSERACT_LIB` | path | `/opt/tesseract/lib/libtesseract.so.5` | The Tesseract shared library, loaded in each worker through ctypes. |
+| `OCR_TESSDATA_DIR` | path | `/opt/tesseract/tessdata` | Must contain `fas.traineddata`, `eng.traineddata` and `osd.traineddata` (checksums in `models/MANIFEST.json`). |
+| `OCR_MAX_SIDE` | integer, 1024–8192 | `2560` | Larger images are reduced to this longer side before OCR (boxes are reported in original image coordinates). |
+| `OCR_TARGET_LINE_HEIGHT` | integer, 24–96 | `48` | Text is rescaled so that the median line is this many pixels tall (chosen by benchmark). |
+| `OCR_ORIENTATION` | boolean | `true` | Detect and correct 90/180/270° page rotation before recognition. |
+| `OCR_COMBINE` | boolean | `true` | Second Persian-only pass; a low-confidence word of the main pass is replaced only when the Persian pass is clearly more confident. Roughly doubles recognition time. |
+| `OCR_CHECK_MISSED_TEXT` | boolean | `true` | Look for ink no recognised word covers; retry at other scales, then report what remains as `not_recognised` regions. |
+| `OCR_CONFIDENT_THRESHOLD` | float, (0, 1] | `0.85` | Words/lines at or above are `confident`. |
+| `OCR_UNREADABLE_THRESHOLD` | float, [0, 1) | `0.60` | Words/lines below are `unreadable` (shown as unreadable, never as text). Must be lower than `OCR_CONFIDENT_THRESHOLD`. |
+| `OCR_NORM_SEPARATORS` | boolean | `true` | N2: Arabic decimal/thousands separators to `.` and `,` in `text_norm`. |
+| `OCR_NORM_PERCENT` | boolean | `true` | N3: Arabic percent sign to `%` in `text_norm`. |
+| `OCR_NORM_YEH_KAF` | boolean | `false` | N4: Arabic yeh/kaf to Persian forms in `text_norm`. Off by default (it changes letters). |
+| `OCR_NORM_STRIP_MARKS` | boolean | `true` | N5: remove LRM/RLM/ALM marks the engine inserts around Latin runs, in `text_norm`. |
+
 ## Invalid combinations (rejected at startup)
 
 - `PSEUDONYM_KEY` equal to `BOT_TOKEN`.
@@ -97,6 +118,7 @@ Only private chats are served; messages in groups and channels are ignored.
 - `APP_ENV=production` without an explicit `DATA_DIR`.
 - `DATA_DIR` equal to `TEMP_ROOT`, inside it, or containing it.
 - An invalid entry in `ALLOWED_USER_IDS` / `ADMIN_USER_IDS` (the error names the variable, not the value).
+- `OCR_UNREADABLE_THRESHOLD` greater than or equal to `OCR_CONFIDENT_THRESHOLD`.
 
 ## Compose-only variables (`compose.yaml` interpolation)
 
