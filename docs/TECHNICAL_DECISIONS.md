@@ -23,7 +23,9 @@ Licence statements below are planning-time recollections, **not verified facts**
 - **Mode**: long polling (no inbound port, no TLS certificate). Webhook is a later option.
 - **File size**: the cloud Bot API serves downloads up to 20 MB. A self-hosted `telegram-bot-api` server raises this but adds a service. Not in v1 unless the owner requests it.
 
-## TD-03 OCR engine — Selected in Phase 3 (pending owner approval)
+## TD-03 OCR engine — Decided (owner approval 2026-12-08)
+
+**Decision**: Tesseract 5.3.4 and the Phase 3 OCR architecture are approved; Tesseract is pinned strictly to 5.3.4 and is not upgraded automatically (an upgrade needs a new benchmark and owner approval).
 
 **Phase 3 result** (`docs/phases/PHASE_3.md` §3): **Tesseract 5.3.4** (built from source, minimal, called through `ctypes`) with **`tessdata_fast` 4.1.0 `fas+eng`** and `tessdata` 4.1.0 `osd`, using the project's own line segmentation and per-line recognition. Clean synthetic set: Persian CER 1.5%, English CER 0.1%, mixed 2.7%; p50 559 ms; peak RSS 91 MiB. PaddleOCR 3.8.0 and RapidOCR 3.10.1 (PP-OCRv5 Arabic models) were measured and rejected: no ZWNJ in the dictionary, non-logical output order, Persian CER 8–83%, and 5–30× the memory. EasyOCR was not benchmarked (PyTorch, TD-15). Tesseract 5.5.x was rejected (drops Persian lines); the apt package and `tesserocr` were rejected (GPL JBIG-KIT via libtiff). The Phase 0 planning text follows.
 
@@ -118,17 +120,18 @@ The final engine, models and any two-engine combination strategy are chosen from
 - A small set of real photos supplied by the owner, consented and non-sensitive, kept *outside* git or anonymised.
 - Manual Telegram rendering tests on several clients for bidi presentation.
 
-## TD-12 Digit normalisation and text representations — Proposed
+## TD-12 Digit normalisation and text representations — Decided (2026-12-08)
 
 - Two representations per line: `text_raw` (engine output, never modified) and `text_norm` (built by documented rules N0–N4). Full definition in ARCHITECTURE §6.4.
 - N1 (digits → ASCII) is mandatory. It uses a `str.maketrans` table for U+06F0–U+06F9 and U+0660–U+0669 only. It is also applied as a final pass over generated report text.
-- N2 (`٫`→`.`, `٬`→`,`) and N3 (`٪`→`%`) are optional, proposed on, pending the owner.
-- Phase 3 added N5 (remove LRM/RLM/ALM that the engine inserts), default on, pending the owner. Implemented in `ocr/normalize.py`.
+- N2 (`٫` U+066B → `.`, `٬` U+066C → `,`) and N3 (`٪` U+066A → `%`): **approved, on by default** (switchable: `OCR_NORM_SEPARATORS`, `OCR_NORM_PERCENT`). With the shipped `fas` model they never fire, because the model cannot emit these characters.
+- N5 (remove LRM U+200E, RLM U+200F, ALM U+061C that the engine inserts): **approved, on by default**, on the strict guarantee that `text_raw` is never modified (tested at result level, `tests/test_ocr_decisions.py`). Implemented in `ocr/normalize.py`.
+- Confidence tiers 0.85 / 0.60: **approved provisionally** for continued development. Tesseract confidence is not a calibrated probability or verified accuracy; mapping, boundaries and a descriptive per-tier accuracy report are in PHASE_3.md §4.2 and §6.5. Calibration on real images remains Phase 7 work.
 - The report and the TXT attachment use `text_norm`. A labelled raw section in the TXT is optional, default off, pending the owner. It is the only place non-ASCII digits could appear, and it is not part of the report or the normalised text.
 
-## TD-13 Persian letter-form normalisation — Pending input
+## TD-13 Persian letter-form normalisation — Decided: N4 off (2026-12-08)
 
-- N4: Arabic `ي` (U+064A) → `ی` (U+06CC) and `ك` (U+0643) → `ک` (U+06A9). **Optional, default off** until the owner decides. Applies only to `text_norm`, never to `text_raw`.
+- N4: Arabic `ي` (U+064A) → `ی` (U+06CC) and `ك` (U+0643) → `ک` (U+06A9). **Off by default (owner decision)**: genuine Arabic text must not be silently converted to Persian letters. It can be enabled with `OCR_NORM_YEH_KAF=true`; it applies only to `text_norm`, never to `text_raw`.
 - No other character is changed. ZWNJ (U+200C) and every code point not covered by an enabled rule are preserved. No NFC/NFKC normalisation. No NLP normaliser (for example hazm) in the text path, because such tools rewrite spacing and characters.
 
 ## TD-14 Report delivery — Proposed

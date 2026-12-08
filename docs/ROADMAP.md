@@ -50,9 +50,9 @@ Scope:
 - SQLite storage for settings and pseudonymous counters, retention pruning, and the "delete my data" action.
 - Error boundary with Persian messages and correlation IDs.
 
-## Phase 3 — Persian and English OCR (size: L) — implemented, awaiting owner approval
+## Phase 3 — Persian and English OCR (size: L) — implemented; owner decisions recorded 2026-12-08
 
-Implementation notes, benchmark and limitations: `docs/phases/PHASE_3.md`. Not done from the scope below: basic table detection (could-have).
+Implementation notes, benchmark, owner decisions and limitations: `docs/phases/PHASE_3.md`. Outstanding: the exact-text accuracy criterion (9/12). Not done from the scope below: basic table detection (could-have). Phase 4 starts only on the owner's explicit approval.
 
 Scope:
 - Build the labelled synthetic + small real benchmark set (Persian, English, mixed; clean and degraded).

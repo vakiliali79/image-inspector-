@@ -4,7 +4,9 @@ A self-hosted Telegram bot that inspects images locally (no paid AI APIs). It
 extracts Persian and English text, flags unreadable regions, detects image
 quality problems and returns a Persian report with ASCII digits.
 
-**Status:** Phase 3 (Persian and English OCR) implemented and awaiting owner review.
+**Status:** Phase 3 (Persian and English OCR) implemented; the owner's decisions are
+recorded and one accuracy criterion (exact text, 9/12) remains outstanding. Phase 4 has
+not started.
 The bot answers `/start`, `/help`, `/settings` and `/stats` in Persian. It accepts photos
 and image files, validates them, and processes them in isolated, killable worker
 processes, which run **local OCR** (Tesseract 5.3.4 with Persian and English models,

@@ -65,7 +65,7 @@ class OcrWord:
     tier: Tier
     box: Box
     # Two readings at different scales disagree on this word (only words with digits
-    # are checked). A disputed word's tier is at most "low".
+    # are checked). A disputed word's tier is at most "low", and so is its line's.
     disputed: bool = False
 
 
@@ -351,7 +351,7 @@ def _parse_line(data: object, position: int, width: int, height: int) -> OcrLine
         rules
     ):
         raise OcrResultError("invalid ocr result")
-    return OcrLine(
+    line = OcrLine(
         index=_int(d["index"], position, position),
         block=_int(d["block"], 0, MAX_LINES),
         text_raw=_text(d["text_raw"], MAX_TEXT_CHARS),
@@ -365,6 +365,9 @@ def _parse_line(data: object, position: int, width: int, height: int) -> OcrLine
         box=_box(d["box"], width, height),
         words=tuple(_parse_word(w, width, height) for w in _list(d["words"], MAX_WORDS_PER_LINE)),
     )
+    if line.tier == "confident" and any(w.disputed for w in line.words):
+        raise OcrResultError("invalid ocr result")  # nor is a line holding a disputed word
+    return line
 
 
 def _parse_block(data: object, position: int, width: int, height: int, n_lines: int) -> OcrBlock:

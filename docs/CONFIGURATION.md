@@ -102,12 +102,12 @@ See [`docs/phases/PHASE_3.md`](phases/PHASE_3.md) for the engine, models, measur
 | `OCR_ORIENTATION` | boolean | `true` | Detect and correct 90/180/270° page rotation before recognition. |
 | `OCR_COMBINE` | boolean | `true` | Second Persian-only pass; a low-confidence word of the main pass is replaced only when the Persian pass is clearly more confident. Roughly doubles recognition time. |
 | `OCR_CHECK_MISSED_TEXT` | boolean | `true` | Look for ink no recognised word covers; retry at other scales, then report what remains as `not_recognised` regions. |
-| `OCR_CONFIDENT_THRESHOLD` | float, (0, 1] | `0.85` | Words/lines at or above are `confident`. |
-| `OCR_UNREADABLE_THRESHOLD` | float, [0, 1) | `0.60` | Words/lines below are `unreadable` (shown as unreadable, never as text). Must be lower than `OCR_CONFIDENT_THRESHOLD`. |
-| `OCR_NORM_SEPARATORS` | boolean | `true` | N2: Arabic decimal/thousands separators to `.` and `,` in `text_norm`. |
-| `OCR_NORM_PERCENT` | boolean | `true` | N3: Arabic percent sign to `%` in `text_norm`. |
-| `OCR_NORM_YEH_KAF` | boolean | `false` | N4: Arabic yeh/kaf to Persian forms in `text_norm`. Off by default (it changes letters). |
-| `OCR_NORM_STRIP_MARKS` | boolean | `true` | N5: remove LRM/RLM/ALM marks the engine inserts around Latin runs, in `text_norm`. |
+| `OCR_CONFIDENT_THRESHOLD` | float, (0, 1] | `0.85` | Words/lines with confidence ≥ this (after rounding to 4 decimals) are `confident`; exactly 0.85 is confident. A disputed digit word and its line are never `confident`. Also the level below which a word triggers re-reading. Approved provisionally; **Tesseract confidence is not a calibrated probability or verified accuracy** (PHASE_3.md §4.2). |
+| `OCR_UNREADABLE_THRESHOLD` | float, [0, 1) | `0.60` | Words/lines below are `unreadable` (shown as unreadable, never as text); exactly 0.60 is `low`. Must be lower than `OCR_CONFIDENT_THRESHOLD`. Approved provisionally. |
+| `OCR_NORM_SEPARATORS` | boolean | `true` | N2: `٫` (U+066B) → `.` and `٬` (U+066C) → `,` in `text_norm`. Owner-approved default. |
+| `OCR_NORM_PERCENT` | boolean | `true` | N3: `٪` (U+066A) → `%` in `text_norm`. Owner-approved default. |
+| `OCR_NORM_YEH_KAF` | boolean | `false` | N4: `ي` (U+064A) → `ی`, `ك` (U+0643) → `ک` in `text_norm`. Off by owner decision: genuine Arabic text must not be silently converted. |
+| `OCR_NORM_STRIP_MARKS` | boolean | `true` | N5: remove LRM/RLM/ALM marks the engine inserts, in `text_norm` only; `text_raw` is never modified. Owner-approved default. |
 
 ## Invalid combinations (rejected at startup)
 

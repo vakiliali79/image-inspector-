@@ -237,16 +237,16 @@ Normalisation rules for `text_norm` (applied in this order):
 |---|---|---|
 | N0 | Visual-to-logical conversion | Only if Phase 3 proves it is needed for the selected engine and the owner approves (§6.3). Otherwise it does not exist. **Phase 3: does not exist** (Tesseract returns logical order). |
 | N1 | Persian digits U+06F0–U+06F9 and Arabic-Indic digits U+0660–U+0669 → U+0030–U+0039 | **Mandatory** |
-| N2 | Arabic decimal separator `٫` (U+066B) → `.`; Arabic thousands separator `٬` (U+066C) → `,` | Optional. Proposed default: on. Owner decision |
-| N3 | Arabic percent sign `٪` (U+066A) → `%` | Optional. Proposed default: on. Owner decision |
-| N4 | Arabic Yeh `ي` (U+064A) → Persian Yeh `ی` (U+06CC); Arabic Kaf `ك` (U+0643) → Persian Kaf `ک` (U+06A9) | **Optional, default off** until the owner decides. Never applied to `text_raw` |
-| N5 | Remove the directional marks LRM (U+200E), RLM (U+200F) and ALM (U+061C) that the engine inserts | Added in Phase 3. Default on, pending the owner. Never applied to `text_raw` |
+| N2 | Arabic decimal separator `٫` (U+066B) → `.`; Arabic thousands separator `٬` (U+066C) → `,` | Optional. **On by default (owner decision, Phase 3)** |
+| N3 | Arabic percent sign `٪` (U+066A) → `%` | Optional. **On by default (owner decision, Phase 3)** |
+| N4 | Arabic Yeh `ي` (U+064A) → Persian Yeh `ی` (U+06CC); Arabic Kaf `ك` (U+0643) → Persian Kaf `ک` (U+06A9) | Optional. **Off by default (owner decision, Phase 3)**: genuine Arabic text is not converted. Never applied to `text_raw` |
+| N5 | Remove the directional marks LRM (U+200E), RLM (U+200F) and ALM (U+061C) that the engine inserts | Added in Phase 3. **On by default (owner decision)**. Never applied to `text_raw` |
 
 Every code point not covered by an enabled rule is preserved unchanged. This includes ZWNJ (U+200C), ZWJ (U+200D), diacritics (harakat), tatweel (U+0640), Alef Maksura (U+0649), punctuation, whitespace and Latin text. No dictionary, spell-checking or language-model correction is ever applied.
 
 ### 6.5 Confidence tiers
 
-Configurable thresholds (`OCR_CONFIDENT_THRESHOLD`, `OCR_UNREADABLE_THRESHOLD`), to be calibrated in Phase 7 because engines report confidence differently. Phase 3 also caps a word at "low" when its digits disagree between two independent readings (`disputed`):
+Configurable thresholds (`OCR_CONFIDENT_THRESHOLD`, `OCR_UNREADABLE_THRESHOLD`), **approved provisionally** in Phase 3 and to be calibrated in Phase 7. Tesseract confidence is not a calibrated probability or verified accuracy. Comparisons are "≥" on values rounded to 4 decimals; a word whose digits disagree between two independent readings (`disputed`) is at most "low", and so is its line (PHASE_3.md §4.2):
 - `≥ 0.85` confident;
 - `0.60–0.85` low confidence (shown and marked);
 - `< 0.60` or empty → unreadable region (the text is not shown as fact).

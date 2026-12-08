@@ -199,6 +199,8 @@ def build_result(
             )
             text_norm, rules = normalize(text_raw, norm)
             tier = tiers.tier(conf)
+            if tier == "confident" and any(w.disputed for w in words):
+                tier = "low"  # a line holding a disputed reading is not presented as certain
             line = OcrLine(
                 index=len(lines),
                 block=len(out_blocks),
