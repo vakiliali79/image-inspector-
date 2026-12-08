@@ -234,6 +234,8 @@ older page versions with the `user_key`. A `PASSIVE` checkpoint did not remove t
   The hourly maintenance (`prune`) retries the checkpoint. Closing the database (the last
   connection) also checkpoints and removes the WAL. In production the bot is the only
   connection, so this case is not expected, but it is reported if it happens.
+  The user is told the truth in this case too (§8.4): they do not get the normal
+  "deleted" confirmation.
 - Events: `user_data_deleted` and `db_pruned` have a new `wal_cleared` boolean field.
   The new event `db_wal_checkpoint_pending` has no fields.
 
@@ -306,3 +308,48 @@ returns after expiry), `test_cap_counts_users_not_entries`,
   is limited instead of rate limiting or memory. Like all limiter state, it resets on
   restart.
 - No real Telegram traffic, as in §7.
+
+### 8.4 Follow-up: delete-my-data reply when the WAL cleanup is pending
+
+**Change (`bot/handlers.py`, `bot/messages_fa.py`).** `delete_user()` can report
+`wal_cleared=False`. In that case the user no longer gets the normal complete-deletion
+confirmation (`fa.DELETED`). They get `fa.DELETED_WAL_PENDING` instead, both as the
+callback answer and as the edited message:
+
+> ✅ رکوردهای شما از پایگاه داده حذف شد. پاک‌سازی نسخه‌های قدیمی در فایل WAL پایگاه داده
+> هنوز انجام نشده است و به‌طور خودکار دوباره تلاش می‌شود.
+
+(In English: your records have been deleted from the database; cleanup of old copies in
+the database WAL file is not done yet and will be retried automatically.) The text is 141
+characters, within Telegram's 200-character callback-answer limit. ZWNJ is written as
+`chr(0x200C)` in source. With `wal_cleared=True`, the reply is `fa.DELETED`, as before.
+Logging is unchanged: `user_data_deleted` with the boolean `wal_cleared`, plus
+`db_wal_checkpoint_pending` with no fields. Neither event carries any user identifier.
+The SQLite and rate-limiter code were not changed.
+
+**Tests (`tests/test_bot.py`):**
+
+- `test_delete_my_data_wal_cleared_confirms_complete_deletion`: `fa.DELETED` in the
+  answer and the edit, never the pending text; the log has `wal_cleared: true` and no
+  pending event.
+- `test_delete_my_data_wal_pending_is_not_reported_as_complete`: `Database.checkpoint`
+  is monkeypatched to return `False`. The answer and the edit are
+  `fa.DELETED_WAL_PENDING`, never `fa.DELETED`; the rows are still deleted; the log has
+  `wal_cleared: false` and `db_wal_checkpoint_pending`.
+- In both tests, the log never contains the raw user ID, the `user_key` or the token.
+- `test_wal_pending_message_fits_a_callback_answer` checks the 200-character limit.
+- The existing `test_delete_my_data_with_confirmation` also checks the callback answer.
+
+The pending case in the handler test is **simulated** (monkeypatch). A real checkpoint
+blocked by a reader is tested at storage level
+(`test_checkpoint_blocked_by_reader_is_reported_and_retried`, §8.1).
+
+**Results (executed 2026-12-08):**
+
+| Check | Result |
+|---|---|
+| `make check` (lock, ruff, format, mypy strict, pytest with coverage) | **666 passed, 1 skipped** (root bypasses directory permissions); the Docker daemon was running, so the container containment test ran and passed; coverage 88% |
+| Test image rebuilt; suite inside it (read-only, tmpfs `/tmp`) | **600 passed, 2 skipped** (no docker CLI in the image; chown test needs root) |
+
+The runtime image and the self-check were not re-run for this change, which touches only
+the reply text. No real Telegram traffic was used (§7).

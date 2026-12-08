@@ -189,8 +189,57 @@ async def test_delete_my_data_with_confirmation(make_harness: Factory) -> None:
     assert (await h.ctx.db.user_stats(h.user_key())).images == 1
     await h.feed(callback_update(CB_DELETE_YES))
     assert h.session.sent(EditMessageText)[-1].text == fa.DELETED
+    assert h.session.sent(AnswerCallbackQuery)[-1].text == fa.DELETED
     assert (await h.ctx.db.user_stats(h.user_key())).images == 0
     assert await h.ctx.db.get_settings(h.user_key()) == UserSettings()
+
+
+async def test_delete_my_data_wal_cleared_confirms_complete_deletion(
+    make_harness: Factory, capsys: pytest.CaptureFixture[str]
+) -> None:
+    h = await _h(make_harness)
+    configure_logging(h.ctx.settings)
+    await h.ctx.db.record_job(h.user_key(), status="ok", error_code=None, duration_ms=5)
+    await h.feed(callback_update(CB_DELETE_YES))
+    assert h.session.sent(EditMessageText)[-1].text == fa.DELETED
+    assert h.session.sent(AnswerCallbackQuery)[-1].text == fa.DELETED
+    assert fa.DELETED_WAL_PENDING not in h.session.texts()
+    err = capsys.readouterr().err
+    assert '"event":"user_data_deleted"' in err
+    assert '"wal_cleared":true' in err
+    assert "db_wal_checkpoint_pending" not in err
+    for forbidden in ("1001", h.user_key(), TOKEN):
+        assert forbidden not in err, forbidden
+
+
+async def test_delete_my_data_wal_pending_is_not_reported_as_complete(
+    make_harness: Factory, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    h = await _h(make_harness)
+    configure_logging(h.ctx.settings)
+    await h.ctx.db.set_settings(h.user_key(), UserSettings(detail="full"))
+    await h.ctx.db.record_job(h.user_key(), status="ok", error_code=None, duration_ms=5)
+    # Simulates a checkpoint blocked by another reader; the real blocked case is covered by
+    # tests/test_storage.py::test_checkpoint_blocked_by_reader_is_reported_and_retried.
+    monkeypatch.setattr(Database, "checkpoint", lambda self: False)
+    await h.feed(callback_update(CB_DELETE_YES))
+    assert h.session.sent(EditMessageText)[-1].text == fa.DELETED_WAL_PENDING
+    assert h.session.sent(AnswerCallbackQuery)[-1].text == fa.DELETED_WAL_PENDING
+    assert fa.DELETED not in h.session.texts()
+    # The rows themselves are deleted.
+    assert (await h.ctx.db.user_stats(h.user_key())).images == 0
+    assert await h.ctx.db.get_settings(h.user_key()) == UserSettings()
+    err = capsys.readouterr().err
+    assert '"event":"user_data_deleted"' in err
+    assert '"wal_cleared":false' in err
+    assert '"event":"db_wal_checkpoint_pending"' in err
+    for forbidden in ("1001", h.user_key(), TOKEN):
+        assert forbidden not in err, forbidden
+
+
+async def test_wal_pending_message_fits_a_callback_answer() -> None:
+    assert len(fa.DELETED_WAL_PENDING) <= 200  # Telegram's callback answer text limit
+    assert fa.DELETED_WAL_PENDING != fa.DELETED
 
 
 async def test_stats_user_and_admin(make_harness: Factory) -> None:

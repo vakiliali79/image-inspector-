@@ -76,6 +76,12 @@ DELETE_CONFIRM: Final[str] = (
 BTN_DELETE_YES: Final[str] = "بله، حذف کن"
 BTN_DELETE_NO: Final[str] = "انصراف"
 DELETED: Final[str] = f"✅ داده{Z}های شما حذف شد."
+# Rows are deleted but the WAL checkpoint was blocked (storage/db.py, PHASE_2.md §8.1).
+DELETED_WAL_PENDING: Final[str] = (
+    f"✅ رکوردهای شما از پایگاه داده حذف شد. "
+    f"پاک{Z}سازی نسخه{Z}های قدیمی در فایل WAL پایگاه داده هنوز انجام نشده است "
+    f"و به{Z}طور خودکار دوباره تلاش می{Z}شود."
+)
 DELETE_CANCELLED: Final[str] = "حذف لغو شد."
 SAVED: Final[str] = "ذخیره شد"
 

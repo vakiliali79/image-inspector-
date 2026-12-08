@@ -274,9 +274,11 @@ def build_router() -> Router:
                 # Rows are gone from the database; old page copies stay in the WAL until
                 # the hourly maintenance checkpoint succeeds (storage/db.py docstring).
                 log_event(logger, logging.WARNING, "db_wal_checkpoint_pending")
-            await _safe(query.answer(fa.DELETED))
+            # Only a cleared WAL counts as complete deletion; otherwise say what remains.
+            reply = fa.DELETED if deleted.wal_cleared else fa.DELETED_WAL_PENDING
+            await _safe(query.answer(reply))
             if message is not None:
-                await _safe(message.edit_text(fa.DELETED))
+                await _safe(message.edit_text(reply))
             return
         if data == CB_DELETE_NO:
             await _safe(query.answer(fa.DELETE_CANCELLED))
