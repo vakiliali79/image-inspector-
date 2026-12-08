@@ -54,13 +54,20 @@ RUN --mount=type=secret,id=build_ca,required=false \
  && python -I /fetch/fetch_verified.py /fetch/MANIFEST.json models /fetch/tessdata
 
 FROM base AS tesseract
-# Build tools only (Debian packages, bookworm); none of them reaches the runtime image.
-RUN apt-get update \
- && apt-get install -y --no-install-recommends g++ cmake ninja-build pkg-config \
+# Build tools only (Debian packages, bookworm, fetched over HTTPS); none of them reaches
+# the runtime image.
+RUN --mount=type=secret,id=build_ca,required=false,mode=0444 \
+    sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources \
+ && CA=; if [ -s /run/secrets/build_ca ]; then CA=-oAcquire::https::CAInfo=/run/secrets/build_ca; fi \
+ && apt-get $CA update \
+ && apt-get $CA install -y --no-install-recommends g++ cmake ninja-build pkg-config \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=fetch /fetch/src /build
 COPY docker/build_tesseract.sh /build/
 RUN sh /build/build_tesseract.sh /build /opt/tesseract \
+ && mkdir /opt/tesseract/licenses \
+ && cp /build/tesseract-5.3.4/LICENSE /opt/tesseract/licenses/tesseract-LICENSE \
+ && cp /build/leptonica-1.86.0/leptonica-license.txt /opt/tesseract/licenses/leptonica-LICENSE \
  && cd /opt/tesseract/lib \
  && ln -s libtesseract.so.5.3.4 libtesseract.so.5 \
  && rm -rf /opt/tesseract/include /opt/tesseract/lib/cmake /opt/tesseract/lib/pkgconfig \
@@ -73,6 +80,7 @@ COPY --from=deps /opt/venv /opt/venv
 # OCR engine (Apache-2.0 / BSD-2-Clause) and models (Apache-2.0), read-only, root-owned.
 # libstdc++ and libgcc_s come from the base image (GCC Runtime Library Exception).
 COPY --from=tesseract --chown=root:root /opt/tesseract/lib /opt/tesseract/lib
+COPY --from=tesseract --chown=root:root /opt/tesseract/licenses /opt/tesseract/licenses
 COPY --from=fetch --chown=root:root /fetch/tessdata /opt/tesseract/tessdata
 COPY --chown=root:root image_inspector /app/image_inspector
 # /app/tmp is the default TEMP_ROOT inside the container. Compose mounts a tmpfs here;

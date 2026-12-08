@@ -27,14 +27,16 @@ def fetch(entry: dict[str, object], dest: Path, context: ssl.SSLContext) -> None
     partial = dest / (name + ".part")
     sha = hashlib.sha256()
     received = 0
-    with urllib.request.urlopen(url, timeout=120, context=context) as response:  # noqa: S310
-        with partial.open("wb") as out:
-            while chunk := response.read(CHUNK):
-                received += len(chunk)
-                if received > size:
-                    raise SystemExit(f"{name}: larger than the manifest size")
-                sha.update(chunk)
-                out.write(chunk)
+    with (
+        urllib.request.urlopen(url, timeout=120, context=context) as response,  # noqa: S310
+        partial.open("wb") as out,
+    ):
+        while chunk := response.read(CHUNK):
+            received += len(chunk)
+            if received > size:
+                break
+            sha.update(chunk)
+            out.write(chunk)
     if received != size or sha.hexdigest() != digest:
         partial.unlink()
         raise SystemExit(f"{name}: size or SHA-256 mismatch")

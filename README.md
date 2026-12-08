@@ -4,14 +4,16 @@ A self-hosted Telegram bot that inspects images locally (no paid AI APIs). It
 extracts Persian and English text, flags unreadable regions, detects image
 quality problems and returns a Persian report with ASCII digits.
 
-**Status:** Phase 2 (Telegram bot core) implemented and awaiting owner review.
+**Status:** Phase 3 (Persian and English OCR) implemented and awaiting owner review.
 The bot answers `/start`, `/help`, `/settings` and `/stats` in Persian. It accepts photos
 and image files, validates them, and processes them in isolated, killable worker
-processes. Workers currently run a **stub** that only reports basic image facts
-(format, dimensions, orientation, metadata removed). **No OCR, quality analysis,
-classification or report yet** (Phases 3–6). Details, test results, deviations and
-limitations: [docs/phases/PHASE_2.md](docs/phases/PHASE_2.md); foundation:
-[docs/phases/PHASE_1.md](docs/phases/PHASE_1.md).
+processes, which run **local OCR** (Tesseract 5.3.4 with Persian and English models,
+CPU only, no network): it returns basic image facts and the extracted text with ASCII
+digits, marking low-confidence words with «(?)» and unreadable parts as «[ناخوانا]».
+The reply is an interim plain-text format. **No quality analysis, classification or
+report engine yet** (Phases 4–6). Details, benchmark, test results and limitations:
+[docs/phases/PHASE_3.md](docs/phases/PHASE_3.md); earlier phases:
+[PHASE_2.md](docs/phases/PHASE_2.md), [PHASE_1.md](docs/phases/PHASE_1.md).
 
 ## Requirements
 
@@ -19,6 +21,10 @@ limitations: [docs/phases/PHASE_2.md](docs/phases/PHASE_2.md); foundation:
 - Docker with BuildKit and Docker Compose v2 for container builds (optional).
 - Linux. The temp-file code relies on POSIX permissions and `O_NOFOLLOW`; worker
   supervision relies on `prctl` and `/proc`.
+- OCR outside Docker: a Tesseract 5.3.4 shared library built like
+  `docker/build_tesseract.sh` and the model files from `models/MANIFEST.json`; point
+  `OCR_TESSERACT_LIB` and `OCR_TESSDATA_DIR` at them, or set `OCR_ENABLED=false`. The
+  Docker image contains both. Without them the bot refuses to start (exit code 7).
 
 ## Setup
 
@@ -61,12 +67,15 @@ no free-text field type. Every message from a third-party logger is replaced by
 Some tests depend on privileges and are skipped with a reason: one when run as root,
 one when run as non-root. Worker and containment tests need Linux. The container
 bot-kill test (`tests/test_container_containment.py`) runs on the host and is skipped
-with a reason when Docker or the built test image is unavailable.
+with a reason when Docker or the built test image is unavailable. The real-engine OCR
+tests (`tests/test_ocr_engine_real.py`) run when the engine is found (in the Docker test
+image, or via `II_TEST_TESSERACT_LIB` and `II_TEST_TESSDATA_DIR`) and are skipped with a
+reason otherwise; all other OCR tests use hand-made results and need no engine.
 
 ## Docker
 
 ```sh
-make docker-build             # runtime image image-inspector:phase2 (non-root uid 10001)
+make docker-build             # runtime image image-inspector:phase3 (non-root uid 10001)
 make docker-test              # test image: suite as uid 10001 on a read-only rootfs, then
                               # the host-side container bot-kill test
 make docker-run               # hardened docker run using ./.env
@@ -80,6 +89,11 @@ temporary files and a named volume for the SQLite database. The limits in
 `compose.yaml` are **placeholders** (`MEM_LIMIT`, `CPUS`, `PIDS_LIMIT`, `TMPFS_SIZE`),
 not measured values. Worker containment L1–L3 is implemented and tested on Linux
 (results in [PHASE_2.md](docs/phases/PHASE_2.md) §4).
+
+The build downloads the Tesseract/Leptonica sources and the OCR models listed in
+`models/MANIFEST.json` and fails on any SHA-256 mismatch; nothing is downloaded at run
+time. Behind a TLS-intercepting proxy, pass its CA bundle as the build secret
+`build_ca` (`--secret id=build_ca,src=<bundle>`).
 
 ## Project structure
 
@@ -105,7 +119,17 @@ image_inspector/
 │   ├── procutil.py          # /proc reading, safe group signalling
 │   └── recovery.py          # startup recovery sweep (recovery only)
 ├── pipeline/
-│   └── stub.py              # Phase 2 stub: decode, sanitise, basic metadata
+│   ├── stub.py              # decode + sanitise + basic metadata (used with OCR_ENABLED=false)
+│   └── ocr_pipeline.py      # Phase 3 worker pipeline: load models before READY, run OCR
+├── ocr/
+│   ├── tesseract_capi.py    # ctypes binding to the Tesseract C API (memory buffers only)
+│   ├── engine.py            # orientation, scaling, per-line recognition, retries, ordering
+│   ├── segment.py           # binarisation, deskew, columns, text-line segmentation
+│   ├── ink.py               # Otsu threshold and ink masks
+│   ├── layout.py            # tiers, unreadable regions, blocks, reading order
+│   ├── script.py            # script and direction of words and lines
+│   ├── normalize.py         # text_norm rules N1-N5 (text_raw is never modified)
+│   └── result.py            # OCR result schema v1 (strictly validated JSON)
 ├── storage/
 │   └── db.py                # SQLite: settings, pseudonymous counters, retention
 ├── security/
@@ -116,7 +140,11 @@ image_inspector/
     └── digits.py            # Persian/Arabic-Indic → ASCII digits
 tests/                       # pytest + hypothesis; tests/support/ has the fake Telegram
                              # session, stub pipelines and the containment harness
-docker/Dockerfile            # runtime and test stages
+docker/Dockerfile            # fetch (verified downloads), tesseract build, runtime, test
+docker/build_tesseract.sh    # minimal Tesseract + Leptonica build (no codecs, no network)
+docker/fetch_verified.py     # download + size/SHA-256 check for the build
+models/MANIFEST.json         # model and source registry (URLs, SHA-256, licences)
+tools/ocr_bench/             # benchmark set generator, runners, scorer, test fixtures
 compose.yaml                 # hardened service definition
 pyproject.toml, uv.lock, requirements.lock, requirements-dev.lock
 docs/                        # Phase 0 plan, configuration reference, phase notes
@@ -136,4 +164,5 @@ THIRD_PARTY_LICENSES.md      # dependency versions and licences
 - [Configuration reference](docs/CONFIGURATION.md)
 - [Phase 1 notes](docs/phases/PHASE_1.md)
 - [Phase 2 notes](docs/phases/PHASE_2.md)
+- [Phase 3 notes](docs/phases/PHASE_3.md)
 - [Third-party licences](THIRD_PARTY_LICENSES.md)

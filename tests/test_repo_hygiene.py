@@ -1,5 +1,6 @@
 """Static checks on repository files (no Docker daemon required)."""
 
+import json
 import re
 from pathlib import Path
 
@@ -7,6 +8,7 @@ import pytest
 
 from image_inspector.config import load_settings
 from image_inspector.errors import ConfigError
+from image_inspector.ocr.engine import MODEL_FILES
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -20,7 +22,15 @@ FORBIDDEN_SOURCE_CHARS = {
 
 def _source_files() -> list[Path]:
     files = [*ROOT.glob("image_inspector/**/*.py"), *ROOT.glob("tests/**/*.py")]
-    files += [ROOT / name for name in ("pyproject.toml", "compose.yaml", "docker/Dockerfile")]
+    files += [
+        ROOT / name
+        for name in (
+            "pyproject.toml",
+            "compose.yaml",
+            "docker/Dockerfile",
+            "docker/fetch_verified.py",
+        )
+    ]
     return files
 
 
@@ -127,3 +137,38 @@ def test_compose_security_settings() -> None:
     assert "privileged" not in active
     assert "network_mode: host" not in active
     assert "ports:" not in active
+
+
+# ------------------------------------------------------------------ model registry (Phase 3)
+
+REGISTRY_FIELDS = {
+    "name", "url", "size", "sha256", "license", "note", "version", "character_set",
+    "code_license", "weight_license", "usage_restrictions", "redistribution",
+    "conversion_provenance", "verified",
+}  # fmt: skip
+
+
+def test_model_manifest_is_committed_complete_and_matches_the_engine() -> None:
+    manifest = json.loads((ROOT / "models" / "MANIFEST.json").read_text(encoding="utf-8"))
+    entries = manifest["sources"] + manifest["models"]
+    for entry in entries:
+        assert entry["url"].startswith("https://")
+        assert "/" not in entry["name"]
+        assert re.fullmatch(r"[0-9a-f]{64}", entry["sha256"])
+        assert type(entry["size"]) is int
+        assert entry["size"] > 0
+    models = {e["name"]: e for e in manifest["models"]}
+    # Exactly the files the engine loads (plus their licence text) are fetched.
+    assert set(models) == {*MODEL_FILES, "LICENSE"}
+    for name in MODEL_FILES:
+        assert set(models[name]) == REGISTRY_FIELDS, name  # TD-17 registry fields
+    assert {e["name"] for e in manifest["sources"]} == {
+        "tesseract_5.3.4.orig.tar.gz",
+        "leptonlib_1.86.0.orig.tar.gz",
+    }
+
+
+def test_models_dir_is_ignored_except_the_manifest() -> None:
+    rules = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert "models/*" in rules
+    assert "!models/MANIFEST.json" in rules

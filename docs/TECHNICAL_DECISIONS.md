@@ -23,7 +23,9 @@ Licence statements below are planning-time recollections, **not verified facts**
 - **Mode**: long polling (no inbound port, no TLS certificate). Webhook is a later option.
 - **File size**: the cloud Bot API serves downloads up to 20 MB. A self-hosted `telegram-bot-api` server raises this but adds a service. Not in v1 unless the owner requests it.
 
-## TD-03 OCR engine — To benchmark (Phase 3); no default selected
+## TD-03 OCR engine — Selected in Phase 3 (pending owner approval)
+
+**Phase 3 result** (`docs/phases/PHASE_3.md` §3): **Tesseract 5.3.4** (built from source, minimal, called through `ctypes`) with **`tessdata_fast` 4.1.0 `fas+eng`** and `tessdata` 4.1.0 `osd`, using the project's own line segmentation and per-line recognition. Clean synthetic set: Persian CER 1.5%, English CER 0.1%, mixed 2.7%; p50 559 ms; peak RSS 91 MiB. PaddleOCR 3.8.0 and RapidOCR 3.10.1 (PP-OCRv5 Arabic models) were measured and rejected: no ZWNJ in the dictionary, non-logical output order, Persian CER 8–83%, and 5–30× the memory. EasyOCR was not benchmarked (PyTorch, TD-15). Tesseract 5.5.x was rejected (drops Persian lines); the apt package and `tesserocr` were rejected (GPL JBIG-KIT via libtiff). The Phase 0 planning text follows.
 
 Persian is the primary language. Persian support of every candidate is a **hypothesis until measured**.
 
@@ -103,7 +105,7 @@ The final engine, models and any two-engine combination strategy are chosen from
 
 - `pyproject.toml`, dependencies locked with `uv` (or `pip-tools`) with hashes.
 - Docker multi-stage build:
-  1. *model stage*: fetch the model files listed in `models/MANIFEST.json` from their recorded sources and **fail the build on SHA-256 mismatch**. Optionally export/quantise a *verified* ML checkpoint.
+  1. *model stage*: fetch the model files listed in `models/MANIFEST.json` from their recorded sources and **fail the build on SHA-256 mismatch**. Optionally export/quantise a *verified* ML checkpoint. Phase 3: implemented as the `fetch` stage (`docker/fetch_verified.py`, which also verifies the Tesseract/Leptonica source tarballs) and a separate `tesseract` build stage whose toolchain never reaches the runtime image.
   2. *runtime stage*: `python:3.12-slim-bookworm`, non-root user, only the runtime libraries the selected engine needs.
 - Docker Compose v2 with `init: true`, `mem_limit`, `cpus`, `pids_limit`.
 - Models are baked at build time, never downloaded at runtime.
@@ -121,6 +123,7 @@ The final engine, models and any two-engine combination strategy are chosen from
 - Two representations per line: `text_raw` (engine output, never modified) and `text_norm` (built by documented rules N0–N4). Full definition in ARCHITECTURE §6.4.
 - N1 (digits → ASCII) is mandatory. It uses a `str.maketrans` table for U+06F0–U+06F9 and U+0660–U+0669 only. It is also applied as a final pass over generated report text.
 - N2 (`٫`→`.`, `٬`→`,`) and N3 (`٪`→`%`) are optional, proposed on, pending the owner.
+- Phase 3 added N5 (remove LRM/RLM/ALM that the engine inserts), default on, pending the owner. Implemented in `ocr/normalize.py`.
 - The report and the TXT attachment use `text_norm`. A labelled raw section in the TXT is optional, default off, pending the owner. It is the only place non-ASCII digits could appear, and it is not part of the report or the normalised text.
 
 ## TD-13 Persian letter-form normalisation — Pending input
@@ -153,7 +156,7 @@ The final engine, models and any two-engine combination strategy are chosen from
 - Directional marks (RLM/LRM, possibly isolates) are inserted only into generated report template text, never into extracted text or the TXT attachment. The exact marks are chosen by the Phase 6 rendering test on Telegram Android, iOS, Desktop and Web.
 - **No bidi library is selected.** Introducing one requires verification of its exact version, licence, Python 3.12 compatibility and maintenance status, plus owner approval.
 
-## TD-17 Model and dependency registry — Proposed
+## TD-17 Model and dependency registry — Proposed (implemented in Phase 3: `models/MANIFEST.json`)
 
 For every model file (OCR detection/recognition/orientation, Tesseract traineddata, optional classifier), the following is recorded in `models/MANIFEST.json` **and verified from primary sources before the model is selected**:
 

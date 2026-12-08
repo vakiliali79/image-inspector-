@@ -1,6 +1,6 @@
 # Third-Party Licences
 
-Inventory as of Phase 2 (2026-12-08; first written in Phase 1 on 2026-12-07). Versions are the exact pins in `uv.lock`,
+Inventory as of Phase 3 (2026-12-08; first written in Phase 1 on 2026-12-07). Versions are the exact pins in `uv.lock`,
 `requirements.lock` (runtime) and `requirements-dev.lock` (development). Licences are taken
 from each installed distribution's own package metadata (`License-Expression`, `License`
 or licence classifier), cross-checked against its bundled licence file name. Source for
@@ -8,8 +8,9 @@ every Python package: the Python Package Index, `https://pypi.org/project/<name>
 Installs are hash-verified (`--require-hashes` in Docker, `uv.lock` hashes locally).
 
 Phase 2 adds the Telegram framework (aiogram and its HTTP stack) and Pillow (image
-decoding and sanitisation). No OCR engine, model runtime, ML framework or model weights
-are included yet.
+decoding and sanitisation). Phase 3 adds the OCR engine (Tesseract and Leptonica, built
+from source in the Docker image, no new Python package) and three model files; see
+"OCR engine and models" below. No ML framework is included.
 
 ## Runtime dependencies (shipped in the Docker runtime image)
 
@@ -101,6 +102,40 @@ compiled into the wheel was **not verified** beyond reading that file.
 MPL-2.0 (hypothesis, pathspec) is a file-level copyleft licence. Both packages are
 development tools only: they are used unmodified, are not distributed in the runtime image,
 and are not imported by application code.
+
+## OCR engine and models (Phase 3; shipped in the Docker runtime image)
+
+Every file is listed with its URL, size and SHA-256 in `models/MANIFEST.json`; the Docker
+build fails on any mismatch. Licences were read from the files shipped with each release.
+The licence texts are shipped in the runtime image: `/opt/tesseract/licenses/`
+(Tesseract `LICENSE`, Leptonica `leptonica-license.txt`) and `/opt/tesseract/tessdata/LICENSE`.
+
+| Component | Version | Licence | Source | Notes |
+|---|---|---|---|---|
+| Tesseract OCR (`libtesseract.so.5.3.4`) | 5.3.4 | Apache-2.0 | `tesseract_5.3.4.orig.tar.gz` (Debian copy of the upstream release), snapshot.debian.org | Built with `docker/build_tesseract.sh`: no image codecs, no libcurl, no libarchive, no OpenMP, no training tools |
+| Leptonica (`libleptonica.so.6`) | 1.86.0 | BSD-2-Clause (Leptonica licence) | `leptonlib_1.86.0.orig.tar.gz`, snapshot.debian.org | Built with zlib, PNG, GIF, JPEG, TIFF, WebP and OpenJPEG support **disabled**, so no codec library is linked; in particular no libtiff and therefore no GPL-2+ JBIG-KIT |
+| `fas.traineddata` | tessdata_fast 4.1.0 | Apache-2.0 | github.com/tesseract-ocr/tessdata_fast | Persian LSTM model |
+| `eng.traineddata` | tessdata_fast 4.1.0 | Apache-2.0 | github.com/tesseract-ocr/tessdata_fast | English LSTM model |
+| `osd.traineddata` | tessdata 4.1.0 | Apache-2.0 | github.com/tesseract-ocr/tessdata | Orientation and script detection |
+| tessdata `LICENSE` | 4.1.0 | Apache-2.0 (text) | github.com/tesseract-ocr/tessdata_fast | Shipped next to the models in `/opt/tesseract/tessdata` |
+
+Runtime linkage of the built libraries: `libstdc++.so.6`, `libgcc_s.so.1`, `libm`, `libc`
+from the base image (GCC libraries under GPL-3.0 **with the GCC Runtime Library
+Exception**, which permits use by non-GPL programs; glibc LGPL-2.1+). Nothing else.
+
+Build-only tools in the `tesseract` Docker stage (not in the runtime image): Debian
+bookworm `g++`, `cmake`, `ninja-build`, `pkg-config` (GPL/BSD-family licences; used only
+to compile).
+
+Rejected in Phase 3 for licence reasons: the Debian/Ubuntu `tesseract-ocr` package and the
+`tesserocr` wheel, because their libtiff links JBIG-KIT (GPL-2+), which NFR-LIC-02 forbids at
+runtime. Benchmarked but not shipped (no licence obstacle; rejected on accuracy and
+memory, PHASE_3.md §3): paddleocr 3.8.0, paddlepaddle 3.3.1, paddlex 3.8.0, rapidocr
+3.10.1, onnxruntime 1.32.0 and the PP-OCRv5/v4 ONNX models (Apache-2.0).
+
+Benchmark fonts (development only, not in any image): Vazirmatn, Noto Naskh Arabic, Noto
+Sans Arabic, DejaVu Sans (SIL OFL 1.1 / Bitstream Vera-derived free licence), from the
+Ubuntu packages `fonts-vazirmatn`, `fonts-noto-core`, `fonts-dejavu-core`.
 
 ## Base image and system components
 

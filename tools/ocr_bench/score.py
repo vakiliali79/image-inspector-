@@ -2,7 +2,7 @@
 
 Usage::
 
-    python -m tools.ocr_bench.score SET_DIR RESULT.json [RESULT.json ...] [--markdown]
+    python -m tools.ocr_bench.score SET_DIR RESULT.json [RESULT.json ...] [--json OUT.json]
 
 Text comparison:
 - ``raw``: engine output vs ground truth, code point by code point (only whitespace runs

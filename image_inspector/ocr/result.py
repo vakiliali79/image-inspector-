@@ -8,9 +8,12 @@ field reference is in ``docs/phases/PHASE_3.md`` §4. Summary:
   user sees it, *before* the OCR orientation correction and scaling. Tesseract reports
   axis-aligned boxes; for 90-degree rotations they stay axis-aligned.
 - ``lines`` are in reading order (blocks ordered by column, right-to-left on a
-  Persian-dominant page; lines top-to-bottom; words in the engine's logical order).
-- ``text_raw`` is exactly what the engine returned (words joined by one space in the
-  engine's order). ``text_norm`` is derived by the rules in ``normalize.py``.
+  Persian-dominant page; lines top-to-bottom; words in logical order: the engine's
+  order, rebuilt from word positions only on a mixed line whose order is evidently
+  wrong, see ``engine.bidi_order``).
+- ``text_raw`` is the engine's recognised words, unmodified, joined by one space in
+  that order; characters inside a word are never changed or reordered. ``text_norm``
+  is derived from it by the rules in ``normalize.py``.
 - Confidence is the engine's value scaled to 0-1. It is **not** accuracy.
 - Tiers (configurable thresholds, ARCHITECTURE §6.5): ``confident`` >= high,
   ``low`` >= unreadable, otherwise ``unreadable``. An unreadable line or word must not be

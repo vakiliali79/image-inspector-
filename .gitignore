@@ -21,4 +21,5 @@ var/
 tmp/
 
 # Models are fetched at image build time (Phase 3+), never committed.
-models/
+models/*
+!models/MANIFEST.json

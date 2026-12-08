@@ -59,9 +59,9 @@ Why processes rather than threads: native OCR/CV code cannot be interrupted from
 | 1 | Download (bot process) | → `tmp/jobs/<job_uuid>/in.bin` | Streamed to disk with a size cap. The bot process creates the job dir and owns its deletion. |
 | 2 | Decode and sanitise (worker) | bytes → RGB `ndarray` | Pillow decode, check `MAX_IMAGE_PIXELS`, `exif_transpose`, drop metadata, first frame only, convert to RGB (alpha flattened on white). Decoding happens in the worker, so a decoder crash cannot take down the bot. |
 | 3 | Working copies | → `orig_meta`, `work_img` | Keep original dimensions for the resolution metrics. Downscale to the OCR working size. |
-| 4 | Orientation | → rotated image + angle | Page/text-line orientation detection (engine-dependent; decided in Phase 3). |
+| 4 | Orientation | → rotated image + angle | Phase 3: Tesseract OSD (`osd.traineddata`), 0/90/180/270, plus deskew within ±6° in the line segmenter. |
 | 5 | Quality analysis | image → `[QualityIssue]`, `metrics{}` | Global metrics first. Region metrics (glare blobs, edge crops) after OCR boxes are known. |
-| 6 | OCR | image → `[TextLine]` with `text_raw`, box, confidence | Detection, then recognition per crop. Script detection per line (Persian/Latin/mixed/digits). |
+| 6 | OCR | image → `[TextLine]` with `text_raw`, box, confidence | Phase 3: own line segmentation, then recognition per line (Tesseract, in-process via ctypes, no temp files). Script detection per line (Persian/Latin/mixed/digits). Result: `OcrResult` schema v1 (PHASE_3.md §4). |
 | 7 | Layout | lines → blocks, reading order | Geometric ordering of lines, blocks and segments. No character reordering (§6.3). |
 | 8 | Unreadable regions | det boxes + rec conf → `[Region]` | Boxes detected but recognised with very low confidence or empty text. |
 | 9 | Text normalisation | `text_raw` → `text_norm` | Documented rules only (§6.4). `text_raw` is never modified. |
@@ -72,6 +72,8 @@ Why processes rather than threads: native OCR/CV code cannot be interrupted from
 | 14 | Cleanup (bot process) | — | The supervisor deletes the job dir only after the worker has returned a result or been confirmed dead (§11). A startup and periodic sweeper are the backstop. |
 
 ## 4. Module responsibilities (proposed package layout)
+
+> Phase 3 implemented `ocr/` as: `tesseract_capi.py`, `engine.py`, `segment.py`, `ink.py`, `layout.py`, `script.py`, `normalize.py`, `result.py`, with the worker entry in `pipeline/ocr_pipeline.py` (PHASE_3.md §1). Digit normalisation and `text_norm` live in `ocr/normalize.py` rather than `report/`. The tree below is the Phase 0 proposal.
 
 > **Implementation status (Phase 2):** implemented so far: `config.py`, `logging_setup.py`, `security/` (`pseudonym.py`, `tempfiles.py`, `validation.py`), `report/digits.py`, `bot/` (`app.py`, `handlers.py`, `intake.py`, `limits.py`, `messages_fa.py`), `workers/` (`supervisor.py`, `worker_main.py`, `protocol.py`, `helpers.py`, plus `procutil.py` and `recovery.py`), `pipeline/stub.py` (a stub, not `runner.py`) and `storage/db.py` (stdlib `sqlite3`, not aiosqlite). Additions not in the tree below: `errors.py`, `log_fields.py`, `cli.py`. `compose.yaml` is at the repository root. Layout deviations are listed in [phases/PHASE_2.md](phases/PHASE_2.md) §6. Everything from OCR onwards is future-phase design.
 
@@ -191,6 +193,8 @@ global_daily_stats(day PK, images, errors, total_ms, class_counts_json, status_c
 
 ### 6.1 Detection and recognition (hypotheses to benchmark)
 
+> **Phase 3 outcome** (details and numbers: `docs/phases/PHASE_3.md`): Tesseract 5.3.4 with `tessdata_fast` 4.1.0 `fas+eng` was selected (pending owner approval). The PP-OCR Arabic models contain every Persian letter and digit but cannot emit ZWNJ and did not return logical order. Detection is the project's own line segmentation (`ocr/segment.py`: binarisation, deskew, XY-cut into columns, line bands), because Tesseract's page layout fragmented and dropped Persian lines; each line is recognised separately (single-line mode), with Tesseract's page layout as fallback. Combination strategy (b) was implemented: a second `fas`-only reading on Persian-dominant lines replaces Latin misreadings and very uncertain words. Boxes are axis-aligned rectangles, not quadrilaterals. The text below is the Phase 0 plan, kept for reference.
+
 - **Detection**: a text-line detector returns line quadrilaterals. Candidates: the PP-OCR detection models (run through RapidOCR/ONNX Runtime or through PaddleOCR) and Tesseract's own layout analysis.
 - **Recognition (hypothesis, not a confirmed capability)**: an Arabic-script recognition model *may* recognise Persian adequately. This is unverified. Phase 3 must first check, for each exact candidate model:
   - that its character dictionary contains the Persian-specific letters (`پ چ ژ گ ک ی`), the Persian digits `۰–۹`, and how it handles ZWNJ (U+200C);
@@ -202,8 +206,8 @@ global_daily_stats(day PK, images, errors, total_ms, class_counts_json, status_c
 ### 6.2 Reading order (geometry)
 
 - Group lines into rows by vertical overlap. Within a block, order lines top-to-bottom.
-- Order blocks by column, right-to-left when the page is Persian-dominant (more than 50% Arabic-script letters), otherwise left-to-right.
-- When the detector splits one visual line into several segments, segments are concatenated by **geometry**: for an RTL (Persian-dominant) line, right-to-left by x position, except that consecutive segments forming one LTR run (Latin words or numbers) keep their left-to-right order inside that run. This orders whole *segments*. It never reverses characters inside a segment.
+- Order blocks by column, right-to-left when the page is Persian-dominant, otherwise left-to-right. Phase 3: "dominant" is decided by **word** count (ties → RTL), not letter count, because a Persian sentence can contain more Latin letters than Persian ones ("فایل report.pdf را دانلود کنید").
+- When the detector splits one visual line into several segments, segments are concatenated by **geometry**: for an RTL (Persian-dominant) line, right-to-left by x position, except that consecutive segments forming one LTR run (Latin words or numbers) keep their left-to-right order inside that run. This orders whole *segments*. It never reverses characters inside a segment. Phase 3: with per-line recognition the segments are Tesseract's words; the engine's word order is kept unless the Arabic-script words of a mixed line are evidently out of right-to-left position order, in which case the line's words are re-sequenced by this rule (`ocr/engine.py` `bidi_order`).
 
 ### 6.3 Logical vs visual order (bidirectional text)
 
@@ -231,17 +235,18 @@ Normalisation rules for `text_norm` (applied in this order):
 
 | Rule | Mapping | Status |
 |---|---|---|
-| N0 | Visual-to-logical conversion | Only if Phase 3 proves it is needed for the selected engine and the owner approves (§6.3). Otherwise it does not exist. |
+| N0 | Visual-to-logical conversion | Only if Phase 3 proves it is needed for the selected engine and the owner approves (§6.3). Otherwise it does not exist. **Phase 3: does not exist** (Tesseract returns logical order). |
 | N1 | Persian digits U+06F0–U+06F9 and Arabic-Indic digits U+0660–U+0669 → U+0030–U+0039 | **Mandatory** |
 | N2 | Arabic decimal separator `٫` (U+066B) → `.`; Arabic thousands separator `٬` (U+066C) → `,` | Optional. Proposed default: on. Owner decision |
 | N3 | Arabic percent sign `٪` (U+066A) → `%` | Optional. Proposed default: on. Owner decision |
 | N4 | Arabic Yeh `ي` (U+064A) → Persian Yeh `ی` (U+06CC); Arabic Kaf `ك` (U+0643) → Persian Kaf `ک` (U+06A9) | **Optional, default off** until the owner decides. Never applied to `text_raw` |
+| N5 | Remove the directional marks LRM (U+200E), RLM (U+200F) and ALM (U+061C) that the engine inserts | Added in Phase 3. Default on, pending the owner. Never applied to `text_raw` |
 
 Every code point not covered by an enabled rule is preserved unchanged. This includes ZWNJ (U+200C), ZWJ (U+200D), diacritics (harakat), tatweel (U+0640), Alef Maksura (U+0649), punctuation, whitespace and Latin text. No dictionary, spell-checking or language-model correction is ever applied.
 
 ### 6.5 Confidence tiers
 
-Configurable thresholds, to be calibrated in Phase 3/7 because engines report confidence differently:
+Configurable thresholds (`OCR_CONFIDENT_THRESHOLD`, `OCR_UNREADABLE_THRESHOLD`), to be calibrated in Phase 7 because engines report confidence differently. Phase 3 also caps a word at "low" when its digits disagree between two independent readings (`disputed`):
 - `≥ 0.85` confident;
 - `0.60–0.85` low confidence (shown and marked);
 - `< 0.60` or empty → unreadable region (the text is not shown as fact).

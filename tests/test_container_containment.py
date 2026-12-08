@@ -27,7 +27,7 @@ import pytest
 from image_inspector.workers.procutil import read_stat
 
 T_KILL = 5.0
-IMAGE = os.environ.get("II_TEST_IMAGE", "image-inspector:phase2-test")
+IMAGE = os.environ.get("II_TEST_IMAGE", "image-inspector:phase3-test")
 
 pytestmark = [
     pytest.mark.requires_docker,

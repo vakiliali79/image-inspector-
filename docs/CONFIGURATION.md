@@ -1,6 +1,6 @@
 # Image Inspector — Configuration Reference
 
-Status: implemented in Phase 1, extended in Phase 2 (`image_inspector/config.py`).
+Status: implemented in Phase 1, extended in Phases 2 and 3 (`image_inspector/config.py`).
 
 Settings come from **environment variables** (names are case-insensitive, no prefix) and,
 optionally, from a **secrets directory** with one file per setting, named after the setting
@@ -132,3 +132,15 @@ sized for the real VPS.
 | `PIDS_LIMIT` | `64` | Maximum number of processes in the container. |
 | `TMPFS_SIZE` | `256m` | Size of the tmpfs mounted at `/app/tmp`. |
 | `STOP_GRACE_PERIOD` | `30s` | Time Compose waits after SIGTERM before SIGKILL. Must exceed `SHUTDOWN_GRACE_SECONDS` + `WORKER_KILL_GRACE_SECONDS` + 5 s. |
+
+## Process exit codes (`python -m image_inspector`)
+
+| Code | Meaning |
+|---|---|
+| `0` | Normal shutdown, or `--self-check` passed. |
+| `2` | Invalid configuration (the error names the variable, never its value). |
+| `3` | Temporary storage (`TEMP_ROOT`) unusable. |
+| `4` | Database (`DATA_DIR`) unusable. |
+| `5` | Workers could not be started. |
+| `6` | `--self-check` failed. |
+| `7` | OCR enabled but the Tesseract library or a model file is missing or unreadable (`E_OCR_UNAVAILABLE`). |
