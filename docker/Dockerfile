@@ -1,19 +1,20 @@
 # syntax=docker/dockerfile:1
 #
-# Image Inspector - Phase 1 Docker foundation.
+# Image Inspector - Docker image (Phase 2: bot core with worker supervision).
 #
 # Stages:
 #   base     Python 3.12 slim (Debian bookworm), pinned by digest.
 #   deps     Virtual environment with the hash-locked runtime dependencies.
-#   runtime  Minimal non-root image; entrypoint is the Phase 1 placeholder, which only
-#            validates configuration and prepares the temporary root, then exits.
+#   runtime  Minimal non-root image; entrypoint runs the Telegram bot (long polling).
+#            `--self-check` runs one generated image through the workers and exits
+#            without contacting Telegram (smoke test).
 #   test     Runtime deps + dev deps + tests, run as the same non-root user.
 #
 # No secrets are passed at build time. No models are downloaded (models arrive in
 # Phase 3 through a separate, checksum-verified build stage).
 #
 # Build from the repository root:
-#   docker build -f docker/Dockerfile --target runtime -t image-inspector:phase1 .
+#   docker build -f docker/Dockerfile --target runtime -t image-inspector:phase2 .
 
 ARG PYTHON_IMAGE=python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
 
@@ -43,10 +44,14 @@ COPY --from=deps /opt/venv /opt/venv
 COPY --chown=root:root image_inspector /app/image_inspector
 # /app/tmp is the default TEMP_ROOT inside the container. Compose mounts a tmpfs here;
 # without Compose it is a directory owned by the app user (mode 0700).
-RUN mkdir -p /app/tmp && chown 10001:10001 /app/tmp && chmod 0700 /app/tmp
+# /app/data holds the SQLite database (pseudonymous settings and counters only).
+# Compose mounts a named volume here.
+RUN mkdir -p /app/tmp /app/data && chown 10001:10001 /app/tmp /app/data \
+ && chmod 0700 /app/tmp /app/data
 ENV PATH=/opt/venv/bin:$PATH \
     APP_ENV=production \
-    TEMP_ROOT=/app/tmp
+    TEMP_ROOT=/app/tmp \
+    DATA_DIR=/app/data
 WORKDIR /app
 USER 10001:10001
 ENTRYPOINT ["python", "-m", "image_inspector"]

@@ -1,6 +1,6 @@
 # Image Inspector — Configuration Reference
 
-Status: implemented in Phase 1 (`image_inspector/config.py`).
+Status: implemented in Phase 1, extended in Phase 2 (`image_inspector/config.py`).
 
 Settings come from **environment variables** (names are case-insensitive, no prefix) and,
 optionally, from a **secrets directory** with one file per setting, named after the setting
@@ -13,6 +13,10 @@ calls `uv run --env-file .env`), or Compose's `env_file`. `.env` is git-ignored;
 
 All numeric defaults are **configurable starting values, not measurements** of any VPS.
 They will be revisited with real measurements in Phase 7 (`VPS_REQUIREMENTS.md`).
+
+Raw Telegram user IDs appear only in `ALLOWED_USER_IDS` and `ADMIN_USER_IDS`. They are
+used for access control only; they are never logged (the startup event logs counts) and
+never written to the database.
 
 When validation fails, the application prints the field names and the reasons, never the
 values, and exits with code `2`.
@@ -39,18 +43,50 @@ values, and exits with code `2`.
 | `TEMP_ROOT` | absolute path | `<system temp dir>/image-inspector` (development and test only) | Must be absolute, must not contain `..`, and must not be a shared system directory (`/`, `/tmp`, `/var`, `/var/tmp`, `/etc`, `/home`, `/app`, …). Must be set explicitly when `APP_ENV=production`. At startup the path must not contain symlinks, must be a directory owned by the running user, and is set to mode `0700`. The Docker image uses `/app/tmp`. |
 | `STALE_DIR_MAX_AGE_SECONDS` | integer, 60–86400 | `600` | Entries in `jobs/` and `workers/` older than this are removed by the stale sweep. Must be at least `2 × JOB_TIMEOUT_SECONDS`, so the sweep can never remove a running job's directory. |
 
-## Limits and concurrency
-
-Phase 1 validates these values and logs them at startup. They are **consumed by later
-phases** (job handling and worker supervision start in Phase 2).
+## Persistent data
 
 | Variable | Type | Default | Rules |
 |---|---|---|---|
-| `JOB_TIMEOUT_SECONDS` | integer, 5–600 | `60` | Per-image deadline enforced by the future worker supervisor (ARCHITECTURE §11). |
-| `WORKER_COUNT` | integer, 1–32 | `1` | Number of analysis worker processes (Phase 2+). Size it from measured RAM per worker (Phase 7). |
-| `QUEUE_MAX_SIZE` | integer, 1–1000 | `10` | Bounded job queue length (Phase 2+). |
-| `MAX_FILE_SIZE_MB` | integer, 1–20 | `20` | Upload size limit. 20 MB is the Telegram cloud Bot API download limit. |
-| `MAX_IMAGE_PIXELS` | integer, 1,000,000–200,000,000 | `40000000` | Decompression-bomb guard for image decoding (Phase 2+). |
+| `DATA_DIR` | absolute path | `<working dir>/var/data` (development and test only) | Directory of the SQLite database `image_inspector.sqlite3`. Same path rules as `TEMP_ROOT`. Must be set explicitly when `APP_ENV=production`. Must not be `TEMP_ROOT` or inside it (temp entries are swept), and `TEMP_ROOT` must not be inside it. Created with mode `0700`; the database file has mode `0600`. The Docker image uses `/app/data` (a named volume in Compose). |
+| `EVENTS_RETENTION_DAYS` | integer, 1–365 | `30` | `events` rows older than this are pruned. |
+| `USAGE_RETENTION_DAYS` | integer, 1–730 | `90` | `user_daily_usage` rows older than this are pruned. |
+| `SETTINGS_INACTIVE_DAYS` | integer, 1–3650 | `365` | `user_settings` rows not seen for this long are pruned. |
+| `GLOBAL_STATS_RETENTION_DAYS` | integer, 1–3650 | `365` | `global_daily_stats` rows older than this are pruned. |
+
+Pruning runs at start-up and then every hour. "Delete my data" in `/settings` removes a
+user's settings, daily usage and events at once.
+
+## Access control
+
+| Variable | Type | Default | Rules |
+|---|---|---|---|
+| `ALLOWED_USER_IDS` | comma-separated positive integers | empty | Empty = the bot is public. Otherwise only these users (and admins) may use it; others get a polite refusal. At most 10,000 IDs, each below 2^52. |
+| `ADMIN_USER_IDS` | comma-separated positive integers | empty | Admins are always allowed and additionally see global counters in `/stats`. Same rules. |
+
+Only private chats are served; messages in groups and channels are ignored.
+
+## Limits and concurrency
+
+| Variable | Type | Default | Rules |
+|---|---|---|---|
+| `JOB_TIMEOUT_SECONDS` | integer, 5–600 | `60` | Per-image deadline enforced by the worker supervisor (ARCHITECTURE §11). On expiry the worker's whole process group is terminated. |
+| `WORKER_COUNT` | integer, 1–32 | `1` | Number of worker processes. Size it from measured RAM per worker (Phase 7). |
+| `QUEUE_MAX_SIZE` | integer, 1–1000 | `10` | Jobs that may wait for a worker. Beyond `WORKER_COUNT + QUEUE_MAX_SIZE` jobs in flight, new images are rejected with a "server busy" message. |
+| `MAX_FILE_SIZE_MB` | integer, 1–20 | `20` | Upload size limit, checked from Telegram's `file_size` before download and enforced again during download. 20 MB is the Telegram cloud Bot API download limit. |
+| `MAX_IMAGE_PIXELS` | integer, 1,000,000–200,000,000 | `40000000` | Decompression-bomb guard: images with more pixels are rejected from the header, before decoding. |
+| `MIN_IMAGE_SIDE` | integer, 1–1024 | `32` | Images whose shorter side is smaller are rejected. |
+| `RATE_LIMIT_PER_MINUTE` | integer, 1–60 | `5` | Accepted images per user per sliding minute. Each user may also have only one image in progress. |
+| `DOWNLOAD_TIMEOUT_SECONDS` | integer, 5–600 | `60` | Deadline for `getFile` plus the download. |
+| `SHUTDOWN_GRACE_SECONDS` | integer, 0–300 | `10` | On SIGTERM, in-flight jobs may finish for this long before the workers are terminated. Compose's `stop_grace_period` must be larger (see below). |
+
+## Worker supervision
+
+| Variable | Type | Default | Rules |
+|---|---|---|---|
+| `WORKER_MAX_JOBS` | integer, 1–100000 | `200` | A worker is replaced (recycled) after this many jobs. |
+| `WORKER_RSS_LIMIT_MB` | integer, 64–16384 | `1536` | Resident memory cap, summed over the worker's process group (worker + helpers). Exceeding it terminates the worker. A placeholder, not a measured value. |
+| `WORKER_KILL_GRACE_SECONDS` | float, 0.1–30 | `2.0` | Time between SIGTERM and SIGKILL to the worker's process group. |
+| `WORKER_START_TIMEOUT_SECONDS` | integer, 1–600 | `60` | A worker that does not report READY in time is killed and restarted (at most 3 consecutive failures per slot, then the slot is disabled). |
 
 ## Invalid combinations (rejected at startup)
 
@@ -58,6 +94,9 @@ phases** (job handling and worker supervision start in Phase 2).
 - `STALE_DIR_MAX_AGE_SECONDS < 2 × JOB_TIMEOUT_SECONDS`.
 - `APP_ENV=production` with `LOG_LEVEL=DEBUG`.
 - `APP_ENV=production` without an explicit `TEMP_ROOT`.
+- `APP_ENV=production` without an explicit `DATA_DIR`.
+- `DATA_DIR` equal to `TEMP_ROOT`, inside it, or containing it.
+- An invalid entry in `ALLOWED_USER_IDS` / `ADMIN_USER_IDS` (the error names the variable, not the value).
 
 ## Compose-only variables (`compose.yaml` interpolation)
 
@@ -70,3 +109,4 @@ sized for the real VPS.
 | `CPUS` | `1.0` | Container CPU limit. |
 | `PIDS_LIMIT` | `64` | Maximum number of processes in the container. |
 | `TMPFS_SIZE` | `256m` | Size of the tmpfs mounted at `/app/tmp`. |
+| `STOP_GRACE_PERIOD` | `30s` | Time Compose waits after SIGTERM before SIGKILL. Must exceed `SHUTDOWN_GRACE_SECONDS` + `WORKER_KILL_GRACE_SECONDS` + 5 s. |

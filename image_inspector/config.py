@@ -18,10 +18,10 @@ import os
 import re
 import tempfile
 from pathlib import Path
-from typing import Final, Literal, Self
+from typing import Annotated, Final, Literal, Self
 
 from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from image_inspector.errors import ConfigError
 
@@ -69,6 +69,27 @@ def _default_temp_root() -> Path:
     return Path(tempfile.gettempdir()) / "image-inspector"
 
 
+def _default_data_dir() -> Path:
+    return Path.cwd() / "var" / "data"
+
+
+def _check_dedicated_dir(value: Path, name: str) -> Path:
+    if not value.is_absolute():
+        raise ValueError(f"{name} must be an absolute path")
+    if ".." in value.parts:
+        raise ValueError(f"{name} must not contain '..' components")
+    normalized = Path(os.path.normpath(value))
+    if str(normalized) in _FORBIDDEN_TEMP_ROOTS:
+        raise ValueError(f"{name} must be a dedicated directory, not a system directory")
+    return normalized
+
+
+# Telegram user IDs are positive integers; 2**52 bounds them generously.
+_MAX_TELEGRAM_ID: Final[int] = 2**52
+_MAX_USER_LIST: Final[int] = 10_000
+UserIdSet = Annotated[frozenset[int], NoDecode]
+
+
 class Settings(BaseSettings):
     """Validated application settings. Instances are immutable."""
 
@@ -95,6 +116,53 @@ class Settings(BaseSettings):
     queue_max_size: int = Field(default=10, ge=1, le=1_000)
     max_file_size_mb: int = Field(default=20, ge=1, le=20)
     max_image_pixels: int = Field(default=40_000_000, ge=1_000_000, le=200_000_000)
+    min_image_side: int = Field(default=32, ge=1, le=1_024)
+
+    # Access control (raw Telegram IDs: configuration only, never stored or logged).
+    allowed_user_ids: UserIdSet = frozenset()
+    admin_user_ids: UserIdSet = frozenset()
+    rate_limit_per_minute: int = Field(default=5, ge=1, le=60)
+
+    # Telegram I/O.
+    download_timeout_seconds: int = Field(default=60, ge=5, le=600)
+
+    # Worker supervision (ARCHITECTURE §11).
+    worker_max_jobs: int = Field(default=200, ge=1, le=100_000)
+    worker_rss_limit_mb: int = Field(default=1_536, ge=64, le=16_384)
+    worker_kill_grace_seconds: float = Field(default=2.0, ge=0.1, le=30.0)
+    worker_start_timeout_seconds: int = Field(default=60, ge=1, le=600)
+    shutdown_grace_seconds: int = Field(default=10, ge=0, le=300)
+
+    # Persistent storage (SQLite) and retention (ARCHITECTURE §5.2).
+    data_dir: Path = Field(default_factory=_default_data_dir)
+    events_retention_days: int = Field(default=30, ge=1, le=365)
+    usage_retention_days: int = Field(default=90, ge=1, le=730)
+    settings_inactive_days: int = Field(default=365, ge=1, le=3_650)
+    global_stats_retention_days: int = Field(default=365, ge=1, le=3_650)
+
+    @field_validator("allowed_user_ids", "admin_user_ids", mode="before")
+    @classmethod
+    def _parse_user_ids(cls, value: object) -> object:
+        if isinstance(value, str):
+            parts = [p.strip() for p in value.split(",")]
+            ids: set[int] = set()
+            for part in parts:
+                if not part:
+                    continue
+                if not part.isascii() or not part.isdigit():
+                    raise ValueError("must be a comma-separated list of numeric Telegram user IDs")
+                ids.add(int(part))
+            return frozenset(ids)
+        return value
+
+    @field_validator("allowed_user_ids", "admin_user_ids")
+    @classmethod
+    def _check_user_ids(cls, value: frozenset[int]) -> frozenset[int]:
+        if any(not 0 < v < _MAX_TELEGRAM_ID for v in value):
+            raise ValueError("Telegram user IDs must be positive integers")
+        if len(value) > _MAX_USER_LIST:
+            raise ValueError(f"at most {_MAX_USER_LIST} user IDs are allowed")
+        return value
 
     @field_validator("log_level", mode="before")
     @classmethod
@@ -126,14 +194,12 @@ class Settings(BaseSettings):
     @field_validator("temp_root")
     @classmethod
     def _check_temp_root(cls, value: Path) -> Path:
-        if not value.is_absolute():
-            raise ValueError("TEMP_ROOT must be an absolute path")
-        if ".." in value.parts:
-            raise ValueError("TEMP_ROOT must not contain '..' components")
-        normalized = Path(os.path.normpath(value))
-        if str(normalized) in _FORBIDDEN_TEMP_ROOTS:
-            raise ValueError("TEMP_ROOT must be a dedicated directory, not a system directory")
-        return normalized
+        return _check_dedicated_dir(value, "TEMP_ROOT")
+
+    @field_validator("data_dir")
+    @classmethod
+    def _check_data_dir(cls, value: Path) -> Path:
+        return _check_dedicated_dir(value, "DATA_DIR")
 
     @model_validator(mode="after")
     def _check_combinations(self) -> Self:
@@ -149,7 +215,26 @@ class Settings(BaseSettings):
                 raise ValueError("LOG_LEVEL=DEBUG is not allowed when APP_ENV=production")
             if "temp_root" not in self.model_fields_set:
                 raise ValueError("TEMP_ROOT must be set explicitly when APP_ENV=production")
+            if "data_dir" not in self.model_fields_set:
+                raise ValueError("DATA_DIR must be set explicitly when APP_ENV=production")
+        if self.data_dir == self.temp_root or self.data_dir.is_relative_to(self.temp_root):
+            raise ValueError("DATA_DIR must not be TEMP_ROOT or inside it (temp files are swept)")
+        if self.temp_root.is_relative_to(self.data_dir):
+            raise ValueError("TEMP_ROOT must not be inside DATA_DIR")
         return self
+
+    @property
+    def max_file_size_bytes(self) -> int:
+        return self.max_file_size_mb * 1024 * 1024
+
+    def is_admin(self, user_id: int) -> bool:
+        return user_id in self.admin_user_ids
+
+    def is_allowed(self, user_id: int) -> bool:
+        """Empty ALLOWED_USER_IDS means public access. Admins are always allowed."""
+        if not self.allowed_user_ids:
+            return True
+        return user_id in self.allowed_user_ids or user_id in self.admin_user_ids
 
     def public_summary(self) -> dict[str, object]:
         """Non-secret settings, safe to log."""
@@ -163,6 +248,14 @@ class Settings(BaseSettings):
             "max_file_size_mb": self.max_file_size_mb,
             "max_image_pixels": self.max_image_pixels,
             "stale_dir_max_age_seconds": self.stale_dir_max_age_seconds,
+            "min_image_side": self.min_image_side,
+            "rate_limit_per_minute": self.rate_limit_per_minute,
+            "worker_max_jobs": self.worker_max_jobs,
+            "worker_rss_limit_mb": self.worker_rss_limit_mb,
+            # Counts only: raw Telegram IDs are never logged.
+            "allowed_user_count": len(self.allowed_user_ids),
+            "admin_user_count": len(self.admin_user_ids),
+            "access_mode": "allow_list" if self.allowed_user_ids else "public",
         }
 
 

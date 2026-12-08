@@ -1,14 +1,15 @@
 # Third-Party Licences
 
-Inventory as of Phase 1 (2026-12-07). Versions are the exact pins in `uv.lock`,
+Inventory as of Phase 2 (2026-12-08; first written in Phase 1 on 2026-12-07). Versions are the exact pins in `uv.lock`,
 `requirements.lock` (runtime) and `requirements-dev.lock` (development). Licences are taken
 from each installed distribution's own package metadata (`License-Expression`, `License`
 or licence classifier), cross-checked against its bundled licence file name. Source for
 every Python package: the Python Package Index, `https://pypi.org/project/<name>/<version>/`.
 Installs are hash-verified (`--require-hashes` in Docker, `uv.lock` hashes locally).
 
-No OCR engine, model runtime, ML framework, image-processing library or model weights are
-included in Phase 1.
+Phase 2 adds the Telegram framework (aiogram and its HTTP stack) and Pillow (image
+decoding and sanitisation). No OCR engine, model runtime, ML framework or model weights
+are included yet.
 
 ## Runtime dependencies (shipped in the Docker runtime image)
 
@@ -21,6 +22,61 @@ included in Phase 1.
 | typing-extensions | 4.16.0 | PSF-2.0 | pydantic, pydantic-core |
 | typing-inspection | 0.4.5 | MIT | pydantic, pydantic-settings |
 | python-dotenv | 1.2.4 | BSD-3-Clause | pydantic-settings (the application does not load `.env` files itself) |
+| aiogram | 3.34.0 | MIT | direct (Phase 2: Telegram Bot API framework) |
+| pillow | 13.0.0 | MIT-CMU (an HPND-style permissive licence) | direct (Phase 2: image decoding; bundled native libraries below) |
+| aiohttp | 3.14.5 | Apache-2.0 AND MIT (vendored llhttp parser: MIT) | aiogram |
+| aiofiles | 25.1.0 | Apache-2.0 | aiogram |
+| aiohappyeyeballs | 2.7.1 | PSF-2.0 | aiohttp |
+| aiosignal | 1.4.0 | Apache-2.0 | aiohttp |
+| attrs | 26.1.0 | MIT | aiohttp |
+| frozenlist | 1.8.0 | Apache-2.0 | aiohttp, aiosignal |
+| multidict | 7.2.1 | Apache-2.0 | aiohttp, yarl |
+| propcache | 0.5.4 | Apache-2.0 | aiohttp, yarl |
+| yarl | 1.25.1 | Apache-2.0 | aiohttp |
+| idna | 3.21 | BSD-3-Clause | yarl |
+| magic-filter | 1.0.12 | MIT | aiogram |
+| certifi | 2026.11.20 | **MPL-2.0** | aiogram (CA bundle for HTTPS to the Telegram Bot API) |
+
+### Licences outside the NFR-LIC-02 list (owner decision needed)
+
+NFR-LIC-02 lists Apache-2.0, MIT, BSD and HPND as the accepted runtime licences.
+
+- **certifi (MPL-2.0)** is a runtime dependency of aiogram. MPL-2.0 is a *file-level*
+  weak copyleft licence: obligations apply only to modified MPL-covered files. certifi is
+  used unmodified (it ships Mozilla's CA bundle as a data file plus a small loader), so no
+  source-disclosure obligation arises from use or redistribution of the unmodified
+  package. It is not GPL/AGPL. It is listed here so that the owner can explicitly accept
+  it, or ask for it to be replaced (for example by passing the system CA store to
+  aiohttp, which would need a custom aiogram session).
+- **aiohappyeyeballs (PSF-2.0)** is permissive. PSF-2.0 was already present in Phase 1
+  (typing-extensions) and is the licence of CPython itself.
+
+### Native libraries bundled in the Pillow wheel (`pillow.libs/`, manylinux x86_64)
+
+Licence texts are in Pillow's bundled `LICENSE` file (`pillow-13.0.0.dist-info/licenses/`),
+which was read for this table. Library versions are from the shared-object file names.
+
+| Library | Version (from file name) | Licence (per Pillow's LICENSE file) | Used by this project |
+|---|---|---|---|
+| libjpeg (libjpeg-turbo) | 62.4.0 ABI | IJG + BSD-3-Clause + zlib | yes (JPEG) |
+| libpng16 | 16.58.0 | libpng licence (permissive) | yes (PNG) |
+| libwebp, libwebpdemux, libwebpmux, libsharpyuv | 7.2.0 / 2.0.17 / 3.1.2 / 0.1.2 | BSD-3-Clause | yes (WEBP) |
+| libtiff | 6.3.0 | libtiff licence (BSD-like) | yes (TIFF) |
+| liblzma (XZ Utils) | 5.8.4 | 0BSD / public domain | via libtiff |
+| libzstd | 1.5.7 | BSD-3-Clause (dual BSD/GPLv2; used under BSD) | via libtiff |
+| lcms2 | 2.0.19 | MIT | loaded by Pillow |
+| openjpeg (libopenjp2) | 2.5.4 | BSD-2-Clause | not used (JPEG 2000 is not an allowed format) |
+| libavif (with AOM and dav1d codecs per the LICENSE file) | 16.4.2 | BSD-2-Clause (AOM: BSD-2-Clause plus the AOM patent licence) | not used (AVIF is not an allowed format) |
+| freetype | 6.20.6 | dual FreeType License (FTL) / GPLv2; the FTL applies here | not used (no text rendering) |
+| harfbuzz | 0.61450.0 | "Old MIT" | not used |
+| brotli (common, dec) | 1.2.0 | MIT | via freetype (WOFF2) |
+| libxcb, libXau | 1.1.0 / 6.0.0 | MIT/X11 | not used (no screen grab) |
+
+`Image.open` is called with an explicit list of allowed formats (JPEG, PNG, WEBP, BMP,
+TIFF), so the AVIF and JPEG 2000 decoders are never invoked on user files. The libavif
+section of Pillow's LICENSE file also lists contributor components (for example a
+gdk-pixbuf plugin) that are not part of the compiled library; whether any of them is
+compiled into the wheel was **not verified** beyond reading that file.
 
 ## Development dependencies (local tooling and the `test` Docker stage only; not in the runtime image)
 
@@ -28,6 +84,7 @@ included in Phase 1.
 |---|---|---|---|
 | pytest | 9.2.0 | MIT | test runner |
 | pytest-cov | 7.1.0 | MIT | coverage plugin |
+| pytest-asyncio | 1.5.0 | Apache-2.0 | asyncio tests (Phase 2) |
 | coverage | 7.18.0 | Apache-2.0 | coverage measurement |
 | hypothesis | 6.170.32 | MPL-2.0 | property-based tests |
 | ruff | 0.17.6 | MIT | lint and format |

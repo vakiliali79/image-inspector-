@@ -1,12 +1,14 @@
 [project]
 name = "image-inspector"
 version = "0.1.0"
-description = "Self-hosted Telegram image inspection bot (Phase 1: project foundation only)."
+description = "Self-hosted Telegram image inspection bot (Phase 2: bot core, no analysis yet)."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 # Runtime dependencies: exact pins. Transitive pins and hashes live in uv.lock
 # and requirements.lock (generated; see Makefile target `lock`).
 dependencies = [
+    "aiogram==3.34.0",
+    "pillow==13.0.0",
     "pydantic==2.14.4",
     "pydantic-settings==2.16.4",
 ]
@@ -14,6 +16,7 @@ dependencies = [
 [dependency-groups]
 dev = [
     "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
     "pytest-cov==7.1.0",
     "hypothesis==6.170.32",
     "ruff==0.17.6",
@@ -38,6 +41,9 @@ ignore = []
 "tests/**" = ["S101", "S105", "S106", "S108"]
 # Persian/Arabic digits and separators are the subject of these tests.
 "tests/test_digits.py" = ["RUF001"]
+# Persian user texts and the tests that check them legitimately contain Arabic-script letters.
+"image_inspector/bot/messages_fa.py" = ["RUF001"]
+"tests/test_bot*.py" = ["RUF001"]
 
 [tool.mypy]
 python_version = "3.12"
@@ -52,7 +58,12 @@ addopts = ["-ra", "--strict-markers", "--strict-config", "-p", "no:logging"]
 markers = [
     "requires_root: needs uid 0 (for example to chown a directory to another user)",
     "requires_non_root: needs a non-root uid (root bypasses permission checks)",
+    "requires_docker: needs a working Docker daemon and the built image",
+    "linux_only: needs Linux /proc and prctl",
 ]
+asyncio_mode = "strict"
+asyncio_default_fixture_loop_scope = "function"
+asyncio_default_test_loop_scope = "function"
 filterwarnings = ["error"]
 
 [tool.coverage.run]

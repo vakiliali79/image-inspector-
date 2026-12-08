@@ -1,11 +1,16 @@
 """Field specs, event declarations and the application's declared schemas."""
 
+import ast
+import importlib
 import math
+from pathlib import Path
 
 import pytest
 from annotated_types import Ge, Le
 
-import image_inspector.__main__
+import image_inspector
+import image_inspector.cli
+import image_inspector.config as config_module
 import image_inspector.security.tempfiles
 from image_inspector.config import Settings
 from image_inspector.errors import ErrorCode
@@ -31,15 +36,31 @@ from image_inspector.logging_setup import (
     event_schema,
 )
 
-APP_EVENTS = {
-    "startup",
-    "foundation_ready",
-    "temp_storage_unavailable",
-    "temp_sweep_done",
-    "temp_sweep_entry_failed",
-    "temp_cleanup_failed",
-    "python_warning",
-}
+PACKAGE_DIR = Path(image_inspector.__file__).resolve().parent
+
+
+def _declared_events() -> set[str]:
+    """Every event name passed to declare_event() anywhere in the package (AST scan)."""
+    names: set[str] = set()
+    for path in PACKAGE_DIR.rglob("*.py"):
+        module = "image_inspector." + ".".join(path.relative_to(PACKAGE_DIR).with_suffix("").parts)
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "declare_event"
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)
+            ):
+                names.add(node.args[0].value)
+                if not module.endswith("__main__"):
+                    importlib.import_module(module.removesuffix(".__init__"))
+    return names
+
+
+APP_EVENTS = _declared_events()
 
 
 # ------------------------------------------------------------ field specs
@@ -208,8 +229,19 @@ def test_startup_schema_mirrors_settings_constraints() -> None:
         "max_file_size_mb",
         "max_image_pixels",
         "stale_dir_max_age_seconds",
+        "min_image_side",
+        "rate_limit_per_minute",
+        "worker_max_jobs",
+        "worker_rss_limit_mb",
     }
-    assert set(schema) == public | {"version"}
+    derived = {"allowed_user_count", "admin_user_count", "access_mode"}
+    assert set(schema) == public | derived | {"version"}
+    assert set(Settings.model_construct().public_summary()) == public | derived
+    for count in ("allowed_user_count", "admin_user_count"):
+        count_spec = schema[count]
+        assert isinstance(count_spec, IntField)
+        assert (count_spec.min_value, count_spec.max_value) == (0, config_module._MAX_USER_LIST)
+    assert schema["access_mode"] == EnumField({"allow_list", "public"})
     for name in public:
         spec = schema[name]
         info = settings_fields[name]
@@ -220,4 +252,11 @@ def test_startup_schema_mirrors_settings_constraints() -> None:
         else:
             assert isinstance(spec, EnumField)
             assert spec.values == frozenset(info.annotation.__args__), name  # type: ignore[union-attr]
-    assert image_inspector.__main__ is not None
+    assert image_inspector.cli is not None
+
+
+def test_event_scan_finds_all_layers() -> None:
+    assert {
+        "startup", "self_check_passed", "temp_sweep_done", "worker_recovery_sweep",
+        "job_finished", "worker_stuck", "update_failed", "image_rejected", "db_pruned",
+    } <= APP_EVENTS  # fmt: skip

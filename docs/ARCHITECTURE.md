@@ -73,7 +73,7 @@ Why processes rather than threads: native OCR/CV code cannot be interrupted from
 
 ## 4. Module responsibilities (proposed package layout)
 
-> **Implementation status (Phase 1):** only `config.py`, `logging_setup.py`, `security/pseudonym.py`, `security/tempfiles.py` and `report/digits.py` exist, plus `errors.py`, `log_fields.py` and `__main__.py`, which are additions. `compose.yaml` is at the repository root. Everything else below is future-phase design. See [phases/PHASE_1.md](phases/PHASE_1.md).
+> **Implementation status (Phase 2):** implemented so far: `config.py`, `logging_setup.py`, `security/` (`pseudonym.py`, `tempfiles.py`, `validation.py`), `report/digits.py`, `bot/` (`app.py`, `handlers.py`, `intake.py`, `limits.py`, `messages_fa.py`), `workers/` (`supervisor.py`, `worker_main.py`, `protocol.py`, `helpers.py`, plus `procutil.py` and `recovery.py`), `pipeline/stub.py` (a stub, not `runner.py`) and `storage/db.py` (stdlib `sqlite3`, not aiosqlite). Additions not in the tree below: `errors.py`, `log_fields.py`, `cli.py`. `compose.yaml` is at the repository root. Layout deviations are listed in [phases/PHASE_2.md](phases/PHASE_2.md) §6. Everything from OCR onwards is future-phase design.
 
 ```
 image_inspector/

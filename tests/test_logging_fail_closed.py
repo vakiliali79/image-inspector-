@@ -15,7 +15,7 @@ import pytest
 
 # Imported for their module-level declare_event() calls: the legitimate-event tests
 # check the application's real declarations, independent of test ordering.
-import image_inspector.__main__
+import image_inspector.cli
 import image_inspector.security.tempfiles
 from image_inspector.config import load_settings
 from image_inspector.log_fields import (
@@ -567,9 +567,16 @@ LEGITIMATE_EVENTS: list[tuple[str, dict[str, object]]] = [
             "max_file_size_mb": 20,
             "max_image_pixels": 40_000_000,
             "stale_dir_max_age_seconds": 600,
+            "min_image_side": 32,
+            "rate_limit_per_minute": 5,
+            "worker_max_jobs": 200,
+            "worker_rss_limit_mb": 1536,
+            "allowed_user_count": 0,
+            "admin_user_count": 0,
+            "access_mode": "public",
         },
     ),
-    ("foundation_ready", {"phase": 1}),
+    ("self_check_passed", {"width": 64, "height": 48}),
     ("temp_storage_unavailable", {"error_code": "E_TEMP_STORAGE"}),
     ("temp_sweep_done", {"removed": 2, "errors": 0}),
     ("temp_sweep_entry_failed", {"error_type": "PermissionError"}),
@@ -596,18 +603,22 @@ def test_legitimate_events_are_emitted(emit: Emit, event: str, fields: dict[str,
 
 def test_application_entrypoint_events(emit: Emit) -> None:
     def call() -> None:
-        assert image_inspector.__main__.main() == 0
+        assert image_inspector.cli.main(["--self-check"]) == 0
 
     out = emit(call)
-    assert out.events() == ["startup", "temp_sweep_done", "foundation_ready"]
+    events = out.events()
+    assert events[0] == "startup"
+    assert events[-1] == "self_check_passed"
+    for expected in ("db_pruned", "worker_recovery_sweep", "worker_ready", "job_finished"):
+        assert expected in events
     assert OMITTED_FIELDS_KEY not in out.text
     assert PROJECT_MESSAGE_OMITTED not in out.text
+    assert THIRD_PARTY_OMITTED not in out.text
     if out.log_format == "json":
-        startup, sweep, ready = out.fields()
-        assert startup["version"] == image_inspector.__version__
-        assert startup["app_env"] == "development"
-        assert sweep == {"removed": 0, "errors": 0}
-        assert ready == {"phase": 1}
+        fields = out.fields()
+        assert fields[0]["version"] == image_inspector.__version__
+        assert fields[0]["app_env"] == "development"
+        assert fields[-1] == {"width": 64, "height": 48}
 
 
 def test_tempfiles_events_use_their_schema() -> None:

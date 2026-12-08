@@ -214,6 +214,62 @@ def test_production_requires_explicit_temp_root(monkeypatch: pytest.MonkeyPatch)
     assert "TEMP_ROOT must be set explicitly" in _problems(info)
 
 
+def test_production_requires_explicit_data_dir(
+    valid_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("DATA_DIR")
+    monkeypatch.setenv("APP_ENV", "production")
+    with pytest.raises(ConfigError) as info:
+        load_settings()
+    assert "DATA_DIR" in _problems(info)
+
+
+@pytest.mark.parametrize("inside", ["same", "data_in_temp", "temp_in_data"])
+def test_data_dir_and_temp_root_are_disjoint(
+    valid_env: Path, monkeypatch: pytest.MonkeyPatch, inside: str
+) -> None:
+    if inside == "same":
+        monkeypatch.setenv("DATA_DIR", str(valid_env))
+    elif inside == "data_in_temp":
+        monkeypatch.setenv("DATA_DIR", str(valid_env / "data"))
+    else:
+        monkeypatch.setenv("DATA_DIR", str(valid_env.parent))
+    with pytest.raises(ConfigError) as info:
+        load_settings()
+    assert "DATA_DIR" in _problems(info)
+
+
+def test_user_id_lists(valid_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ALLOWED_USER_IDS", " 11, 22 ,33")
+    monkeypatch.setenv("ADMIN_USER_IDS", "99")
+    settings = load_settings()
+    assert settings.allowed_user_ids == frozenset({11, 22, 33})
+    assert settings.is_allowed(22)
+    assert settings.is_allowed(99)
+    assert not settings.is_allowed(44)
+    assert settings.is_admin(99)
+    assert not settings.is_admin(11)
+    summary = settings.public_summary()
+    assert summary["access_mode"] == "allow_list"
+    assert summary["allowed_user_count"] == 3
+    assert "11" not in str(summary)
+
+
+def test_empty_allow_list_is_public(valid_env: Path) -> None:
+    settings = load_settings()
+    assert settings.is_allowed(12345)
+    assert settings.public_summary()["access_mode"] == "public"
+
+
+@pytest.mark.parametrize("value", ["abc", "0", "-5", "1,,2x", str(2**53)])
+def test_invalid_user_ids(valid_env: Path, monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("ALLOWED_USER_IDS", value)
+    with pytest.raises(ConfigError) as info:
+        load_settings()
+    assert "ALLOWED_USER_IDS" in _problems(info)
+    assert value not in _problems(info) or value == "0"
+
+
 def test_production_valid(valid_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("APP_ENV", "production")
     assert load_settings().app_env == "production"

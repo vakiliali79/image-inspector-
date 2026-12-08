@@ -24,6 +24,7 @@ Those belong to Phase 2 (ARCHITECTURE.md section 11).
 
 import contextlib
 import logging
+import math
 import os
 import re
 import secrets
@@ -229,6 +230,14 @@ class TempStorage:
         return os.fdopen(fd, "wb")
 
     # ------------------------------------------------------------------ sweep
+
+    def purge_all(self, *, active: Collection[Path] = ()) -> int:
+        """Remove every entry in ``jobs/`` and ``workers/`` except `active`, regardless of age.
+
+        Used at start-up (after the worker recovery sweep, before workers start) and at
+        shutdown, when no job or worker directory may still be in use.
+        """
+        return self.sweep_stale(now=math.inf, active=active)
 
     def sweep_stale(self, *, now: float | None = None, active: Collection[Path] = ()) -> int:
         """Remove entries in ``jobs/`` and ``workers/`` whose mtime is older than the
