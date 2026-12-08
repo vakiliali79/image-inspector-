@@ -14,15 +14,31 @@ import sys
 from image_inspector import __version__
 from image_inspector.config import load_settings
 from image_inspector.errors import ConfigError, TempStorageError
+from image_inspector.log_fields import ERROR_CODE_FIELD, VERSION_FIELD, EnumField, IntField
 from image_inspector.logging_setup import (
     configure_logging,
     correlation_scope,
-    declare_events,
+    declare_event,
     log_event,
 )
 from image_inspector.security.tempfiles import TempStorage
 
-declare_events("startup", "temp_storage_unavailable", "foundation_ready")
+# Field schemas mirror the Settings constraints (checked by tests/test_log_schemas.py).
+declare_event(
+    "startup",
+    version=VERSION_FIELD,
+    app_env=EnumField({"development", "test", "production"}),
+    log_level=EnumField({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}),
+    log_format=EnumField({"json", "console"}),
+    job_timeout_seconds=IntField(5, 600),
+    worker_count=IntField(1, 32),
+    queue_max_size=IntField(1, 1_000),
+    max_file_size_mb=IntField(1, 20),
+    max_image_pixels=IntField(1_000_000, 200_000_000),
+    stale_dir_max_age_seconds=IntField(60, 86_400),
+)
+declare_event("temp_storage_unavailable", error_code=ERROR_CODE_FIELD)
+declare_event("foundation_ready", phase=IntField(1, 1))
 
 EXIT_OK = 0
 EXIT_CONFIG = 2
@@ -57,7 +73,7 @@ def main() -> int:
             logger,
             logging.INFO,
             "foundation_ready",
-            note="phase 1 placeholder: telegram bot not implemented; exiting",
+            phase=1,  # Phase 1 placeholder: no Telegram bot yet; the process exits.
         )
     return EXIT_OK
 

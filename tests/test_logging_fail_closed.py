@@ -1,42 +1,55 @@
-"""Fail-closed logging regression tests (Phase 1 security correction).
+"""Fail-closed logging regression tests.
 
 Logging goes to the real ``sys.stderr``, and both stdout and stderr are captured at the
-file-descriptor level (``capfd``). Every test asserts that no private test value
-appears in either stream.
+file-descriptor level (``capfd``). Every test runs in the JSON and in the console
+format, and asserts that no private test value appears in either stream.
 """
 
 import json
 import logging
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 
-# Imported for their module-level declare_events() calls: the legitimate-event tests
+# Imported for their module-level declare_event() calls: the legitimate-event tests
 # check the application's real declarations, independent of test ordering.
 import image_inspector.__main__
 import image_inspector.security.tempfiles
 from image_inspector.config import load_settings
+from image_inspector.log_fields import (
+    ERROR_CODE_FIELD,
+    EXCEPTION_TYPE_FIELD,
+    USER_KEY_FIELD,
+    VERSION_FIELD,
+    BoolField,
+    EnumField,
+    FloatField,
+    IntField,
+)
 from image_inspector.logging_setup import (
-    DROPPED_FIELDS_KEY,
     EVENT_NAME_PATTERN,
     INVALID_LOGGER_NAME,
+    OMITTED_FIELDS_KEY,
     PROJECT_MESSAGE_OMITTED,
-    REDACTED,
     THIRD_PARTY_OMITTED,
     InvalidEventNameError,
+    LogFormat,
     configure_logging,
-    declare_events,
+    declare_event,
     is_emittable_event,
     is_valid_event_name,
     log_event,
     register_secret,
 )
+from image_inspector.security.pseudonym import Pseudonymizer
 from tests.conftest import FAKE_BOT_TOKEN, FAKE_PSEUDONYM_KEY
 
-# Private stand-ins. Some are deliberately ASCII so that only the event-name rule
-# (not secret scrubbing or length limits) can stop them.
+# Private stand-ins. Several are plain ASCII, so that only the schema and event rules
+# (not secret scrubbing) can stop them.
 OCR_TEXT = "شماره ملی ۰۰۱۲۳۴۵۶۷۸ OCR-PRIVATE-LINE"
+SHORT_OCR = "hi"  # short, harmless-looking text is still not allowed
 USER_TEXT = "Private message: my card PIN is 4321"
 CAPTION = "PRIVATE-CAPTION-حساب"
 FILENAME = "passport_scan_private.jpg"
@@ -54,71 +67,164 @@ PRIVATE_VALUES = [
     str(RAW_USER_ID),
     FAKE_BOT_TOKEN,
     FAKE_PSEUDONYM_KEY,
+    "Document content",
+    "Update from",
 ]
+USER_KEY = Pseudonymizer(b"k" * 32).user_key(RAW_USER_ID)
+
+# Test-only events with one field of every kind.
+declare_event(
+    "test.ocr_completed",
+    line_count=IntField(0, 10_000),
+    confidence=FloatField(0.0, 1.0),
+    rotated=BoolField(),
+    status=EnumField({"ok", "partial", "failed"}),
+    user_key=USER_KEY_FIELD,
+)
+declare_event("test.ocr_failed", error_type=EXCEPTION_TYPE_FIELD)
+declare_event("test.job_done")
+declare_event("test.worker-3.ready")
+declare_event("a")
+declare_event("b" * 64)
+
+
+@dataclass
+class Output:
+    text: str  # stdout + stderr
+    lines: list[str]  # stderr lines
+    log_format: LogFormat
+
+    def events(self) -> list[str]:
+        if self.log_format == "json":
+            return [str(json.loads(line)["event"]) for line in self.lines]
+        # console: "<ts> <level> <logger> <event> ..."; markers contain spaces.
+        out = []
+        for line in self.lines:
+            rest = line.split(" ", 3)[3]
+            if rest.startswith("["):
+                out.append(rest[: rest.index("]") + 1])
+            else:
+                out.append(rest.split(" ", 1)[0])
+        return out
+
+    def fields(self) -> list[dict[str, object]]:
+        if self.log_format == "json":
+            return [dict(json.loads(line).get("fields", {})) for line in self.lines]
+        out: list[dict[str, object]] = []
+        for line in self.lines:
+            pairs = [tok.split("=", 1) for tok in line.split(" ") if "=" in tok]
+            out.append({k: v for k, v in pairs if k != "cid"})
+        return out
+
 
 LogCall = Callable[[], None]
-Emit = Callable[[LogCall], tuple[list[dict[str, object]], str]]
-
-TEST_EVENTS = (
-    "ocr.completed",
-    "ocr_failed",
-    "job_done",
-    "job_failed",
-    "worker-3.ready",
-    "a",
-    "a" * 64,
-)
-declare_events(*TEST_EVENTS)
+Emit = Callable[[LogCall], Output]
 
 
-@pytest.fixture
-def emit(valid_env: Path, capfd: pytest.CaptureFixture[str]) -> Emit:
-    """Run a logging call with logging on the real stderr. Return (records, out+err)."""
+@pytest.fixture(params=["json", "console"])
+def emit(
+    request: pytest.FixtureRequest,
+    valid_env: Path,
+    capfd: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> Emit:
+    """Run a logging call with logging on the real stderr and check for leaks."""
+    log_format: LogFormat = request.param
+    monkeypatch.setenv("LOG_FORMAT", log_format)  # also used by the entry-point test
     settings = load_settings()
 
-    def run(call: LogCall) -> tuple[list[dict[str, object]], str]:
-        # Configured here (test call phase), so the handler binds the sys.stderr that
-        # capfd captures during the call, not the setup-phase stream.
-        configure_logging(settings, level="DEBUG")  # stream=None: sys.stderr
-        capfd.readouterr()  # discard anything printed before the call
+    def run(call: LogCall) -> Output:
+        # Configured in the test call phase, so the handler binds the sys.stderr that
+        # capfd captures during the call (not the setup-phase stream).
+        configure_logging(settings, level="DEBUG", log_format=log_format)
+        capfd.readouterr()
         call()
         captured = capfd.readouterr()
         both = captured.out + captured.err
         for value in PRIVATE_VALUES:
             assert value not in both, f"private value leaked ({len(value)} chars)"
-        records = [json.loads(line) for line in captured.err.splitlines() if line.strip()]
-        return records, both
+        lines = [line for line in captured.err.splitlines() if line.strip()]
+        return Output(both, lines, log_format)
 
     return run
 
 
 PROJECT = logging.getLogger("image_inspector.pipeline")
+LIB = logging.getLogger("aiogram.dispatcher")
 
 
-# 1. Direct project logger call with an f-string containing private text.
+# ------------------------------------------------------------ third-party messages
+
+
+def test_third_party_fstring_template_with_printf_args(emit: Emit) -> None:
+    def call() -> None:
+        LIB.warning(f"Document content: {USER_TEXT} %s", "value")
+        LIB.warning(f"Document content: {OCR_TEXT} %s %d", FILENAME, RAW_USER_ID)
+        LIB.info(f"{CAPTION}: %r", 1)
+
+    assert emit(call).events() == [THIRD_PARTY_OMITTED] * 3
+
+
+def test_third_party_mapping_style_args(emit: Emit) -> None:
+    def call() -> None:
+        LIB.info("Update from %(user)s: %(text)s", {"user": RAW_USER_ID, "text": USER_TEXT})
+        LIB.info(f"Document content {OCR_TEXT} %(name)s", {"name": FILENAME})
+
+    assert emit(call).events() == [THIRD_PARTY_OMITTED] * 2
+
+
+def test_third_party_prebuilt_and_constant_messages(emit: Emit) -> None:
+    def call() -> None:
+        LIB.info(f"Update from {RAW_USER_ID}: {USER_TEXT}")
+        LIB.info(OCR_TEXT)
+        LIB.info("startup")  # identifier-shaped and even declared: still omitted
+        LIB.info("Update id=%s is handled", 42)  # constant template: still omitted
+
+    assert emit(call).events() == [THIRD_PARTY_OMITTED] * 4
+
+
+def test_third_party_args_are_never_inspected(emit: Emit) -> None:
+    class Explodes:
+        def __str__(self) -> str:
+            raise AssertionError("argument was rendered")
+
+        __repr__ = __str__
+
+    def call() -> None:
+        LIB.info("value %s %r", Explodes(), Explodes())
+        LIB.info("value %(x)s", {"x": Explodes()})
+
+    assert emit(call).events() == [THIRD_PARTY_OMITTED] * 2
+
+
+def test_third_party_fields_via_extra_are_dropped(emit: Emit) -> None:
+    def call() -> None:
+        LIB.info("x", extra={"ii_fields": {"line_count": 3, "result": OCR_TEXT}})
+        LIB.info("y", extra={"correlation_id": USER_TEXT})
+
+    out = emit(call)
+    assert out.events() == [THIRD_PARTY_OMITTED] * 2
+    assert out.fields()[0] == {OMITTED_FIELDS_KEY: 2} or out.log_format == "console"
+
+
+# ------------------------------------------------------------ project messages
+
+
 def test_project_fstring_with_private_text_is_omitted(emit: Emit) -> None:
-    records, _ = emit(lambda: PROJECT.info(f"OCR result: {USER_TEXT}"))
-    assert [r["event"] for r in records] == [PROJECT_MESSAGE_OMITTED]
+    assert emit(lambda: PROJECT.info(f"OCR result: {USER_TEXT}")).events() == [
+        PROJECT_MESSAGE_OMITTED
+    ]
 
 
-# 2. Direct project logger call with a pre-built OCR-like message.
 @pytest.mark.parametrize(
     "message",
-    [
-        OCR_TEXT,
-        "ocr: " + OCR_TEXT,
-        FILENAME,  # matches the identifier format, but is not a declared event
-        "ocr_result",  # well-formed but undeclared
-        f"user {RAW_USER_ID}",
-        CAPTION,
-    ],
+    [OCR_TEXT, "ocr: " + OCR_TEXT, FILENAME, "ocr_result", f"user {RAW_USER_ID}", CAPTION],
 )
 def test_project_prebuilt_message_is_omitted(emit: Emit, message: str) -> None:
     def call() -> None:
         PROJECT.warning(message)
 
-    records, _ = emit(call)
-    assert [r["event"] for r in records] == [PROJECT_MESSAGE_OMITTED]
+    assert emit(call).events() == [PROJECT_MESSAGE_OMITTED]
 
 
 def test_project_non_string_message_is_omitted(emit: Emit) -> None:
@@ -126,29 +232,34 @@ def test_project_non_string_message_is_omitted(emit: Emit) -> None:
         def __str__(self) -> str:
             return USER_TEXT
 
-    records, _ = emit(lambda: PROJECT.error(Leaky()))
-    assert [r["event"] for r in records] == [PROJECT_MESSAGE_OMITTED]
+    assert emit(lambda: PROJECT.error(Leaky())).events() == [PROJECT_MESSAGE_OMITTED]
 
 
-def test_project_identifier_shaped_secret_is_omitted(emit: Emit) -> None:
-    # A lowercase-hex key matches the identifier pattern by format alone.
-    hex_key = "a" + "0123456789abcdef" * 3 + "0123456789abcde"
-    assert is_valid_event_name(hex_key)  # format alone would accept it
-    declare_events(hex_key)  # even a (mistakenly) declared name is blocked once secret
-
+def test_valid_event_with_printf_args_drops_args(emit: Emit) -> None:
     def call() -> None:
-        register_secret(hex_key)
-        PROJECT.info(hex_key)
-        with pytest.raises(InvalidEventNameError):
-            log_event(PROJECT, logging.INFO, hex_key)
+        PROJECT.info("test.job_done", USER_TEXT, RAW_USER_ID)
+        PROJECT.info("test.job_done %s", OCR_TEXT)  # template: not an identifier
+        PROJECT.info("test.job_done", {"text": CAPTION})
 
-    records, both = emit(call)
-    assert hex_key not in both
-    assert [r["event"] for r in records] == [PROJECT_MESSAGE_OMITTED]
+    assert emit(call).events() == ["test.job_done", PROJECT_MESSAGE_OMITTED, "test.job_done"]
 
 
-# 3. log_event() called with private text as its event.
-# 4. log_event() called with an invalid event identifier.
+def test_project_logger_extra_fields_are_schema_checked(emit: Emit) -> None:
+    def call() -> None:
+        PROJECT.info(
+            "test.ocr_completed",
+            extra={"ii_fields": {"line_count": 3, "result": OCR_TEXT, "status": USER_TEXT}},
+        )
+
+    out = emit(call)
+    assert out.events() == ["test.ocr_completed"]
+    if out.log_format == "json":
+        assert out.fields() == [{"line_count": 3, OMITTED_FIELDS_KEY: 2}]
+
+
+# ------------------------------------------------------------ event identifiers
+
+
 @pytest.mark.parametrize(
     "event",
     [
@@ -164,7 +275,7 @@ def test_project_identifier_shaped_secret_is_omitted(emit: Emit) -> None:
         "Job_Done",
         "1job",
         "job done",
-        "job_done\n",
+        "test.job_done\n",
         "job%s",
         "a" * 65,
         "job" + chr(0x200C) + "done",  # ZWNJ
@@ -184,180 +295,323 @@ def test_log_event_rejects_invalid_event_before_creating_record(emit: Emit, even
         logging.setLogRecordFactory(recording_factory)
         try:
             with pytest.raises(InvalidEventNameError) as excinfo:
-                log_event(PROJECT, logging.INFO, event, user_key="ab" * 32)
+                log_event(PROJECT, logging.INFO, event, user_key=USER_KEY)
         finally:
             logging.setLogRecordFactory(factory)
-        # The error message is fixed and never contains the rejected value.
-        assert str(excinfo.value) == (
-            f"log event name must match {EVENT_NAME_PATTERN} and be declared"
-        )
+        expected = f"log event name must match {EVENT_NAME_PATTERN} and be declared"
+        assert str(excinfo.value) == expected
         if event:
-            assert event not in str(excinfo.value)
             assert event not in repr(excinfo.value)
 
-    records, _ = emit(call)
-    assert records == []
+    out = emit(call)
+    assert out.lines == []
     assert created == []
 
 
-@pytest.mark.parametrize("event", [None, 42, b"job_done", ["job_done"]])
+@pytest.mark.parametrize("event", [None, 42, b"test.job_done", ["test.job_done"]])
 def test_log_event_rejects_non_string_events(emit: Emit, event: object) -> None:
     def call() -> None:
         with pytest.raises(InvalidEventNameError):
             log_event(PROJECT, logging.INFO, event)  # type: ignore[arg-type]
 
-    records, _ = emit(call)
-    assert records == []
+    assert emit(call).lines == []
 
 
-# 5. Valid event identifier with sensitive structured fields.
-def test_valid_event_with_sensitive_fields(emit: Emit) -> None:
+def test_identifier_shaped_secret_is_rejected(emit: Emit) -> None:
+    hex_key = "a" + "0123456789abcdef" * 3 + "0123456789abcde"
+    assert is_valid_event_name(hex_key)  # format alone would accept it
+    declare_event(hex_key)  # even a (mistakenly) declared name is blocked once secret
+
+    def call() -> None:
+        register_secret(hex_key)
+        PROJECT.info(hex_key)
+        with pytest.raises(InvalidEventNameError):
+            log_event(PROJECT, logging.INFO, hex_key)
+
+    out = emit(call)
+    assert hex_key not in out.text
+    assert out.events() == [PROJECT_MESSAGE_OMITTED]
+
+
+def test_format_and_declaration_are_both_required() -> None:
+    assert is_valid_event_name(FILENAME)
+    assert not is_emittable_event(FILENAME)
+    assert is_emittable_event("test.ocr_completed")
+
+
+# ------------------------------------------------------------ field schemas
+
+
+def _only(out: Output) -> dict[str, object]:
+    (fields,) = out.fields()
+    return fields
+
+
+def test_ocr_text_under_result_is_omitted(emit: Emit) -> None:
+    def call() -> None:
+        log_event(PROJECT, logging.INFO, "test.ocr_completed", result=OCR_TEXT, line_count=2)
+        log_event(PROJECT, logging.INFO, "test.ocr_completed", result=SHORT_OCR)
+
+    out = emit(call)
+    assert out.events() == ["test.ocr_completed"] * 2
+    first, second = out.fields()
+    assert "result" not in first
+    assert "result" not in second
+    assert str(first[OMITTED_FIELDS_KEY]) == "1"
+
+
+def test_raw_telegram_id_is_omitted(emit: Emit) -> None:
     def call() -> None:
         log_event(
             PROJECT,
             logging.INFO,
-            "ocr.completed",
-            text=OCR_TEXT,
-            ocr_text=OCR_TEXT,
-            caption=CAPTION,
-            filename=FILENAME,
+            "test.ocr_completed",
+            telegram_id=RAW_USER_ID,
             user_id=RAW_USER_ID,
-            bot_token=FAKE_BOT_TOKEN,
-            line_count=3,
-            **{f"note {USER_TEXT}": 1, OCR_TEXT: 2},  # non-identifier field names
+            chat_id=RAW_USER_ID,
+            user_key=RAW_USER_ID,  # raw ID in the pseudonym field: wrong type
+            line_count=RAW_USER_ID,  # raw ID in a metric: out of range
+        )
+        log_event(PROJECT, logging.INFO, "test.ocr_completed", user_key=str(RAW_USER_ID))
+
+    out = emit(call)
+    first, second = out.fields()
+    assert set(first) == {OMITTED_FIELDS_KEY}
+    assert str(first[OMITTED_FIELDS_KEY]) == "5"
+    assert set(second) == {OMITTED_FIELDS_KEY}
+
+
+def test_pseudonymous_user_key_is_allowed(emit: Emit) -> None:
+    def call() -> None:
+        log_event(PROJECT, logging.INFO, "test.ocr_completed", user_key=USER_KEY)
+
+    assert _only(emit(call)) == {"user_key": USER_KEY}
+
+
+@pytest.mark.parametrize("field", ["status", "user_key", "name", "label", "source", "kind"])
+def test_filename_under_innocuous_field_names(emit: Emit, field: str) -> None:
+    def call() -> None:
+        log_event(PROJECT, logging.INFO, "test.ocr_completed", **{field: FILENAME})
+
+    out = emit(call)
+    assert set(_only(out)) == {OMITTED_FIELDS_KEY}
+
+
+def test_unknown_fields_are_omitted_without_names(emit: Emit) -> None:
+    def call() -> None:
+        log_event(
+            PROJECT,
+            logging.INFO,
+            "test.job_done",
+            duration_ms=12,
+            note=USER_TEXT,
+            **{f"note {USER_TEXT}": 1, OCR_TEXT: 2, "passport_scan_private": 3},
         )
 
-    records, _ = emit(call)
-    (rec,) = records
-    assert rec["event"] == "ocr.completed"
-    fields = rec["fields"]
-    assert isinstance(fields, dict)
-    for name in ("text", "ocr_text", "caption", "filename", "user_id", "bot_token"):
-        assert fields[name] == REDACTED
-    assert fields["line_count"] == 3
-    assert fields[DROPPED_FIELDS_KEY] == 2
+    out = emit(call)
+    assert set(_only(out)) == {OMITTED_FIELDS_KEY}
+    assert str(_only(out)[OMITTED_FIELDS_KEY]) == "5"
+    assert "note" not in out.text
+    assert "duration_ms" not in out.text
 
 
-# 6. Valid event identifier with printf-style arguments.
-def test_valid_event_with_printf_args_drops_args(emit: Emit) -> None:
+@pytest.mark.parametrize(
+    "value",
+    [USER_TEXT, OCR_TEXT, SHORT_OCR, "OK", "ok ", " ok", "ok\n", "", FILENAME, 1, True, None],
+    # "ok" itself is a declared status value; see test_valid_values_of_every_kind.
+)
+def test_invalid_string_values_for_allowed_fields(emit: Emit, value: object) -> None:
     def call() -> None:
-        PROJECT.info("job_done", USER_TEXT, RAW_USER_ID)
-        PROJECT.info("job_done %s", OCR_TEXT)  # template: not an identifier
-        PROJECT.info("job_done", {"text": CAPTION})
-        log_event(PROJECT, logging.INFO, "job_failed", reason="timeout")
+        log_event(PROJECT, logging.INFO, "test.ocr_completed", status=value, line_count=1)
 
-    records, _ = emit(call)
-    assert [r["event"] for r in records] == [
-        "job_done",
-        PROJECT_MESSAGE_OMITTED,
-        "job_done",
-        "job_failed",
-    ]
+    fields = _only(emit(call))
+    assert "status" not in fields
+    assert str(fields[OMITTED_FIELDS_KEY]) == "1"
 
 
-# 7. Third-party logger with a pre-built private message.
-def test_third_party_prebuilt_private_message(emit: Emit) -> None:
-    lib = logging.getLogger("aiogram.dispatcher")
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("line_count", -1),
+        ("line_count", 10_001),
+        ("line_count", RAW_USER_ID),
+        ("line_count", True),  # bool is not an int here
+        ("line_count", 2.0),
+        ("line_count", "3"),
+        ("confidence", 1.5),
+        ("confidence", -0.1),
+        ("confidence", float("nan")),
+        ("confidence", float("inf")),
+        ("confidence", False),
+        ("confidence", "0.5"),
+        ("rotated", 1),
+        ("rotated", "true"),
+    ],
+)
+def test_invalid_numeric_values_and_out_of_range_metrics(
+    emit: Emit, field: str, value: object
+) -> None:
+    def call() -> None:
+        log_event(PROJECT, logging.INFO, "test.ocr_completed", **{field: value})
+
+    fields = _only(emit(call))
+    assert field not in fields
+    assert str(fields[OMITTED_FIELDS_KEY]) == "1"
+
+
+def test_valid_values_of_every_kind(emit: Emit) -> None:
+    def call() -> None:
+        log_event(
+            PROJECT,
+            logging.INFO,
+            "test.ocr_completed",
+            line_count=10_000,
+            confidence=0.875,
+            rotated=False,
+            status="partial",
+            user_key=USER_KEY,
+        )
+
+    out = emit(call)
+    fields = _only(out)
+    if out.log_format == "json":
+        assert fields == {
+            "line_count": 10_000,
+            "confidence": 0.875,
+            "rotated": False,
+            "status": "partial",
+            "user_key": USER_KEY,
+        }
+    else:
+        assert fields == {
+            "line_count": "10000",
+            "confidence": "0.875",
+            "rotated": "False",
+            "status": "partial",
+            "user_key": USER_KEY,
+        }
+
+
+def test_secret_values_in_allowed_fields_are_omitted(emit: Emit) -> None:
+    hex_secret = "0123456789abcdef" * 4  # a valid USER_KEY_FIELD shape
+    declare_event("test.secret_probe", status=EnumField({"abcdef0123456789"}))
 
     def call() -> None:
-        lib.info(f"Update from {RAW_USER_ID}: {USER_TEXT}")
-        lib.info(OCR_TEXT)
-        lib.info("job_done")  # identifier-shaped third-party text is still omitted
-        lib.info("Update id=%s from %s", 42, USER_TEXT)
+        register_secret(hex_secret)
+        register_secret("abcdef0123456789")
+        log_event(PROJECT, logging.INFO, "test.ocr_completed", user_key=hex_secret)
+        log_event(PROJECT, logging.INFO, "test.secret_probe", status="abcdef0123456789")
 
-    records, _ = emit(call)
-    assert [r["event"] for r in records] == [
-        THIRD_PARTY_OMITTED,
-        THIRD_PARTY_OMITTED,
-        THIRD_PARTY_OMITTED,
-        f"Update id={REDACTED} from {REDACTED}",
-    ]
+    out = emit(call)
+    assert hex_secret not in out.text
+    assert "abcdef0123456789" not in out.text
+    assert [set(f) for f in out.fields()] == [{OMITTED_FIELDS_KEY}] * 2
 
 
-# 8. Exception logging where exception messages contain private data.
+# ------------------------------------------------------------ exceptions
+
+
 def test_exception_messages_with_private_data(emit: Emit) -> None:
-    lib = logging.getLogger("some.library")
-
     def call() -> None:
         try:
             try:
                 raise FileNotFoundError(FILENAME)
             except FileNotFoundError as exc:
                 raise RuntimeError(f"OCR failed on {OCR_TEXT} for {RAW_USER_ID}") from exc
-        except RuntimeError:
-            PROJECT.exception("ocr_failed")
+        except RuntimeError as exc:
+            PROJECT.exception("test.ocr_failed")
             PROJECT.exception(f"ocr failed: {USER_TEXT}")
-            lib.exception("worker crashed: %s", CAPTION)
-            log_event(PROJECT, logging.ERROR, "ocr_failed", error_type="RuntimeError")
+            LIB.exception("worker crashed: %s", CAPTION)
+            log_event(PROJECT, logging.ERROR, "test.ocr_failed", error_type=type(exc).__name__)
 
-    records, _ = emit(call)
-    assert [r["event"] for r in records] == [
-        "ocr_failed",
+    out = emit(call)
+    assert out.events() == [
+        "test.ocr_failed",
         PROJECT_MESSAGE_OMITTED,
-        f"worker crashed: {REDACTED}",
-        "ocr_failed",
+        THIRD_PARTY_OMITTED,
+        "test.ocr_failed",
     ]
-    for rec in records[:3]:
-        exc = rec["exception"]
-        assert isinstance(exc, dict)
-        assert exc["type"] == "builtins.RuntimeError"
-        assert exc["caused_by"] == ["FileNotFoundError"]
-
-
-def test_format_and_declaration_are_both_required() -> None:
-    assert is_valid_event_name(FILENAME)
-    assert not is_emittable_event(FILENAME)
-    assert is_emittable_event("ocr.completed")
-    with pytest.raises(InvalidEventNameError):
-        declare_events("Not Valid")
-    with pytest.raises(InvalidEventNameError):
-        declare_events(OCR_TEXT)
+    if out.log_format == "json":
+        records = [json.loads(line) for line in out.lines]
+        for rec in records[:3]:
+            assert rec["exception"]["type"] == "builtins.RuntimeError"
+            assert rec["exception"]["caused_by"] == ["FileNotFoundError"]
+        assert records[3]["fields"] == {"error_type": "RuntimeError"}
+    else:
+        assert out.text.count("exception=builtins.RuntimeError") == 3
 
 
 def test_invalid_logger_names_are_replaced(emit: Emit) -> None:
     def call() -> None:
-        logging.getLogger(f"image_inspector.{USER_TEXT}").info("job_done")
+        logging.getLogger(f"image_inspector.{USER_TEXT}").info("test.job_done")
         logging.getLogger(OCR_TEXT).info("x %s", 1)
 
-    records, _ = emit(call)
-    assert [r["logger"] for r in records] == [INVALID_LOGGER_NAME, INVALID_LOGGER_NAME]
+    out = emit(call)
+    assert out.text.count(INVALID_LOGGER_NAME) == 2
 
 
-# Legitimate application events keep working.
-@pytest.mark.parametrize(
-    "event",
-    [
+# ------------------------------------------------------------ legitimate events
+
+
+LEGITIMATE_EVENTS: list[tuple[str, dict[str, object]]] = [
+    (
         "startup",
-        "foundation_ready",
-        "temp_storage_unavailable",
-        "temp_sweep_done",
-        "temp_sweep_entry_failed",
-        "temp_cleanup_failed",
-        "python_warning",
-        "ocr.completed",
-        "worker-3.ready",
-        "a",
-        "a" * 64,
-    ],
-)
-def test_legitimate_events_are_emitted(emit: Emit, event: str) -> None:
+        {
+            "version": "0.1.0",
+            "app_env": "production",
+            "log_level": "INFO",
+            "log_format": "json",
+            "job_timeout_seconds": 60,
+            "worker_count": 1,
+            "queue_max_size": 10,
+            "max_file_size_mb": 20,
+            "max_image_pixels": 40_000_000,
+            "stale_dir_max_age_seconds": 600,
+        },
+    ),
+    ("foundation_ready", {"phase": 1}),
+    ("temp_storage_unavailable", {"error_code": "E_TEMP_STORAGE"}),
+    ("temp_sweep_done", {"removed": 2, "errors": 0}),
+    ("temp_sweep_entry_failed", {"error_type": "PermissionError"}),
+    ("temp_cleanup_failed", {"error_type": "TempStorageError"}),
+    ("python_warning", {"category": "UserWarning", "location": "test_x.py:12"}),
+    ("test.worker-3.ready", {}),
+    ("a", {}),
+    ("b" * 64, {}),
+]
+
+
+@pytest.mark.parametrize(("event", "fields"), LEGITIMATE_EVENTS)
+def test_legitimate_events_are_emitted(emit: Emit, event: str, fields: dict[str, object]) -> None:
     def call() -> None:
-        log_event(PROJECT, logging.INFO, event, duration_ms=12, user_key="ab" * 32)
+        log_event(PROJECT, logging.INFO, event, **fields)
 
-    records, _ = emit(call)
-    (rec,) = records
-    assert rec["event"] == event
-    assert rec["fields"] == {"duration_ms": 12, "user_key": "ab" * 32}
+    out = emit(call)
+    assert out.events() == [event]
+    if out.log_format == "json":
+        assert out.fields() == [fields]
+    else:
+        assert _only(out) == {k: str(v) for k, v in fields.items()}
 
 
-def test_application_entrypoint_events_unchanged(
-    valid_env: Path, capfd: pytest.CaptureFixture[str]
-) -> None:
-    capfd.readouterr()
-    assert image_inspector.__main__.main() == 0
-    captured = capfd.readouterr()
-    events = [json.loads(line)["event"] for line in captured.err.splitlines() if line.strip()]
-    assert events == ["startup", "temp_sweep_done", "foundation_ready"]
-    assert PROJECT_MESSAGE_OMITTED not in captured.err
-    assert FAKE_BOT_TOKEN not in captured.out + captured.err
-    assert FAKE_PSEUDONYM_KEY not in captured.out + captured.err
+def test_application_entrypoint_events(emit: Emit) -> None:
+    def call() -> None:
+        assert image_inspector.__main__.main() == 0
+
+    out = emit(call)
+    assert out.events() == ["startup", "temp_sweep_done", "foundation_ready"]
+    assert OMITTED_FIELDS_KEY not in out.text
+    assert PROJECT_MESSAGE_OMITTED not in out.text
+    if out.log_format == "json":
+        startup, sweep, ready = out.fields()
+        assert startup["version"] == image_inspector.__version__
+        assert startup["app_env"] == "development"
+        assert sweep == {"removed": 0, "errors": 0}
+        assert ready == {"phase": 1}
+
+
+def test_tempfiles_events_use_their_schema() -> None:
+    assert image_inspector.security.tempfiles.TempStorage is not None
+    assert EXCEPTION_TYPE_FIELD.validate("PermissionError") == "PermissionError"
+    assert ERROR_CODE_FIELD.validate("E_TEMP_STORAGE") == "E_TEMP_STORAGE"
+    assert VERSION_FIELD.validate(image_inspector.__version__) == image_inspector.__version__

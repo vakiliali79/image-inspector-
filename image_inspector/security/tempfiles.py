@@ -36,10 +36,13 @@ from pathlib import Path
 from typing import BinaryIO, Final
 
 from image_inspector.errors import PathRejectedError, TempStorageError
-from image_inspector.logging_setup import declare_events, log_event
+from image_inspector.log_fields import EXCEPTION_TYPE_FIELD, IntField
+from image_inspector.logging_setup import declare_event, log_event
 
 logger = logging.getLogger(__name__)
-declare_events("temp_cleanup_failed", "temp_sweep_entry_failed", "temp_sweep_done")
+declare_event("temp_cleanup_failed", error_type=EXCEPTION_TYPE_FIELD)
+declare_event("temp_sweep_entry_failed", error_type=EXCEPTION_TYPE_FIELD)
+declare_event("temp_sweep_done", removed=IntField(0, 10_000_000), errors=IntField(0, 10_000_000))
 
 JOBS_DIRNAME: Final[str] = "jobs"
 WORKERS_DIRNAME: Final[str] = "workers"

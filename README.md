@@ -41,16 +41,18 @@ commit `.env` or real tokens. All settings are documented in
 | `make run` | run the placeholder entry point with `./.env` (validates config, prepares temp storage, exits) |
 
 **Logging rule (enforced, fail-closed):** log only declared event identifiers matching
-`^[a-z][a-z0-9_.-]{0,63}$`, with data in structured fields:
+`^[a-z][a-z0-9_.-]{0,63}$`, with data only in fields declared in the event's schema:
 
 ```python
-declare_events("job_done")  # module level, constants only
-log_event(logger, logging.INFO, "job_done", duration_ms=12)  # OK
+declare_event("temp_sweep_done", removed=IntField(0, 10_000_000))  # module level
+log_event(logger, logging.INFO, "temp_sweep_done", removed=2)  # emitted
+log_event(logger, logging.INFO, "temp_sweep_done", result=text)  # field omitted (counted)
 logger.info(f"OCR result: {text}")  # emitted as "[non-event project message omitted]"
 ```
 
-`log_event()` raises `InvalidEventNameError` for undeclared or malformed events.
-Sensitive field names are redacted. See [docs/phases/PHASE_1.md](docs/phases/PHASE_1.md) §2.
+`log_event()` raises `InvalidEventNameError` for undeclared or malformed events. There is
+no free-text field type. Every message from a third-party logger is replaced by
+`[third-party message omitted]`. See [docs/phases/PHASE_1.md](docs/phases/PHASE_1.md) §2.
 
 Some tests depend on privileges and are skipped with a reason: one when run as root,
 one when run as non-root.
@@ -78,7 +80,8 @@ image_inspector/
 ├── __main__.py              # placeholder entry point (config check, temp prep, exit)
 ├── config.py                # settings + validation
 ├── errors.py                # error codes and exceptions
-├── logging_setup.py         # structured logging, correlation IDs, redaction
+├── logging_setup.py         # fail-closed logging: declared events, correlation IDs
+├── log_fields.py            # strict field schemas for log events
 ├── security/
 │   ├── pseudonym.py         # HMAC-SHA256 user keys (pseudonymous, not anonymous)
 │   └── tempfiles.py         # job/worker temp dirs, safe cleanup, stale sweep
