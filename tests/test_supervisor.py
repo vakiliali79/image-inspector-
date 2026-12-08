@@ -1,6 +1,7 @@
 """WorkerSupervisor: real spawned workers on Linux (ARCHITECTURE §11, ACCEPTANCE Phase 2)."""
 
 import asyncio
+import json
 import os
 import sys
 import time
@@ -372,3 +373,39 @@ async def test_periodic_sweep_never_removes_live_worker_or_job_dirs(
         assert queued_job.exists()
         assert len(list(storage.workers_dir.iterdir())) == 2
         assert (await sup.run_job(queued_job, "in.bin")).status == "ok"
+
+
+# ------------------------------------------------------------------ Phase 3: pipeline load hook
+
+
+async def test_pipeline_load_hook_gets_options_before_ready(
+    storage: TempStorage, markers: Path
+) -> None:
+    options = {"tesseract_lib": "/opt/x.so", "target_line_height": 48, "combine": True}
+    config = replace(
+        BASE, worker_count=1, pipeline="tests.support.load_pipelines:run", pipeline_options=options
+    )
+    async with running(storage, config) as sup:
+        assert json.loads((markers / "load.json").read_text()) == options  # before READY
+        outcome = await sup.run_job(new_job(storage, "ok"), "in.bin")
+        assert outcome.status == "ok"
+        assert outcome.ocr is None
+
+
+async def test_failing_load_hook_is_a_start_failure(storage: TempStorage, markers: Path) -> None:
+    config = replace(BASE, pipeline="tests.support.failing_load_pipeline:run", start_timeout=10.0)
+    sup = WorkerSupervisor(config, storage)
+    with pytest.raises(WorkerError):
+        await sup.start()
+    assert list(storage.workers_dir.iterdir()) == []
+
+
+async def test_result_too_large_for_a_message_becomes_internal_error(
+    storage: TempStorage, markers: Path
+) -> None:
+    config = replace(BASE, worker_count=1, pipeline="tests.support.load_pipelines:run")
+    async with running(storage, config) as sup:
+        outcome = await sup.run_job(new_job(storage, "huge"), "in.bin")
+        assert (outcome.status, outcome.error_code) == ("rejected", ErrorCode.INTERNAL)
+        # The worker survives and serves the next job.
+        assert (await sup.run_job(new_job(storage, "ok"), "in.bin")).status == "ok"

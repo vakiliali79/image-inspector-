@@ -5,7 +5,9 @@ import json
 import pytest
 
 from image_inspector.errors import ErrorCode
+from image_inspector.ocr.result import OcrResult
 from image_inspector.workers import protocol
+from tests.support.ocr import make_result
 
 JOB_ID = "0123456789abcdef0123456789abcdef"
 META = protocol.ImageMetadata("PNG", 10, 20, 10, 20, 0, False, 1, 3)
@@ -93,3 +95,38 @@ def test_oversized_message_cannot_be_encoded() -> None:
 def test_invalid_bot_messages_rejected(obj: object) -> None:
     with pytest.raises(protocol.ProtocolError):
         protocol.decode_bot_message(json.dumps(obj).encode())
+
+
+# ------------------------------------------------------------------ Phase 3: OCR in RESULT
+
+
+OCR_META = protocol.ImageMetadata("PNG", 1000, 200, 1000, 200, 0, False, 1, 3)
+
+
+def _ocr() -> OcrResult:
+    return make_result([[("سلام", 0.95), ("۱۲", 0.7)]], not_recognised=[(0, 40, 100, 55)])
+
+
+def test_result_with_ocr_round_trips() -> None:
+    msg = protocol.Result(JOB_ID, OCR_META, _ocr())
+    assert protocol.decode_worker_message(protocol.encode_worker_message(msg)) == msg
+    # ensure_ascii: Persian text travels escaped, the message is pure ASCII.
+    assert protocol.encode_worker_message(msg).isascii()
+
+
+def test_result_without_ocr_key_or_with_invalid_ocr_is_rejected() -> None:
+    good = json.loads(protocol.encode_worker_message(protocol.Result(JOB_ID, OCR_META, _ocr())))
+    missing = {k: v for k, v in good.items() if k != "ocr"}
+    bad_text = json.loads(json.dumps(good))
+    bad_text["ocr"]["lines"][0]["text_raw"] = "line\nbreak"
+    bad_box = json.loads(json.dumps(good))
+    bad_box["ocr"]["lines"][0]["box"] = [0, 0, 10**6, 10]
+    for obj in (missing, bad_text, bad_box):
+        with pytest.raises(protocol.ProtocolError) as info:
+            protocol.decode_worker_message(json.dumps(obj).encode())
+        assert "break" not in str(info.value)
+
+
+def test_ocr_failed_is_a_worker_error_code() -> None:
+    msg = protocol.Error(JOB_ID, ErrorCode.OCR_FAILED)
+    assert protocol.decode_worker_message(protocol.encode_worker_message(msg)) == msg

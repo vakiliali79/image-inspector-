@@ -61,6 +61,9 @@ class OcrWord:
     confidence: float
     tier: Tier
     box: Box
+    # Two readings at different scales disagree on this word (only words with digits
+    # are checked). A disputed word's tier is at most "low".
+    disputed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -252,6 +255,7 @@ def _line_json(line: OcrLine) -> dict[str, Any]:
                 "confidence": w.confidence,
                 "tier": w.tier,
                 "box": list(w.box),
+                "disputed": w.disputed,
             }
             for w in line.words
         ],
@@ -325,12 +329,15 @@ def _box(value: object, width: int, height: int) -> Box:
 
 def _parse_word(data: object, width: int, height: int) -> OcrWord:
     d = _obj(data, _WORD_KEYS)
+    if d["disputed"] is True and d["tier"] == "confident":
+        raise OcrResultError("invalid ocr result")  # a disputed word is never confident
     return OcrWord(
         text_raw=_text(d["text_raw"], MAX_TEXT_CHARS),
         text_norm=_text(d["text_norm"], MAX_TEXT_CHARS),
         confidence=_float(d["confidence"], 0.0, 1.0),
         tier=_choice(d["tier"], TIERS),  # type: ignore[arg-type]
         box=_box(d["box"], width, height),
+        disputed=_bool(d["disputed"]),
     )
 
 

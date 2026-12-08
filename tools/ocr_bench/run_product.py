@@ -23,6 +23,7 @@ parser.add_argument("--no-orientation", action="store_true")
 parser.add_argument("--target-line-height", type=int, default=48)
 parser.add_argument("--fixed-scale", action="store_true", help="disable adaptive scaling")
 parser.add_argument("--name", default="product")
+parser.add_argument("--line-retry", type=float, nargs="*", default=None)
 args = parser.parse_args()
 config = OcrConfig(
     tesseract_lib=args.lib,
@@ -31,6 +32,7 @@ config = OcrConfig(
     orientation=not args.no_orientation,
     target_line_height=args.target_line_height,
     **({"min_scale": 1.0, "max_scale": 1.0} if args.fixed_scale else {}),
+    **({"line_retry_factors": tuple(args.line_retry)} if args.line_retry is not None else {}),
 )
 engine = TesseractOcr(config)
 orientation_log: list[tuple[str, int, str]] = []

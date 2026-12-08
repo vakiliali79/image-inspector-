@@ -40,6 +40,7 @@ from tests.support.fake_telegram import (
     message_update,
     network_error,
 )
+from tests.support.ocr import make_result
 
 pytestmark = pytest.mark.asyncio
 
@@ -578,3 +579,80 @@ async def test_fixtures_through_real_workers(make_harness: Factory) -> None:
     finally:
         await supervisor.shutdown(grace=0)
     assert list(h.temp.workers_dir.iterdir()) == []
+
+
+# ------------------------------------------------------------------ Phase 3: OCR reply
+# Mocked OCR results (tests/support/ocr.py): these test the display and the handler,
+# not the engine (tests/test_ocr_engine_real.py runs the real engine).
+
+
+async def test_ocr_display_marks_uncertain_words_and_never_guesses() -> None:
+    result = make_result(
+        [
+            [("گزارش", 0.95), ("سالانه", 0.70), ("??", 0.20)],
+            [("??", 0.10)],
+            [("مبلغ", 0.95), ("۱۲۵۰", 0.95)],
+        ],
+        not_recognised=[(0, 200, 300, 230)],
+        disputed=frozenset({"۱۲۵۰"}),
+    )
+    (text,) = fa.ocr_result(result, ["• قالب: PNG"])
+    assert text.startswith("✅ متن تصویر استخراج شد.")
+    assert "• قالب: PNG" in text
+    body = text.split("📝 متن:\n", 1)[1].splitlines()
+    assert body[0] == f"گزارش سالانه{fa.LOW_CONFIDENCE_MARK} {fa.UNREADABLE_MARK}"
+    assert body[1] == fa.UNREADABLE_MARK  # unreadable line: marker, never the text
+    assert body[2] == f"مبلغ 1250{fa.LOW_CONFIDENCE_MARK}"  # disputed: ASCII, marked
+    assert "??" not in text
+    assert "1 ناحیه" in text  # the not_recognised region is announced
+    assert not re.search("[۰-۹٠-٩]", text)  # ASCII digits only
+
+
+async def test_ocr_display_no_text_and_rotation_notice() -> None:
+    (text,) = fa.ocr_result(make_result([], orientation=90), [])
+    assert text.startswith("🔍 متنی در این تصویر شناسایی نشد.")
+    assert "90 درجه" in text
+    assert "📝" not in text
+
+
+async def test_ocr_display_strips_bidi_controls_and_is_chunked() -> None:
+    rlo = chr(0x202E)
+    lines = [[(f"word{rlo}{i}", 0.95), ("x" * 30, 0.95)] for i in range(300)]
+    texts = fa.ocr_result(make_result(lines), [])
+    assert len(texts) > 1
+    assert all(len(t) <= fa.MESSAGE_LIMIT for t in texts)
+    assert all(rlo not in t for t in texts)
+    joined = "\n".join(texts)
+    assert all(f"word{i}" in joined for i in range(300))  # nothing lost between chunks
+
+
+async def test_ocr_result_is_sent_in_chunks_and_logged_without_content(
+    make_harness: Factory, capsys: pytest.CaptureFixture[str]
+) -> None:
+    h = await _h(make_harness)
+    configure_logging(h.ctx.settings)
+    secret_line = [("محرمانه", 0.95), ("4111111111111111", 0.95)]
+    ocr = make_result([secret_line] * 260)
+    h.runner.outcome = JobOutcome("ok", metadata=META, duration_ms=12, ocr=ocr)
+    h.session.files["d"] = images.make_image("PNG")
+    await h.feed(message_update(document=("d", "image/png", None, "x.png")))
+    texts = h.session.texts()
+    sent = [t for t in texts if "محرمانه" in t]
+    assert len(sent) >= 2  # first chunk edits the status message, the rest are replies
+    assert sent[0].startswith("✅ متن تصویر استخراج شد.")
+    err = capsys.readouterr().err
+    assert '"event":"ocr_finished"' in err
+    assert '"lines":260' in err
+    assert "محرمانه" not in err
+    assert "4111111111111111" not in err
+    assert "\\u0645" not in err  # not even escaped Persian text
+    assert h.job_dirs() == []
+
+
+async def test_metadata_reply_when_ocr_disabled(make_harness: Factory) -> None:
+    h = await _h(make_harness)
+    h.session.files["d"] = images.make_image("PNG")
+    await h.feed(message_update(document=("d", "image/png", None, "x.png")))
+    final = h.session.texts()[-1]
+    assert final.startswith("✅ تصویر دریافت و بررسی اولیه شد.")
+    assert "استخراج متن غیرفعال است" in final

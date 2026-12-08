@@ -2,12 +2,13 @@
 
 Reading order (ARCHITECTURE §6.2, FR-OCR-05/06):
 
-- Lines and the words inside them keep the engine's order. Tesseract returns each line's
-  words in logical (reading) order, including LTR runs inside RTL lines (verified by the
-  output-order suite). **Nothing here reverses strings, words or characters.**
+- Lines and the words inside them keep the order given by the engine module: Tesseract's
+  logical order, corrected for mixed lines whose order is evidently wrong
+  (``engine.bidi_order``). **Nothing here reverses strings, words or characters.**
 - Blocks are ordered by a recursive XY-cut that tries a vertical cut (columns) first and
   a horizontal cut (rows) second. Columns are read right-to-left when the page is
-  Persian-dominant (more Arabic-script than Latin letters), otherwise left-to-right.
+  Persian-dominant (``script.direction``: at least as many Arabic-script words as Latin
+  words), otherwise left-to-right.
   Blocks that cannot be separated by either cut are ordered top-to-bottom.
 """
 
@@ -31,7 +32,7 @@ from image_inspector.ocr.result import (
     Tier,
     UnreadableRegion,
 )
-from image_inspector.ocr.script import Direction, classify, direction, letter_counts
+from image_inspector.ocr.script import Direction, classify, direction
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +42,7 @@ class EngineWord:
     text: str
     confidence: float  # 0-1
     box: Box
+    disputed: bool = False  # two readings disagree (engine.mark_disputed)
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,8 +145,7 @@ def build_result(
     """
     blocks = [b for b in blocks if any(line.words for line in b.lines)]
     all_text = " ".join(w.text for b in blocks for line in b.lines for w in line.words)
-    arabic, latin, _ = letter_counts(all_text)
-    rtl_page = arabic > latin
+    rtl_page = direction(all_text) == "rtl"
     block_boxes = [_union([w.box for line in b.lines for w in line.words]) for b in blocks]
 
     lines: list[OcrLine] = []
@@ -180,7 +181,10 @@ def build_result(
                     continue
                 text_norm, _ = normalize(w.text, norm)
                 conf = round(min(1.0, max(0.0, w.confidence)), 4)
-                words.append(OcrWord(w.text, text_norm, conf, tiers.tier(conf), box))
+                tier = tiers.tier(conf)
+                if w.disputed and tier == "confident":
+                    tier = "low"  # never present a disputed reading as certain
+                words.append(OcrWord(w.text, text_norm, conf, tier, box, w.disputed))
                 raw_parts.append(w.text)
             if not words:
                 continue

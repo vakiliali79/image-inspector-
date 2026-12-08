@@ -55,6 +55,16 @@ def classify(text: str) -> Script:
 
 
 def direction(text: str) -> Direction:
-    """Base direction: RTL when Arabic-script letters are at least as many as Latin ones."""
-    arabic, latin, _ = letter_counts(text)
-    return "rtl" if arabic and arabic >= latin else "ltr"
+    """Base direction: RTL when Arabic-script words are at least as many as Latin words.
+
+    Words, not letters: a Persian sentence with one long English name ("نسخه Python")
+    has more Latin letters than Persian ones but is still a right-to-left sentence.
+    """
+    arabic_words = latin_words = 0
+    for token in text.split():
+        arabic, latin, _ = letter_counts(token)
+        if arabic >= latin and arabic:
+            arabic_words += 1
+        elif latin:
+            latin_words += 1
+    return "rtl" if arabic_words and arabic_words >= latin_words else "ltr"

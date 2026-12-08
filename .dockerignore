@@ -5,6 +5,9 @@
 !requirements-dev.lock
 !tests/
 !pyproject.toml
+!models/MANIFEST.json
+!docker/fetch_verified.py
+!docker/build_tesseract.sh
 **/__pycache__
 **/*.pyc
 

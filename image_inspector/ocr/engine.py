@@ -40,7 +40,7 @@ import math
 import statistics
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
@@ -55,9 +55,9 @@ from image_inspector.ocr.layout import (
     Tiers,
     build_result,
 )
-from image_inspector.ocr.normalize import NormalizationConfig
+from image_inspector.ocr.normalize import NormalizationConfig, normalize
 from image_inspector.ocr.result import Box, OcrResult
-from image_inspector.ocr.script import letter_counts
+from image_inspector.ocr.script import direction, letter_counts
 from image_inspector.ocr.segment import segment
 from image_inspector.ocr.tesseract_capi import PageSegMode, TesseractApi, TesseractLibrary, Word
 
@@ -93,6 +93,11 @@ class OcrConfig:
     # No per-line re-reads once the lines path has run this long (bounds large pages
     # well inside JOB_TIMEOUT_SECONDS; lines after it keep their first reading).
     line_retry_budget_seconds: float = 8.0
+    # Words with digits must agree between two readings at different scales, or they
+    # are marked disputed (tier capped at "low"). Measured: "۱۵" read as "۵" with
+    # confidence 0.90 at one scale; a confident wrong number is the worst error.
+    verify_digits: bool = True
+    verify_factor: float = 0.85
     merged_line_factor: float = 1.7
     tiers: Tiers = field(default_factory=Tiers)
     normalization: NormalizationConfig = field(default_factory=NormalizationConfig)
@@ -231,14 +236,51 @@ def bidi_order(words: Sequence[EngineWord]) -> list[EngineWord]:
     return out
 
 
+def _has_digit(text: str) -> bool:
+    return any(ch.isdigit() for ch in text)
+
+
+def _digits_key(text: str) -> str:
+    return normalize(text, NormalizationConfig(False, False, False, True))[0].strip()
+
+
+def mark_disputed(
+    words: Sequence[EngineWord], others: Sequence[Sequence[EngineWord]]
+) -> list[EngineWord]:
+    """Mark digit words that another reading of the same line reads differently.
+
+    For each word containing a digit, the words of every other reading that overlap it
+    horizontally (by at least half of the shorter box) are joined; if that text differs
+    (after digit normalisation), the word is disputed. Text is never changed.
+    """
+    out: list[EngineWord] = []
+    for word in words:
+        if not _has_digit(word.text):
+            out.append(word)
+            continue
+        disputed = False
+        for reading in others:
+            overlapping = [
+                o
+                for o in reading
+                if min(o.box[2], word.box[2]) - max(o.box[0], word.box[0])
+                >= 0.5 * min(o.box[2] - o.box[0], word.box[2] - word.box[0])
+            ]
+            other_text = "".join(_digits_key(o.text) for o in overlapping)
+            if other_text != _digits_key(word.text):
+                disputed = True
+                break
+        out.append(replace(word, disputed=True) if disputed else word)
+    return out
+
+
 def _is_latin_word(text: str) -> bool:
     arabic, latin, _ = letter_counts(text)
     return latin > 0 and arabic == 0
 
 
 def is_persian_line(words: Sequence[Word]) -> bool:
-    arabic, latin, _ = letter_counts(" ".join(w.text for w in words))
-    return arabic > latin
+    return direction(" ".join(w.text for w in words)) == "rtl"
 
 
 def count_fragments(line_boxes: Sequence[Box], line_height: float) -> int:
@@ -365,14 +407,23 @@ class TesseractOcr:
         line_h = max(1, box[3] - box[1])
         base = min(cfg.max_scale, max(cfg.min_scale, cfg.target_line_height / line_h))
         best = self._read_line(image, box, base)
+        readings = [best]
         if best.suspicious and retry:
             for factor in cfg.line_retry_factors:
                 scale = min(cfg.max_scale, max(cfg.min_scale, base * factor))
                 attempt = self._read_line(image, box, scale)
+                readings.append(attempt)
                 if attempt.rank < best.rank:
                     best = attempt
                 if not best.suspicious:
                     break
+        if cfg.verify_digits and any(_has_digit(w.text) for w in best.words):
+            others = [r for r in readings if r is not best]
+            if not others and retry:
+                scale = min(cfg.max_scale, max(cfg.min_scale, best.scale * cfg.verify_factor))
+                others = [self._read_line(image, box, scale)]
+            if others:
+                return mark_disputed(best.words, [r.words for r in others]), best.scale
         return best.words, best.scale
 
     def _read_line(self, image: "Image.Image", box: Box, scale: float) -> "_LineReading":
@@ -448,11 +499,7 @@ class TesseractOcr:
                 if not words:
                     missed.append(to_upright(box))
                     continue
-                lines.append(
-                    EngineLine(
-                        tuple(EngineWord(w.text, w.confidence, to_upright(w.box)) for w in words)
-                    )
-                )
+                lines.append(EngineLine(tuple(replace(w, box=to_upright(w.box)) for w in words)))
             if lines:
                 blocks.append(EngineBlock(tuple(lines)))
         if not blocks:
