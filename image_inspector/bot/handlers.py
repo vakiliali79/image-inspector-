@@ -32,7 +32,12 @@ from image_inspector.bot.intake import INPUT_NAME, download_to_job, precheck
 from image_inspector.bot.limits import AdmissionControl
 from image_inspector.config import Settings
 from image_inspector.errors import ErrorCode, ImageRejectedError, StorageError
-from image_inspector.log_fields import ERROR_CODE_FIELD, EXCEPTION_TYPE_FIELD, EnumField
+from image_inspector.log_fields import (
+    ERROR_CODE_FIELD,
+    EXCEPTION_TYPE_FIELD,
+    BoolField,
+    EnumField,
+)
 from image_inspector.logging_setup import (
     correlation_scope,
     declare_event,
@@ -75,7 +80,8 @@ declare_event("access_denied")
 declare_event("image_received", kind=EnumField({"photo", "document"}))
 declare_event("image_rejected", stage=EnumField(_STAGES), error_code=ERROR_CODE_FIELD)
 declare_event("storage_failed", error_code=ERROR_CODE_FIELD)
-declare_event("user_data_deleted")
+declare_event("user_data_deleted", wal_cleared=BoolField())
+declare_event("db_wal_checkpoint_pending")
 
 
 def _error_type(exc: BaseException) -> str:
@@ -262,8 +268,12 @@ def build_router() -> Router:
                 await _safe(message.edit_text(fa.DELETE_CONFIRM, reply_markup=delete_keyboard()))
             return
         if data == CB_DELETE_YES:
-            await ctx.db.delete_user(user_key)
-            log_event(logger, logging.INFO, "user_data_deleted")
+            deleted = await ctx.db.delete_user(user_key)
+            log_event(logger, logging.INFO, "user_data_deleted", wal_cleared=deleted.wal_cleared)
+            if not deleted.wal_cleared:
+                # Rows are gone from the database; old page copies stay in the WAL until
+                # the hourly maintenance checkpoint succeeds (storage/db.py docstring).
+                log_event(logger, logging.WARNING, "db_wal_checkpoint_pending")
             await _safe(query.answer(fa.DELETED))
             if message is not None:
                 await _safe(message.edit_text(fa.DELETED))

@@ -37,7 +37,7 @@ are included yet.
 | magic-filter | 1.0.12 | MIT | aiogram |
 | certifi | 2026.11.20 | **MPL-2.0** | aiogram (CA bundle for HTTPS to the Telegram Bot API) |
 
-### Licences outside the NFR-LIC-02 list (owner decision needed)
+### Licences outside the NFR-LIC-02 list
 
 NFR-LIC-02 lists Apache-2.0, MIT, BSD and HPND as the accepted runtime licences.
 
@@ -45,9 +45,8 @@ NFR-LIC-02 lists Apache-2.0, MIT, BSD and HPND as the accepted runtime licences.
   weak copyleft licence: obligations apply only to modified MPL-covered files. certifi is
   used unmodified (it ships Mozilla's CA bundle as a data file plus a small loader), so no
   source-disclosure obligation arises from use or redistribution of the unmodified
-  package. It is not GPL/AGPL. It is listed here so that the owner can explicitly accept
-  it, or ask for it to be replaced (for example by passing the system CA store to
-  aiohttp, which would need a custom aiogram session).
+  package. It is not GPL/AGPL. **The owner explicitly approved certifi under MPL-2.0 in
+  the Phase 2 review.**
 - **aiohappyeyeballs (PSF-2.0)** is permissive. PSF-2.0 was already present in Phase 1
   (typing-extensions) and is the licence of CPython itself.
 

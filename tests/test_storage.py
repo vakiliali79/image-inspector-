@@ -7,6 +7,7 @@ import stat
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -16,6 +17,7 @@ from image_inspector.storage.db import (
     DB_FILENAME,
     AsyncDatabase,
     Database,
+    DeletionResult,
     Retention,
     UserSettings,
 )
@@ -198,7 +200,7 @@ def test_delete_my_data(db: Database) -> None:
     db.record_job(KEY_A, status="ok", error_code=None, duration_ms=10)
     db.record_job(KEY_B, status="ok", error_code=None, duration_ms=10)
     removed = db.delete_user(KEY_A)
-    assert removed == 3
+    assert removed == DeletionResult(rows=3, wal_cleared=True)
     for table in ("user_settings", "user_daily_usage", "events"):
         assert _count(db, table, KEY_A) == 0
         assert _count(db, table, KEY_B) == 1
@@ -215,6 +217,7 @@ def test_retention_pruning_with_fake_clock(db: Database, clock: FakeClock) -> No
         "user_daily_usage": 0,
         "user_settings": 0,
         "global_daily_stats": 0,
+        "wal_cleared": 1,
     }
     clock.advance(2)  # day 31: events (30 d) expire
     assert db.prune(RETENTION)["events"] == 1
@@ -256,8 +259,109 @@ def test_async_wrapper(tmp_path: Path, clock: FakeClock) -> None:
         await adb.record_job(KEY_A, status="ok", error_code=None, duration_ms=7)
         assert (await adb.user_stats(KEY_A)).images == 1
         assert (await adb.global_stats()).images == 1
-        assert await adb.delete_user(KEY_A) == 3
+        assert await adb.delete_user(KEY_A) == DeletionResult(rows=3, wal_cleared=True)
+        assert await adb.checkpoint() is True
         assert (await adb.prune(RETENTION))["events"] == 0
         await adb.close()
 
     asyncio.run(body())
+
+
+# ------------------------------------------------------------------ deletion under WAL
+
+
+def _file_hits(db: Database, needle: bytes) -> dict[str, int]:
+    """Occurrences of `needle` in the database, -wal and -shm files (raw bytes)."""
+    return {
+        p.name: p.read_bytes().count(needle)
+        for p in sorted(db.path.parent.iterdir())
+        if p.name.startswith(db.path.name)
+    }
+
+
+def _fill(db: Database, key: str) -> None:
+    db.set_settings(key, UserSettings(detail="full"))
+    for _ in range(3):
+        db.record_job(key, status="ok", error_code=None, duration_ms=5)
+
+
+def test_database_runs_in_wal_mode_with_secure_delete(db: Database) -> None:
+    conn = db._db()
+    assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    assert conn.execute("PRAGMA secure_delete").fetchone()[0] == 1
+
+
+def test_without_truncate_checkpoint_deleted_rows_survive_in_wal(db: Database) -> None:
+    """Negative control: documents why delete_user() must checkpoint with TRUNCATE."""
+    _fill(db, KEY_A)
+    conn = db._db()
+    with db._tx() as tx:
+        for table in ("user_settings", "user_daily_usage", "events"):
+            tx.execute(f"DELETE FROM {table} WHERE user_key = ?", (KEY_A,))  # noqa: S608
+    conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+    hits = _file_hits(db, KEY_A.encode())
+    assert hits[DB_FILENAME] == 0  # secure_delete: the main file holds no copy
+    assert hits[DB_FILENAME + "-wal"] > 0  # but older page versions are still in the WAL
+
+
+def test_delete_my_data_leaves_no_copy_in_database_or_wal(db: Database) -> None:
+    _fill(db, KEY_A)
+    _fill(db, KEY_B)
+    assert sum(_file_hits(db, KEY_A.encode()).values()) > 0  # sanity: the key was written
+    result = db.delete_user(KEY_A)
+    assert result == DeletionResult(rows=5, wal_cleared=True)
+    hits = _file_hits(db, KEY_A.encode())
+    assert all(count == 0 for count in hits.values()), hits
+    assert (db.path.parent / (DB_FILENAME + "-wal")).stat().st_size == 0
+    # The other user's data is untouched and still readable.
+    assert db.user_stats(KEY_B).images == 3
+    assert db.get_settings(KEY_B).detail == "full"
+
+
+def test_pruning_leaves_no_copy_in_wal(db: Database, clock: FakeClock) -> None:
+    _fill(db, KEY_A)
+    clock.advance(400)  # beyond every retention period
+    result = db.prune(RETENTION)
+    assert result["wal_cleared"] == 1
+    assert result["user_settings"] == 1
+    assert all(count == 0 for count in _file_hits(db, KEY_A.encode()).values())
+
+
+def test_checkpoint_blocked_by_reader_is_reported_and_retried(db: Database) -> None:
+    _fill(db, KEY_A)
+    db._db().execute("PRAGMA busy_timeout=50")  # keep the blocked checkpoint short
+    reader = sqlite3.connect(db.path)
+    try:
+        reader.execute("BEGIN")
+        reader.execute("SELECT COUNT(*) FROM events").fetchone()  # holds a read snapshot
+        result = db.delete_user(KEY_A)
+        assert result == DeletionResult(rows=5, wal_cleared=False)
+        # The rows are gone for the application...
+        assert db.user_stats(KEY_A).images == 0
+        # ...but, as documented, older page versions are still in the WAL.
+        assert _file_hits(db, KEY_A.encode())[DB_FILENAME + "-wal"] > 0
+    finally:
+        reader.rollback()
+        reader.close()
+    assert db.checkpoint() is True  # the hourly maintenance retry
+    assert all(count == 0 for count in _file_hits(db, KEY_A.encode()).values())
+
+
+def test_wal_mode_is_required(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    real_connect = sqlite3.connect
+
+    class NoWal:
+        def __init__(self, conn: sqlite3.Connection) -> None:
+            self._conn = conn
+
+        def execute(self, sql: str, params: Any = ()) -> sqlite3.Cursor:
+            if sql.startswith("PRAGMA journal_mode"):
+                return self._conn.execute("PRAGMA journal_mode")  # stays "delete"
+            return self._conn.execute(sql, params)
+
+        def close(self) -> None:
+            self._conn.close()
+
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: NoWal(real_connect(*a, **k)))
+    with pytest.raises(StorageError, match="WAL"):
+        Database(tmp_path / "d" / DB_FILENAME).open()

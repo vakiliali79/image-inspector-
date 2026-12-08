@@ -10,8 +10,30 @@ The standard-library ``sqlite3`` module is used. :class:`AsyncDatabase` runs eve
 call on one dedicated thread, so the event loop never blocks on disk I/O and the
 connection is only ever used from a single thread.
 
-``PRAGMA secure_delete=ON`` overwrites deleted content in the database file, so a
-"delete my data" request does not leave the rows readable in free pages.
+Deletion guarantee (delete-my-data and retention pruning)
+---------------------------------------------------------
+The database runs in WAL mode (required; opening fails otherwise). Two mechanisms
+together remove deleted rows from the database *files*:
+
+* ``PRAGMA secure_delete=ON``: when a page is changed by a ``DELETE``, the freed cell
+  space is overwritten with zeros, so the new page version holds no copy of the row.
+* ``PRAGMA wal_checkpoint(TRUNCATE)`` right after the deleting transaction: older
+  versions of the changed pages (written by the earlier ``INSERT``/``UPDATE``) live on
+  in the ``-wal`` file until it is reset. Without a checkpoint, or with a ``PASSIVE``
+  one, they stay readable there (verified by ``tests/test_storage.py``). ``TRUNCATE``
+  copies the zeroed pages into the main file and truncates the WAL to zero bytes.
+
+A ``TRUNCATE`` checkpoint cannot complete while another connection holds a read
+transaction. The application uses a single connection, so this only happens if an
+outside process (for example a backup tool) reads the database. The result then
+reports ``wal_cleared=False`` and the hourly maintenance retries the checkpoint until it
+succeeds; until then, old copies remain in the ``-wal`` file.
+
+What is **not** guaranteed: the truncated WAL's and freed pages' former disk blocks are
+released to the file system, not overwritten, so their bytes may persist in unallocated
+blocks, the file-system journal, SSD-internal copies, volume snapshots or backups
+(backup rotation is a Phase 8 topic, ARCHITECTURE §5.2). This is file-level deletion,
+not forensic erasure.
 """
 
 import asyncio
@@ -114,6 +136,12 @@ class UserSettings:
 
 
 @dataclass(frozen=True, slots=True)
+class DeletionResult:
+    rows: int
+    wal_cleared: bool  # False: a checkpoint is still pending (see module docstring)
+
+
+@dataclass(frozen=True, slots=True)
 class Retention:
     events_days: int
     usage_days: int
@@ -193,7 +221,10 @@ class Database:
         except (OSError, sqlite3.Error) as exc:
             raise StorageError(f"cannot open database ({type(exc).__name__})") from None
         try:
-            conn.execute("PRAGMA journal_mode=WAL")
+            mode = conn.execute("PRAGMA journal_mode=WAL").fetchone()[0]
+            if str(mode).lower() != "wal":
+                # The deletion guarantee above is written for WAL mode only.
+                raise StorageError("database could not be switched to WAL mode")
             conn.execute("PRAGMA synchronous=NORMAL")
             conn.execute("PRAGMA secure_delete=ON")
             conn.execute("PRAGMA foreign_keys=ON")
@@ -349,8 +380,22 @@ class Database:
 
     # ------------------------------------------------------------------ deletion
 
-    def delete_user(self, user_key: str) -> int:
-        """Delete the user's settings, daily usage and events (FR-ADM-04). Returns rows."""
+    def checkpoint(self) -> bool:
+        """Run ``wal_checkpoint(TRUNCATE)``. True if the WAL is now empty (0 frames).
+
+        False if a reader in another connection blocked it (after ``busy_timeout``); old
+        page versions then remain in the ``-wal`` file until a later checkpoint succeeds.
+        """
+        conn = self._db()
+        try:
+            busy, log_frames, _ = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        except sqlite3.Error as exc:
+            raise StorageError(f"database checkpoint failed ({type(exc).__name__})") from None
+        return int(busy) == 0 and int(log_frames) == 0
+
+    def delete_user(self, user_key: str) -> DeletionResult:
+        """Delete the user's settings, daily usage and events (FR-ADM-04), then clear the
+        WAL so that no older page version keeps a copy (see the module docstring)."""
         _check_user_key(user_key)
         with self._tx() as conn:
             removed = 0
@@ -359,7 +404,7 @@ class Database:
                     f"DELETE FROM {table} WHERE user_key = ?",  # noqa: S608 - fixed table names
                     (user_key,),
                 ).rowcount
-        return removed
+        return DeletionResult(rows=removed, wal_cleared=self.checkpoint())
 
     def prune(self, retention: Retention) -> dict[str, int]:
         """Delete rows older than the configured retention (FR-ADM-03)."""
@@ -382,6 +427,9 @@ class Database:
                     (self._day(retention.global_stats_days),),
                 ).rowcount,
             }
+        # Pruned rows must not survive in the WAL either. Also retries a checkpoint that
+        # an earlier delete_user() could not complete.
+        result["wal_cleared"] = int(self.checkpoint())
         return result
 
 
@@ -448,8 +496,11 @@ class AsyncDatabase:
     async def global_stats(self) -> GlobalStats:
         return await self._call(self._db.global_stats)
 
-    async def delete_user(self, user_key: str) -> int:
+    async def delete_user(self, user_key: str) -> DeletionResult:
         return await self._call(self._db.delete_user, user_key)
+
+    async def checkpoint(self) -> bool:
+        return await self._call(self._db.checkpoint)
 
     async def prune(self, retention: Retention) -> dict[str, int]:
         return await self._call(self._db.prune, retention)

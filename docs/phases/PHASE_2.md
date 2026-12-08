@@ -27,7 +27,7 @@ no paid API or external AI service is used.
 | `workers/recovery.py` | Startup recovery sweep of stale worker groups (L4, recovery only). |
 | `workers/procutil.py` | `/proc` reading with PID start times, safe group signalling. |
 | `pipeline/stub.py` | The Phase 2 stub pipeline. |
-| `storage/db.py` | SQLite (stdlib `sqlite3` on one dedicated thread): settings, daily usage, events, global stats; retention pruning; delete-my-data; `secure_delete`. |
+| `storage/db.py` | SQLite (stdlib `sqlite3` on one dedicated thread): settings, daily usage, events, global stats; retention pruning; delete-my-data; WAL mode (required), `secure_delete`, and a `TRUNCATE` checkpoint after every deletion (§8.1). |
 | `cli.py` | Entry point: run the bot, or `--self-check` (start workers, process one generated image, stop; never contacts Telegram). `__main__.py` is now a side-effect-free shim. |
 
 ### Image flow
@@ -36,7 +36,7 @@ no paid API or external AI service is used.
 2. `precheck`: document MIME must be `image/*` and not a known-unsupported image type;
    `file_size` must be within `MAX_FILE_SIZE_MB`. **Nothing is downloaded otherwise.**
 3. Admission: per-user rate limit, one active job per user, global capacity
-   `WORKER_COUNT + QUEUE_MAX_SIZE`.
+   `WORKER_COUNT + QUEUE_MAX_SIZE`, hard cap on tracked users (§8.2).
 4. Status message "در حال دریافت…", `typing` chat action; for compressed photos, a hint to
    send the image as a file (FR-BOT-06).
 5. `getFile` (size re-checked), streamed download with a byte cap and a deadline into a
@@ -59,7 +59,8 @@ cancellation (`finally` block; ownership is tracked explicitly).
   the IDs.
 - SQLite stores only `user_key` (HMAC), settings, days, timestamps, durations, statuses
   and error codes. `events` has no image class. The database directory is `0700`, the file
-  `0600`, and `PRAGMA secure_delete=ON` overwrites deleted rows.
+  `0600`. Deletion is file-level, not forensic erasure: what is and is not guaranteed
+  under WAL is described in §8.1.
 - Tests check that a caption, a filename, a message text, a raw user ID, an exception
   message, the token and the file URL never reach the log output
   (`test_logs_never_contain_user_content_or_ids`).
@@ -192,8 +193,8 @@ now skips `WorkerSupervisor.active_paths()` and the handlers' active job dirs
 - **Albums (FR-BOT-15, "could")** are not handled specially: each image of an album is
   a separate message, so with one active job per user the second and later images get
   the "previous image still processing" message.
-- **certifi (MPL-2.0)** is a new runtime dependency of aiogram and is outside the
-  NFR-LIC-02 list. It needs the owner's explicit acceptance (THIRD_PARTY_LICENSES.md).
+- **certifi (MPL-2.0)** is a runtime dependency of aiogram and is outside the
+  NFR-LIC-02 list. The owner has explicitly approved it (Phase 2 review); it stays.
 - **Pillow-bundled native libraries:** licences were taken from Pillow's bundled LICENSE
   file. Whether the libavif contributor components listed there are compiled into the
   wheel was not verified (AVIF is never decoded: formats are restricted).
@@ -205,3 +206,103 @@ now skips `WorkerSupervisor.active_paths()` and the handlers' active job dirs
 - The helper allow-list is empty in production. Helper containment was tested with
   `/bin/sleep` and `/usr/bin/touch` stand-ins. Phase 3 repeats these tests with any real
   helper (for example Tesseract), as ACCEPTANCE_CRITERIA requires.
+
+## 8. Review follow-up (two findings)
+
+The owner approved certifi (MPL-2.0); it stays. Only the two findings below were changed.
+No Phase 3 work and no OCR or image analysis were added.
+
+### 8.1 SQLite deletion under WAL
+
+**Finding.** The earlier text said `PRAGMA secure_delete=ON` "overwrites deleted rows".
+Under WAL, that is not enough. A test confirmed it before the fix: after delete-my-data,
+the main database file held no copy of the user's data, but the `-wal` file still held
+older page versions with the `user_key`. A `PASSIVE` checkpoint did not remove them.
+
+**Implementation (`storage/db.py`).**
+
+- WAL is required. `open()` fails with `StorageError` if `journal_mode=WAL` cannot be set.
+- `secure_delete=ON` zeroes freed cell space in pages that are written.
+- After every deletion, both delete-my-data and retention pruning, the database runs
+  `PRAGMA wal_checkpoint(TRUNCATE)`. This copies every frame into the main file and
+  truncates the `-wal` to 0 bytes.
+- `delete_user` returns `DeletionResult(rows, wal_cleared)`. `prune()` reports
+  `wal_cleared` too.
+- If another connection holds a read transaction, the checkpoint cannot finish within
+  `busy_timeout`. Then `wal_cleared=False` and a warning event `db_wal_checkpoint_pending`
+  is logged. The rows are already deleted; only the old page versions in `-wal` remain.
+  The hourly maintenance (`prune`) retries the checkpoint. Closing the database (the last
+  connection) also checkpoints and removes the WAL. In production the bot is the only
+  connection, so this case is not expected, but it is reported if it happens.
+- Events: `user_data_deleted` and `db_pruned` have a new `wal_cleared` boolean field.
+  The new event `db_wal_checkpoint_pending` has no fields.
+
+**What is guaranteed.** After a deletion that reports `wal_cleared=True`, no copy of the
+deleted rows can be read from the database file, the `-wal` file or the `-shm` file.
+The tests check this with a raw byte search for the `user_key` and the stored values.
+
+**What is not guaranteed.** This is file-level deletion, not forensic erasure. It does not
+cover disk blocks freed by the filesystem, filesystem journals, SSD wear-levelling and
+remapping, copy-on-write or volume snapshots, or backups (backups are Phase 8).
+
+**Tests (`tests/test_storage.py`):**
+
+| Test | What it shows |
+|---|---|
+| `test_database_runs_in_wal_mode_with_secure_delete` | `journal_mode=wal`, `secure_delete=1` |
+| `test_without_truncate_checkpoint_deleted_rows_survive_in_wal` | negative control: with only a `PASSIVE` checkpoint, the main file is clean but `-wal` still holds the user key |
+| `test_delete_my_data_leaves_no_copy_in_database_or_wal` | `DeletionResult(rows=5, wal_cleared=True)`; 0 hits in db, `-wal` and `-shm`; WAL 0 bytes; other users' data intact |
+| `test_pruning_leaves_no_copy_in_wal` | the same for retention pruning |
+| `test_checkpoint_blocked_by_reader_is_reported_and_retried` | an open reader gives `wal_cleared=False` and the WAL still holds the key; after the reader closes, `checkpoint()` succeeds and every file is clean |
+| `test_wal_mode_is_required` | opening fails if WAL cannot be enabled |
+
+### 8.2 Rate-limiter memory bound
+
+**Finding.** `_MAX_TRACKED_USERS` (10,000) only triggered a cleanup. If every tracked user
+still had an entry inside the 60 s window, new users were still added, so memory could
+grow without bound.
+
+**Implementation (`bot/limits.py`).**
+
+- `MAX_TRACKED_USERS = 10_000` is now a hard cap, configurable per instance through
+  `max_tracked_users`. It is not an environment setting.
+- Expired entries are dropped on every `try_admit`, using a global arrival-ordered queue.
+  This is amortised O(1) and replaces the O(n) scan.
+- **Behaviour at capacity:** when the cap is reached and all tracked users are still
+  inside the window, a request from a **new** user is rejected with `E_QUEUE_FULL`. The
+  user sees the existing Persian "server busy, try again later" message. The bot never
+  admits a user it cannot track, because that would bypass the per-user rate limit, so
+  this fails closed.
+- Users already tracked are not affected: their own rate limit, busy and queue rules
+  apply unchanged. Slots free up within 60 s at the latest.
+- **Memory bound:** at most `max_tracked_users` users and `max_tracked_users × per_minute`
+  timestamps (10,000 × 5 = 50,000 with the defaults), plus the active set, which is
+  bounded by `WORKER_COUNT + QUEUE_MAX_SIZE`.
+
+**Tests (`tests/test_limits.py`):** `test_hard_cap_rejects_new_users_while_entries_are_active`
+(1,000 new users refused at the cap, no growth; a known user is still admitted; capacity
+returns after expiry), `test_cap_counts_users_not_entries`,
+`test_rate_limit_still_enforced_at_cap`, `test_memory_stays_bounded_under_many_distinct_users`
+(20,000 distinct users, peak exactly 100 tracked users with cap 100), the updated
+`test_history_memory_is_bounded`, and `max_tracked_users=0` rejected.
+
+### 8.3 Results (actually executed, 2026-12-08)
+
+| Check | Result |
+|---|---|
+| `make check` (lock check, ruff, ruff format, mypy strict, pytest with coverage) | **662 passed, 2 skipped**; total coverage 88%. Skipped: the container containment test (no Docker daemon during the host run; it was run separately below) and one temp-file permission test (root bypasses directory permissions). After the doc update, with the daemon running: `pytest` **663 passed, 1 skipped** (only the root permission test) |
+| Docker runtime and test images rebuilt | built |
+| Test suite inside the test image (`--read-only`, tmpfs `/tmp`) | **597 passed, 2 skipped** (no docker CLI inside the image; chown test needs root) |
+| Host container bot-kill test (`II_TEST_IMAGE=image-inspector:phase2-test`) | **2 passed**; container exited after 0.135 s, worker, helper and tracker gone after 0.155 s |
+| Hardened runtime self-check (read-only, `--init`, `cap-drop ALL`, `no-new-privileges`, `pids-limit 64`, tmpfs, data volume, fake test values) | exit 0, `self_check_passed`; `db_pruned` logged `wal_cleared: true` on the volume |
+| `docker compose config --quiet` | OK |
+
+**Remaining limitations of these fixes:**
+
+- Forensic erasure is out of scope (see 8.1).
+- A blocked checkpoint is retried hourly, not immediately.
+- At the tracked-user cap, new users get "server busy" for up to 60 s. This is a
+  deliberate trade-off: under a flood of distinct new users, availability for new users
+  is limited instead of rate limiting or memory. Like all limiter state, it resets on
+  restart.
+- No real Telegram traffic, as in §7.

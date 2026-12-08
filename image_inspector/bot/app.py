@@ -25,7 +25,7 @@ from image_inspector.bot.handlers import (
 )
 from image_inspector.bot.limits import AdmissionControl
 from image_inspector.config import Settings
-from image_inspector.log_fields import IntField
+from image_inspector.log_fields import BoolField, IntField
 from image_inspector.logging_setup import correlation_scope, declare_event, log_event
 from image_inspector.security.pseudonym import Pseudonymizer
 from image_inspector.security.tempfiles import TempStorage
@@ -43,7 +43,10 @@ declare_event(
     user_daily_usage=_ROWS,
     user_settings=_ROWS,
     global_daily_stats=_ROWS,
+    wal_cleared=BoolField(),
 )
+# A WAL checkpoint after a deletion could not complete (another reader); retried hourly.
+declare_event("db_wal_checkpoint_pending")
 declare_event("bot_polling_started")
 declare_event("bot_stopping")
 declare_event("bot_stopped")
@@ -116,7 +119,10 @@ async def stop_services(services: Services, settings: Settings) -> None:
 
 async def prune(db: AsyncDatabase, settings: Settings) -> None:
     counts = await db.prune(retention(settings))
-    log_event(logger, logging.INFO, "db_pruned", **counts)
+    wal_cleared = bool(counts.pop("wal_cleared"))
+    log_event(logger, logging.INFO, "db_pruned", wal_cleared=wal_cleared, **counts)
+    if not wal_cleared:
+        log_event(logger, logging.WARNING, "db_wal_checkpoint_pending")
 
 
 def sweep_temp(services: Services, ctx: BotContext) -> int:
