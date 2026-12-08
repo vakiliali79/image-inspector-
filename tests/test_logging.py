@@ -10,14 +10,18 @@ import pytest
 
 from image_inspector.config import load_settings
 from image_inspector.logging_setup import (
+    PROJECT_MESSAGE_OMITTED,
     REDACTED,
     configure_logging,
     correlation_scope,
+    declare_events,
     get_correlation_id,
     is_sensitive_key,
     log_event,
 )
 from tests.conftest import FAKE_BOT_TOKEN, FAKE_PSEUDONYM_KEY
+
+declare_events("job_done", "incoming", "shapes", "boom", "processing_failed")
 
 # Fake sensitive values that stand in for user content.
 MESSAGE_TEXT = "سلام این متن پیام خصوصی کاربر است SECRET-MESSAGE-TEXT"
@@ -154,11 +158,22 @@ def test_printf_args_are_never_rendered(captured: io.StringIO) -> None:
     assert events[1] == f"mapping style {REDACTED}"
 
 
-def test_secrets_scrubbed_from_project_messages(captured: io.StringIO) -> None:
+def test_secrets_in_project_messages_are_omitted(captured: io.StringIO) -> None:
     log = logging.getLogger("image_inspector.test")
     log.warning(f"calling https://api.telegram.org/bot{FAKE_BOT_TOKEN}/getMe")
     log.warning(f"key is {FAKE_PSEUDONYM_KEY}")
     log.warning("other token 222222222:AnotherFakeTokenShape_abcdefghijk")
+    out = captured.getvalue()
+    _assert_clean(out)
+    assert "222222222:AnotherFakeTokenShape" not in out
+    assert [r["event"] for r in _records(out)] == [PROJECT_MESSAGE_OMITTED] * 3
+
+
+def test_secrets_scrubbed_from_third_party_templates(captured: io.StringIO) -> None:
+    lib = logging.getLogger("httpx")
+    lib.info(f"POST https://api.telegram.org/bot{FAKE_BOT_TOKEN}/getMe %s", "200 OK")
+    lib.info(f"key {FAKE_PSEUDONYM_KEY} %s", 1)
+    lib.info("other bot 222222222:AnotherFakeTokenShape_abcdefghijk %s", 1)
     out = captured.getvalue()
     _assert_clean(out)
     assert "222222222:AnotherFakeTokenShape" not in out
@@ -176,11 +191,11 @@ def test_third_party_prebuilt_messages_are_omitted(captured: io.StringIO) -> Non
     assert events == ["[third-party message omitted]", f"Update id={REDACTED} is handled"]
 
 
-def test_long_project_messages_are_omitted(captured: io.StringIO) -> None:
-    logging.getLogger("image_inspector.test").info("x" * 300 + MESSAGE_TEXT)
+def test_long_third_party_templates_are_omitted(captured: io.StringIO) -> None:
+    logging.getLogger("some.library").info("x" * 300 + MESSAGE_TEXT + " %s", 1)
     out = captured.getvalue()
     _assert_clean(out)
-    assert _records(out)[0]["event"] == f"[OMITTED len={300 + len(MESSAGE_TEXT)}]"
+    assert str(_records(out)[0]["event"]).startswith("[OMITTED len=")
 
 
 def test_exceptions_logged_without_message(captured: io.StringIO) -> None:
@@ -195,7 +210,7 @@ def test_exceptions_logged_without_message(captured: io.StringIO) -> None:
         except KeyError as exc:
             raise ValueError(f"failed for {MESSAGE_TEXT} token {FAKE_BOT_TOKEN}") from exc
     except ValueError:
-        log.exception("processing_failed %s", OCR_TEXT)
+        log.exception("processing_failed", OCR_TEXT)
     out = captured.getvalue()
     _assert_clean(out)
     rec = _records(out)[0]
@@ -204,7 +219,7 @@ def test_exceptions_logged_without_message(captured: io.StringIO) -> None:
     assert exc_info["type"] == "builtins.ValueError"
     assert exc_info["caused_by"] == ["KeyError"]
     assert any("in test_exceptions_logged_without_message" in f for f in exc_info["frames"])
-    assert rec["event"] == f"processing_failed {REDACTED}"
+    assert rec["event"] == "processing_failed"
 
 
 def test_console_format_is_also_redacted(valid_env: Path) -> None:

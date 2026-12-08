@@ -40,6 +40,18 @@ commit `.env` or real tokens. All settings are documented in
 | `make lock` | re-resolve `uv.lock` and regenerate the hashed `requirements*.lock` |
 | `make run` | run the placeholder entry point with `./.env` (validates config, prepares temp storage, exits) |
 
+**Logging rule (enforced, fail-closed):** log only declared event identifiers matching
+`^[a-z][a-z0-9_.-]{0,63}$`, with data in structured fields:
+
+```python
+declare_events("job_done")  # module level, constants only
+log_event(logger, logging.INFO, "job_done", duration_ms=12)  # OK
+logger.info(f"OCR result: {text}")  # emitted as "[non-event project message omitted]"
+```
+
+`log_event()` raises `InvalidEventNameError` for undeclared or malformed events.
+Sensitive field names are redacted. See [docs/phases/PHASE_1.md](docs/phases/PHASE_1.md) §2.
+
 Some tests depend on privileges and are skipped with a reason: one when run as root,
 one when run as non-root.
 

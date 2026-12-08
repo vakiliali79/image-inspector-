@@ -14,8 +14,15 @@ import sys
 from image_inspector import __version__
 from image_inspector.config import load_settings
 from image_inspector.errors import ConfigError, TempStorageError
-from image_inspector.logging_setup import configure_logging, correlation_scope, log_event
+from image_inspector.logging_setup import (
+    configure_logging,
+    correlation_scope,
+    declare_events,
+    log_event,
+)
 from image_inspector.security.tempfiles import TempStorage
+
+declare_events("startup", "temp_storage_unavailable", "foundation_ready")
 
 EXIT_OK = 0
 EXIT_CONFIG = 2

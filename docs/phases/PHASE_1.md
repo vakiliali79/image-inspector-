@@ -1,6 +1,6 @@
 # Phase 1 — Project Foundation: Implementation Notes
 
-Status: implemented, awaiting owner review. Date: 2026-12-07.
+Status: implemented (2026-12-07), with a security correction for fail-closed logging (2026-12-08, §9). Awaiting owner review.
 
 Phase 1 creates the foundation modules only. There is **no Telegram handling, no image
 processing, no OCR, no quality analysis, no classification, no report generation, no
@@ -23,18 +23,29 @@ logs a startup line and exits. It is a placeholder, not a bot.
 
 ## 2. Logging and redaction (implemented behaviour)
 
-Logs are an allow-list design, not a best-effort filter:
+Logs are an allow-list design, not a best-effort filter. Project logging **fails
+closed**: only fixed event identifiers are ever emitted as message text.
 
-- Project code logs a fixed **event name** plus structured fields (`log_event(logger, level, "event_name", key=value)`).
-- **printf arguments are never rendered.** In `log.info("x %s", value)` the `%s` becomes `[REDACTED]`, whatever the value.
+- **Event identifiers.** Project code logs a fixed event identifier plus structured fields: `log_event(logger, level, "event_name", key=value)`. An identifier is emitted only if all of these hold:
+  1. it is a `str` that fully matches `^[a-z][a-z0-9_.-]{0,63}$`;
+  2. it was **declared** in code with `declare_events("name", ...)`, a module-level call with string constants;
+  3. it contains no registered secret.
+- Declaration is required because the format alone cannot tell an identifier from data: a lowercase filename such as `scan_01.jpg` or a `token_hex` key matches the pattern.
+- `log_event()` raises `InvalidEventNameError` **before any log record is created** if the event is not emittable. The error message is fixed (`log event name must match ^[a-z][a-z0-9_.-]{0,63}$ and be declared`) and never includes the rejected value.
+- **Direct project-logger calls** (`image_inspector.*`) get no trust from the logger name. `logger.info(f"OCR result: {text}")`, a pre-built string or a non-string object is emitted as the fixed marker `[non-event project message omitted]`. A declared identifier passed directly (`logger.info("job_done")`) is emitted.
+- **printf arguments are never rendered.**
+  - Project loggers: arguments are dropped and only the declared identifier is emitted. A template such as `"job %s"` is not an identifier, so it is replaced by the marker.
+  - Third-party loggers: every conversion specifier in the template becomes `[REDACTED]`, whatever the value.
+- **Field names** must match `^[A-Za-z_][A-Za-z0-9_]{0,63}$`. Other names (for example a key built from user text via `**{...}`) are dropped and counted in `ii_dropped_fields`; they are never emitted.
+- **Logger names** that are not plain dotted names are replaced by `[invalid logger name]`.
 - **Field keys** that look sensitive (names containing token, secret, password, credential, …; names ending in `_key`; and exact names such as text, caption, filename, file_id, user_id, chat_id, username, image, exif, …) are redacted. `user_key` (the pseudonym) is allowed. Only scalar values are kept. Strings over 200 characters are replaced by `[OMITTED len=N]`.
 - **Registered secrets** (`BOT_TOKEN`, `PSEUDONYM_KEY`) are scrubbed from every string that is output, and anything shaped like a Telegram token is replaced.
-- **Third-party loggers** (outside `image_inspector.*`): messages are omitted entirely unless they are templates with arguments (whose arguments are then redacted).
+- **Third-party loggers** (outside `image_inspector.*`): messages are omitted entirely (`[third-party message omitted]`), even identifier-shaped ones, unless they are templates with arguments (whose arguments are then redacted). The constant template text is kept, scrubbed of secrets and limited to 200 characters. Residual risk: a library that builds the template itself from user data (`log.info(f"{text}: %s", x)`) would have that part logged. No current dependency logs, and this will be reviewed when the Telegram library is added in Phase 2.
 - **Exceptions** are logged as type names, frame locations (file, line, function) and the cause chain types. Exception messages are never logged, because they can contain data.
 - **Python warnings** are logged as category and location only (`warnings.showwarning` is replaced). This was added after the container test run found a short warning text passed through verbatim (see §7).
 - A formatter failure prints a fixed line instead of logging's default dump of the record.
 
-Tests feed the real secrets, message text, captions, filenames, OCR-like text and raw user IDs through every path above, then assert that none of them appear in the output.
+Tests feed the real secrets, message text, captions, filenames, OCR-like text and raw user IDs through every path above, then assert that none of them appear in the output. The fail-closed tests (`tests/test_logging_fail_closed.py`) log to the real `sys.stderr` and check both stdout and stderr at the file-descriptor level.
 
 ## 3. Pseudonymisation
 
@@ -124,3 +135,66 @@ Environmental notes:
 - The container's resource limits are unmeasured placeholders.
 - Worker containment (L2/L3) and its acceptance tests are not implemented (Phase 2).
 - uv printed a deprecation warning about the sandbox's `UV_NATIVE_TLS` variable. It is environment-only and does not affect the project.
+
+## 9. Security correction: fail-closed logging (2026-12-08)
+
+**Issue found in review.** In the original Phase 1 commit (`b0d6b2b`), `_safe_message()`
+emitted any message from an `image_inspector.*` logger if it had no printf arguments.
+It only scrubbed secrets and applied the 200-character limit. So
+`logger.info(f"OCR result: {user_ocr_text}")` would have logged private content.
+`log_event()` also accepted any string as its event. No current code path logged user
+content (Phase 1 has none), but the safeguard depended on developer discipline instead
+of failing closed.
+
+**Correction** (`image_inspector/logging_setup.py`; see §2 for the resulting rules):
+- `EVENT_NAME_PATTERN = ^[a-z][a-z0-9_.-]{0,63}$`, plus `declare_events()` (a registry of declared identifiers), `is_valid_event_name()` (format only) and `is_emittable_event()` (format, declared and no secret).
+- `log_event()` raises `InvalidEventNameError` (fixed message) before a record is created.
+- `_safe_message()` no longer trusts project loggers. Non-emittable messages become `[non-event project message omitted]`, and printf arguments to project loggers are dropped.
+- Field names that are not identifiers are dropped and counted. Invalid logger names are replaced.
+- Unchanged:
+  - sensitive-field redaction, the scalar-only rule and the length limits
+  - exception-message suppression
+  - `SafeStreamHandler`'s fixed error line
+  - warning handling
+  - third-party omission and argument redaction
+- `__main__.py` and `security/tempfiles.py` declare the events they emit. `python_warning` is declared in `logging_setup.py`.
+
+**Regression tests** (`tests/test_logging_fail_closed.py`, 48 test cases). Every one asserts that no private value appears in captured stdout or stderr. They cover:
+1. a project f-string containing private text;
+2. pre-built OCR-like, filename, caption and user-ID messages, plus non-string message objects, through a project logger;
+3. `log_event()` with private text as the event;
+4. `log_event()` with invalid identifiers (empty, uppercase, leading digit, spaces, newline, `%`, 65 characters, ZWNJ, a non-ASCII lookalike, non-`str`, and well-formed but undeclared names), checked to create no `LogRecord` and to give an error message without the value;
+5. a valid event with sensitive fields and non-identifier field names;
+6. a valid event with printf arguments;
+7. third-party pre-built private messages;
+8. exceptions whose messages and causes contain private data;
+9. a lowercase-hex secret that matches the identifier format;
+10. invalid logger names;
+11. every legitimate application event, and an end-to-end entry-point run emitting `startup`, `temp_sweep_done` and `foundation_ready`.
+
+Three existing tests in `tests/test_logging.py` were adjusted. They had asserted the old
+behaviour (scrubbed or length-limited project prose). They now assert the marker, or
+test the same scrubbing on the third-party template path.
+
+**Negative control (executed):** with the old `_safe_message()` and `log_event()`
+behaviour temporarily restored, 32 of the 48 new tests failed. With the correction they
+pass.
+
+### 9.1 Results after the correction (2026-12-08, development sandbox)
+
+| Check | Result |
+|---|---|
+| `make check`: lock-check, ruff lint and format, mypy strict (20 files) | lock files in sync; all checks passed; no issues |
+| Host tests (Python 3.12.3, **run as root**) | **268 passed, 1 skipped** (`requires_non_root`: root bypasses directory permissions); coverage 96%, `logging_setup.py` 98% |
+| Container tests (uid 10001, read-only rootfs) | **238 passed, 1 skipped** (`requires_root`: chown to another uid). The 30 repo-hygiene tests are host-only. |
+| Image rebuild (runtime and test targets) | succeeded (219 MB / 376 MB) |
+| Runtime smoke: `id` | `uid=10001(app)` |
+| Runtime smoke: no config | exit 2, field names only |
+| Runtime smoke: hardened run with fake secrets | exit 0; events `startup`, `temp_sweep_done`, `foundation_ready`; 0 secret occurrences; 0 omission markers (all application events are declared) |
+| Runtime smoke: read-only rootfs without tmpfs | exit 3; events `startup`, `temp_storage_unavailable` |
+| Image config and history | user `10001:10001`; no proxy, CA or secret values |
+| Compose: `config --quiet`; `create` + `inspect`, never started, then removed | valid; `ReadonlyRootfs=true Init=true PidsLimit=64 PidMode="" CapDrop=[ALL] SecurityOpt=[no-new-privileges:true]`, tmpfs `0700` uid 10001, `Restart=no` |
+
+Environment note: the Docker daemon was not running in the new sandbox instance, so it
+was started locally (`dockerd`) before these checks. The build used the same sandbox-only
+proxy flags described in §6.

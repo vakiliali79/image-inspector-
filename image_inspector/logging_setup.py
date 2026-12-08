@@ -3,12 +3,24 @@
 Every record emitted through the handler installed by :func:`configure_logging`
 passes through :func:`safe_record`, which enforces these rules:
 
-* **Event names, not prose.** Application code logs a short event name plus
-  structured fields: ``log_event(logger, logging.INFO, "job_done", duration_ms=12)``.
-* **printf-style arguments are never rendered.** ``logger.info("x %s", value)``
-  is emitted as ``"x [REDACTED]"``. This keeps message text, captions, OCR text,
-  filenames, Telegram file IDs and raw user IDs out of logs even when library
-  code formats them into a message.
+* **Fail-closed event identifiers, not prose.** Application code logs a fixed event
+  identifier plus structured fields:
+  ``log_event(logger, logging.INFO, "job_done", duration_ms=12)``. An identifier must
+  (a) fully match :data:`EVENT_NAME_PATTERN` (``^[a-z][a-z0-9_.-]{0,63}$``),
+  (b) have been declared in code with :func:`declare_events`, and (c) contain no
+  registered secret. The format alone is not enough: a lowercase filename such as
+  ``scan_01.jpg`` or a hex key would match it, and declaration closes that gap.
+  :func:`log_event` raises :class:`InvalidEventNameError` (with a fixed, content-free
+  message) for anything else, before a record is created. A direct project-logger
+  call (``image_inspector.*``) whose message is not a valid, declared identifier, for
+  example ``logger.info(f"OCR result: {text}")``, is emitted as the fixed marker
+  :data:`PROJECT_MESSAGE_OMITTED`. Being a project logger confers no trust.
+* **printf-style arguments are never rendered.** For project loggers they are dropped
+  (only the validated identifier is emitted). For third-party loggers every conversion
+  specifier in the template is replaced: ``"x %s"`` becomes ``"x [REDACTED]"``.
+* **Field names must be identifiers** (``^[A-Za-z_][A-Za-z0-9_]{0,63}$``). Other field
+  names are dropped and counted, never emitted.
+* **Logger names** that are not plain dotted names are replaced by a fixed marker.
 * **Sensitive field names are redacted** (for example ``text``, ``caption``,
   ``filename``, ``file_id``, ``user_id``, ``chat_id`` and anything containing
   ``token``/``secret``/``password``). ``user_key`` (the pseudonymous HMAC) is allowed.
@@ -41,7 +53,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from types import TracebackType
-from typing import IO, TYPE_CHECKING, Any, Final, Literal
+from typing import IO, TYPE_CHECKING, Any, Final, Literal, TypeGuard
 
 if TYPE_CHECKING:
     from image_inspector.config import Settings
@@ -54,6 +66,16 @@ MAX_FRAMES: Final[int] = 30
 _MIN_SECRET_LEN: Final[int] = 8
 
 _FIELDS_ATTR: Final[str] = "ii_fields"
+
+# Fixed event identifiers: the only message text project code may emit.
+EVENT_NAME_PATTERN: Final[str] = r"^[a-z][a-z0-9_.-]{0,63}$"
+_EVENT_NAME_RE: Final[re.Pattern[str]] = re.compile(r"[a-z][a-z0-9_.-]{0,63}")
+# Structured field names (keyword-argument style identifiers).
+_FIELD_NAME_RE: Final[re.Pattern[str]] = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+DROPPED_FIELDS_KEY: Final[str] = "ii_dropped_fields"
+# Logger names: plain dotted module-style names.
+_LOGGER_NAME_RE: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")
+INVALID_LOGGER_NAME: Final[str] = "[invalid logger name]"
 
 # Telegram bot tokens: "<bot id>:<35 chars>"; matched anywhere in text.
 _TELEGRAM_TOKEN_RE: Final[re.Pattern[str]] = re.compile(r"\d{5,20}:[A-Za-z0-9_-]{30,}")
@@ -107,6 +129,8 @@ _ALLOWED_KEY_NAMES: Final[frozenset[str]] = frozenset({"user_key"})
 
 _correlation_id: ContextVar[str | None] = ContextVar("ii_correlation_id", default=None)
 _registered_secrets: set[str] = set()
+# Fixed event identifiers declared in code (see declare_events).
+_declared_events: set[str] = set()
 
 LogFormat = Literal["json", "console"]
 
@@ -178,15 +202,65 @@ def _safe_value(value: object) -> object:
 
 
 def safe_fields(fields: Mapping[str, object]) -> dict[str, object]:
+    """Redact field values; drop (and count) field names that are not identifiers."""
     out: dict[str, object] = {}
+    dropped = 0
     for key, value in fields.items():
-        name = str(key)
-        out[name] = REDACTED if is_sensitive_key(name) else _safe_value(value)
+        if type(key) is not str or _FIELD_NAME_RE.fullmatch(key) is None:
+            dropped += 1
+            continue
+        out[key] = REDACTED if is_sensitive_key(key) else _safe_value(value)
+    if dropped:
+        out[DROPPED_FIELDS_KEY] = dropped
     return out
 
 
+class InvalidEventNameError(ValueError):
+    """Raised by :func:`log_event` for an event that is not a fixed identifier.
+
+    The message is fixed: the rejected value is never included, because it may be
+    private content (for example an f-string built from OCR text).
+    """
+
+    def __init__(self) -> None:
+        super().__init__(f"log event name must match {EVENT_NAME_PATTERN} and be declared")
+
+
+def is_valid_event_name(event: object) -> TypeGuard[str]:
+    """True only for a ``str`` that fully matches :data:`EVENT_NAME_PATTERN` (format only)."""
+    return type(event) is str and _EVENT_NAME_RE.fullmatch(event) is not None
+
+
+def declare_events(*names: str) -> None:
+    """Declare fixed event identifiers. Call at module import with string constants.
+
+    Raises :class:`InvalidEventNameError` if a name does not match
+    :data:`EVENT_NAME_PATTERN`. Never pass runtime data.
+    """
+    for name in names:
+        if not is_valid_event_name(name):
+            raise InvalidEventNameError
+    _declared_events.update(names)
+
+
+def is_emittable_event(event: object) -> bool:
+    """True if `event` may be emitted: valid format, declared, and no registered secret.
+
+    The secret check matters even for declared names: a ``secrets.token_hex`` key is
+    lowercase hex and matches the identifier format by itself.
+    """
+    return is_valid_event_name(event) and event in _declared_events and scrub(event) == event
+
+
 def log_event(logger: logging.Logger, level: int, event: str, **fields: object) -> None:
-    """Emit a structured event. Field values are redacted by the formatter."""
+    """Emit a structured event. Field values are redacted by the formatter.
+
+    Raises :class:`InvalidEventNameError` before any record is created if `event` is
+    not a declared identifier matching :data:`EVENT_NAME_PATTERN` (see
+    :func:`is_emittable_event`).
+    """
+    if not is_emittable_event(event):
+        raise InvalidEventNameError
     logger.log(level, event, extra={_FIELDS_ATTR: fields})
 
 
@@ -205,6 +279,7 @@ def _redact_spec(match: re.Match[str]) -> str:
 
 PROJECT_LOGGER: Final[str] = "image_inspector"
 THIRD_PARTY_OMITTED: Final[str] = "[third-party message omitted]"
+PROJECT_MESSAGE_OMITTED: Final[str] = "[non-event project message omitted]"
 
 
 def _is_project_logger(name: str) -> bool:
@@ -212,14 +287,19 @@ def _is_project_logger(name: str) -> bool:
 
 
 def _safe_message(record: logging.LogRecord) -> str:
-    template = str(record.msg)
-    if record.args:
-        # Argument values are never rendered; every conversion specifier is replaced.
-        template = _PRINTF_SPEC_RE.sub(_redact_spec, template)
-    elif not _is_project_logger(record.name):
+    if _is_project_logger(record.name):
+        # Fail closed: project code may emit only a fixed event identifier. Anything
+        # else (f-strings, pre-built text, non-str objects) is replaced by a marker.
+        # printf arguments are never rendered: a valid identifier contains no "%".
+        msg = record.msg
+        return msg if is_emittable_event(msg) else PROJECT_MESSAGE_OMITTED
+    if not record.args:
         # A third-party message without printf arguments may have been pre-built
         # (f-string) from user content, so it is never emitted.
         return THIRD_PARTY_OMITTED
+    # Third-party template: argument values are never rendered; every conversion
+    # specifier is replaced.
+    template = _PRINTF_SPEC_RE.sub(_redact_spec, str(record.msg))
     if len(template) > MAX_FIELD_STR_LEN:
         return f"[OMITTED len={len(template)}]"
     return scrub(template)
@@ -254,7 +334,9 @@ def safe_record(record: logging.LogRecord) -> dict[str, Any]:
         "ts": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(record.created))
         + f".{int(record.msecs):03d}Z",
         "level": record.levelname,
-        "logger": record.name,
+        "logger": record.name
+        if type(record.name) is str and _LOGGER_NAME_RE.fullmatch(record.name)
+        else INVALID_LOGGER_NAME,
         "event": _safe_message(record),
     }
     cid = getattr(record, "correlation_id", None) or _correlation_id.get()
@@ -304,6 +386,9 @@ class SafeStreamHandler(logging.StreamHandler):  # type: ignore[type-arg]
                 '{"level":"ERROR","logger":"image_inspector.logging",'
                 '"event":"log_record_dropped","fields":{"reason":"formatting_failed"}}\n'
             )
+
+
+declare_events("python_warning")
 
 
 def _log_warning(
