@@ -1,0 +1,282 @@
+{
+ "n": 40,
+ "seed": 7,
+ "checks": {
+  "blur": {
+   "n": 40,
+   "detected": 40,
+   "detection_rate": 1.0,
+   "status_detected": 40,
+   "with_regions": 0,
+   "missed_strengths": []
+  },
+  "dark": {
+   "n": 40,
+   "detected": 40,
+   "detection_rate": 1.0,
+   "status_detected": 40,
+   "with_regions": 0,
+   "missed_strengths": []
+  },
+  "overexposed": {
+   "n": 40,
+   "detected": 40,
+   "detection_rate": 1.0,
+   "status_detected": 40,
+   "with_regions": 0,
+   "missed_strengths": []
+  },
+  "low_contrast": {
+   "n": 40,
+   "detected": 40,
+   "detection_rate": 1.0,
+   "status_detected": 40,
+   "with_regions": 0,
+   "missed_strengths": []
+  },
+  "resolution": {
+   "n": 40,
+   "detected": 40,
+   "detection_rate": 1.0,
+   "status_detected": 40,
+   "with_regions": 0,
+   "missed_strengths": []
+  },
+  "skew": {
+   "n": 40,
+   "detected": 40,
+   "detection_rate": 1.0,
+   "status_detected": 40,
+   "with_regions": 0,
+   "missed_strengths": [],
+   "skew_error_max": 0.07,
+   "skew_within_2deg": 40
+  },
+  "crop": {
+   "n": 40,
+   "detected": 40,
+   "detection_rate": 1.0,
+   "status_detected": 40,
+   "with_regions": 40,
+   "missed_strengths": []
+  },
+  "jpeg": {
+   "n": 40,
+   "detected": 40,
+   "detection_rate": 1.0,
+   "status_detected": 40,
+   "with_regions": 0,
+   "missed_strengths": []
+  },
+  "glare": {
+   "n": 40,
+   "detected": 39,
+   "detection_rate": 0.975,
+   "status_detected": 33,
+   "with_regions": 40,
+   "missed_strengths": [
+    0.073
+   ]
+  },
+  "rotation": {
+   "n": 40,
+   "detected": 38,
+   "detection_rate": 0.95,
+   "status_detected": 34,
+   "with_regions": 0,
+   "missed_strengths": [
+    180,
+    180
+   ]
+  }
+ },
+ "controls": {
+  "blur": {
+   "fired": 0,
+   "n": 40,
+   "quiet_rate": 1.0
+  },
+  "dark": {
+   "fired": 0,
+   "n": 40,
+   "quiet_rate": 1.0
+  },
+  "overexposed": {
+   "fired": 0,
+   "n": 40,
+   "quiet_rate": 1.0
+  },
+  "low_contrast": {
+   "fired": 0,
+   "n": 40,
+   "quiet_rate": 1.0
+  },
+  "resolution": {
+   "fired": 0,
+   "n": 40,
+   "quiet_rate": 1.0
+  },
+  "skew": {
+   "fired": 0,
+   "n": 40,
+   "quiet_rate": 1.0
+  },
+  "crop": {
+   "fired": 0,
+   "n": 40,
+   "quiet_rate": 1.0
+  },
+  "jpeg": {
+   "fired": 0,
+   "n": 40,
+   "quiet_rate": 1.0
+  },
+  "glare": {
+   "fired": 0,
+   "n": 40,
+   "quiet_rate": 1.0
+  },
+  "rotation": {
+   "fired": 0,
+   "n": 40,
+   "quiet_rate": 1.0
+  }
+ },
+ "timing_ms": {
+  "median": 501,
+  "max": 739
+ },
+ "curves": {
+  "blur sigma/text height": [
+   [
+    0.02,
+    null
+   ],
+   [
+    0.05,
+    null
+   ],
+   [
+    0.08,
+    "low"
+   ],
+   [
+    0.12,
+    "medium"
+   ],
+   [
+    0.18,
+    "critical"
+   ],
+   [
+    0.3,
+    "critical"
+   ]
+  ],
+  "dark gain": [
+   [
+    0.9,
+    null
+   ],
+   [
+    0.7,
+    null
+   ],
+   [
+    0.55,
+    null
+   ],
+   [
+    0.4,
+    "medium"
+   ],
+   [
+    0.25,
+    "high"
+   ],
+   [
+    0.12,
+    "critical"
+   ]
+  ],
+  "overexposure offset": [
+   [
+    20,
+    null
+   ],
+   [
+    60,
+    null
+   ],
+   [
+    100,
+    null
+   ],
+   [
+    130,
+    "low"
+   ],
+   [
+    160,
+    "medium"
+   ],
+   [
+    200,
+    "critical"
+   ]
+  ],
+  "contrast factor": [
+   [
+    0.9,
+    null
+   ],
+   [
+    0.7,
+    null
+   ],
+   [
+    0.5,
+    "low"
+   ],
+   [
+    0.35,
+    "medium"
+   ],
+   [
+    0.2,
+    "high"
+   ],
+   [
+    0.1,
+    "critical"
+   ]
+  ],
+  "skew degrees": [
+   [
+    0.5,
+    null
+   ],
+   [
+    1,
+    null
+   ],
+   [
+    2,
+    "low"
+   ],
+   [
+    4,
+    "medium"
+   ],
+   [
+    8,
+    "high"
+   ],
+   [
+    15,
+    "critical"
+   ]
+  ]
+ },
+ "rotation_engine": true
+}

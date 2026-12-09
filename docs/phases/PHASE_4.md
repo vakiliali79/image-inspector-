@@ -225,7 +225,112 @@ deployment cannot silently change what counts as a problem.
 
 ## 5. Tests and benchmark
 
-_Pending: the synthetic benchmark run (n = 40 per check) is in progress; results follow in the next commit._
+### 5.1 Test gates (2026-12-09)
+
+| Gate | Result |
+|---|---|
+| `make check` with the real engine (lock-check, ruff, format, mypy strict, pytest + coverage) | **1035 passed, 1 skipped** (root bypasses directory permissions); coverage 91 % (quality package 94–100 %) |
+| `make check` without the engine | 1014 passed, 22 skipped (real-engine and Docker tests) |
+| `docker build --target runtime` / `--target test` | both succeeded |
+| Test suite in the container (`--network none --read-only`, non-root) | **934 passed, 2 skipped** (no docker CLI inside; non-root cannot chown) |
+| Host-side containment test against the Phase 4 test image | 2 passed (container exit 0.10 s; worker, helper, tracker gone after 0.12 s) |
+| `--self-check` in the runtime image (`--network none --read-only --cap-drop ALL --pids-limit 64 --memory 1g --cpus 2`, fake token) | exit 0; `self_check_ocr {lines: 1}`, `self_check_quality {status: ok, issues: 1}` (low resolution: the probe image is 480×96, as expected) |
+
+New tests (all synthetic, deterministic): `test_quality_checks.py` (75: sharp vs blurred
+at four strengths, text-region blur on a large photo, under/overexposure, white page with
+dark text not overexposed, low/high contrast, exposure not double-reported, resolution
+bands, small text, rotation 90/180/270 and uncertain OSD, no/slight/significant skew with
+angle sign, glare with region/size/near-white paper/white scan, text cut on three sides,
+page edge cut with and without text evidence, text near but not at the edge, JPEG bands,
+blank and black frames, non-document photo, mixed defects, degenerate sizes and modes,
+input not modified, determinism, OCR boxes outside the frame);
+`test_quality_result.py` (60: round trip, 33 malformed structures, Hypothesis fuzzing,
+JPEG estimation from IJG and Pillow files, severity boundaries);
+`test_bot_quality.py` (35: Persian text for every key, detected/possible wording, ASCII
+digits, positions in words, message limit); `test_quality_pipeline.py` (24: worker
+integration, failure isolation, image closed after analysis, option validation, JPEG
+estimate through decoding, protocol rejection without echo, maximal result size,
+assessment-only import ban, no content in the result, 12 MP runtime, memory growth,
+3 real-engine pipeline cases); one handler test for the reply and the `quality_finished`
+log event (counts only).
+
+### 5.2 Synthetic benchmark (`tools/quality_bench/run.py --n 40 --seed 7`)
+
+Raw output: `docs/phases/phase4/quality_bench_n40_seed7.json` (numbers only).
+
+Documents vary in size (0.9–7.7 MP), text size, paper tone (205–245) and background
+(none or a darker table). Strength ranges for "clearly visible" defects: blur σ 0.15–0.35
+× text height; exposure gain 0.12–0.40; overexposure offset +140…+200; contrast factor
+0.12–0.35; short side 150–470 px; skew ±3–15°; crop cut through text rows on a random
+side; JPEG quality 5–45; glare radius 6–20 % of the short side. Rotation 90/180/270 ran
+through the **real Tesseract engine** (OSD); every other check used OCR boxes built from
+the known text rows. "Detected" = the matching issue at medium or higher (rotation: any
+severity, because a corrected rotation is always low by design).
+
+Synthetic set: n=40 per check, seed 7.
+
+| Check | Detected (>= medium) | Rate | Status `detected` | With regions | Missed strengths |
+|---|---|---|---|---|---|
+| blur | 40/40 | 100% | 40/40 | 0/40 | - |
+| dark | 40/40 | 100% | 40/40 | 0/40 | - |
+| overexposed | 40/40 | 100% | 40/40 | 0/40 | - |
+| low_contrast | 40/40 | 100% | 40/40 | 0/40 | - |
+| resolution | 40/40 | 100% | 40/40 | 0/40 | - |
+| skew | 40/40 | 100% | 40/40 | 0/40 | - |
+| crop | 40/40 | 100% | 40/40 | 40/40 | - |
+| jpeg | 40/40 | 100% | 40/40 | 0/40 | - |
+| glare | 39/40 | 98% | 33/40 | 40/40 | 0.073 |
+| rotation | 38/40 | 95% | 34/40 | 0/40 | 180, 180 |
+
+| Check | Clean controls quiet (no issue >= medium) |
+|---|---|
+| blur | 40/40 (100%) |
+| dark | 40/40 (100%) |
+| overexposed | 40/40 (100%) |
+| low_contrast | 40/40 (100%) |
+| resolution | 40/40 (100%) |
+| skew | 40/40 (100%) |
+| crop | 40/40 (100%) |
+| jpeg | 40/40 (100%) |
+| glare | 40/40 (100%) |
+| rotation | 40/40 (100%) |
+
+Skew angle error: max 0.07 deg; 40/40 within 2 deg.
+
+Analysis time per image: median 501 ms, max 739 ms.
+
+Severity by strength (one fixed document):
+
+- blur sigma/text height: 0.02: none, 0.05: none, 0.08: low, 0.12: medium, 0.18: critical, 0.3: critical
+- dark gain: 0.9: none, 0.7: none, 0.55: none, 0.4: medium, 0.25: high, 0.12: critical
+- overexposure offset: 20: none, 60: none, 100: none, 130: low, 160: medium, 200: critical
+- contrast factor: 0.9: none, 0.7: none, 0.5: low, 0.35: medium, 0.2: high, 0.1: critical
+- skew degrees: 0.5: none, 1: none, 2: low, 4: medium, 8: high, 15: critical
+
+Notes:
+- Rotation: the two misses are 180° pages where Tesseract OSD did not decide; 4 more
+  were reported only as `possible` (OSD decided on its second attempt). The rotation
+  "clean controls" row is not informative: controls ran without the engine, so the
+  rotation check had OSD = 0° by construction.
+- Glare: the one miss is the smallest highlight (radius 7 % of the short side), reported
+  at low severity; 7 of 40 were `possible` because the paper was light (median > 220).
+- No region is expected for blur, exposure, contrast, resolution, skew or JPEG (global
+  properties); glare and cropping issues had regions in 40/40 cases each.
+
+### 5.3 Runtime and memory (dev machine: 4 vCPU Intel Xeon @ 2.30 GHz)
+
+| 12 MP input (4000×3000 / 3000×4000) | Median of 5 | Max |
+|---|---|---|
+| Text page with OCR boxes | 583 ms | 593 ms |
+| Skewed page with glare | 569 ms | 574 ms |
+| Non-document photo, no OCR | 348 ms | 357 ms |
+
+All work after the first step uses copies of at most 1600 px (page detection 256 px,
+skew 640 px), so time and memory do not grow with the photo's pixel count beyond the
+first reduction. Peak RSS growth of a 12 MP analysis in a fresh process is asserted
+below 200 MiB (`test_memory_growth_on_12_megapixels_is_bounded`), well within the
+1536 MiB worker limit. The analysis adds about 0.5 s to a job whose OCR takes several
+seconds.
 
 ## 6. Limitations
 
@@ -271,4 +376,16 @@ highest severity and the duration.
 
 ## 8. Acceptance status (ACCEPTANCE_CRITERIA, Phase 4)
 
-_Pending the benchmark results (§5)._
+| Criterion | Status |
+|---|---|
+| Every check in REQUIREMENTS §1.4 implemented or explicitly deferred with a reason | **Met** (§2.3) |
+| Synthetic degradations: blur, dark, overexposed, low-contrast, rotation, skew (±2° for 3–15°), crop and JPEG detected at medium+ in ≥ 90 %, quiet on clean controls in ≥ 90 % | **Met on the synthetic set** (§5.2): detection 95–100 %, controls 100 %, skew error ≤ 0.07°. Rotation counted at any severity (it is low by design) and its controls are not informative. **Synthetic only, not real-photo accuracy.** |
+| Glare and cropped-text issues include regions | **Met** (40/40 each) |
+| Each issue has a severity, a confidence, metric values and a suggestion key | **Met** (schema-enforced, §3) |
+| Runtime ≤ 1.5 s for all checks on a 12 MP image, measured and reported | **Met**: 583 ms median (§5.3) |
+
+Owner-requested items not in ACCEPTANCE_CRITERIA: detected vs possible separation
+(§2.1), Persian mobile report with ASCII digits (§2.2), no storage of images or text
+(§7), financial safety statement and static test (§7), malformed/oversized input and
+CPU/memory tests (§5.1). Outstanding from earlier phases: the Phase 3 exact-text
+criterion (9/12) is unchanged by Phase 4.

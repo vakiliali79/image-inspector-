@@ -95,11 +95,13 @@ General criteria for **every** phase (G):
 
 ## Phase 4 — Quality analysis
 
-- [ ] Every check listed in REQUIREMENTS §1.4 is implemented or explicitly deferred with a reason.
-- [ ] On synthetic degradations with known parameters: the blur, dark, overexposed, low-contrast, rotation, skew (±2° accuracy for 3-15° skew), crop and JPEG-quality checks detect the degradation at medium or high severity in ≥ 90% of cases, and do not fire at medium or high on clean controls in ≥ 90% of cases.
-- [ ] Glare and cropped-text issues include regions.
-- [ ] Each issue has a severity, a confidence, metric values and a suggestion key.
-- [ ] Runtime for all checks on a 12 MP image is ≤ 1.5 s on the dev machine (measured and reported).
+- [x] Every check listed in REQUIREMENTS §1.4 is implemented or explicitly deferred with a reason.
+- [x] On synthetic degradations with known parameters: the blur, dark, overexposed, low-contrast, rotation, skew (±2° accuracy for 3-15° skew), crop and JPEG-quality checks detect the degradation at medium or high severity in ≥ 90% of cases, and do not fire at medium or high on clean controls in ≥ 90% of cases.
+- [x] Glare and cropped-text issues include regions.
+- [x] Each issue has a severity, a confidence, metric values and a suggestion key.
+- [x] Runtime for all checks on a 12 MP image is ≤ 1.5 s on the dev machine (measured and reported).
+
+Status (2026-12-09): met on synthetic evidence; results and caveats in `docs/phases/PHASE_4.md` §5 and §8. Awaiting owner review.
 
 ## Phase 5 — Classification
 
