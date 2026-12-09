@@ -24,6 +24,9 @@ CROP_SIDE: Final[int] = 1024
 SATURATED: Final[int] = 90  # HSV saturation of a "coloured" pixel
 LINE_COVERAGE: Final[float] = 0.4  # share of the width/height a ruled line spans
 MAX_PALETTE: Final[int] = 8192
+# An OCR "line" taller than this share of the image is a segmentation failure (seen on
+# bordered certificates), not a text line: it counts as unreadable, not as a text line.
+MAX_LINE_SHARE: Final[float] = 0.2
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +46,7 @@ class Features:
     text_area: float  # OCR line boxes / image area
     ocr_confidence: float  # OCR mean confidence (0 when no text)
     unrecognised: float  # unreadable lines + not-recognised regions, share of all
+    unread_regions: float  # count of unreadable lines + not-recognised regions
     line_height_cv: float  # variation of OCR line heights (0 when < 2 lines)
     headline: float  # tallest OCR line / image height
     short_lines: float  # share of lines with <= 3 words
@@ -142,6 +146,7 @@ def _text_features(ocr: "OcrResult | None", width: int, height: int) -> dict[str
         "text_area": 0.0,
         "ocr_confidence": 0.0,
         "unrecognised": 0.0,
+        "unread_regions": 0.0,
         "line_height_cv": 0.0,
         "headline": 0.0,
         "short_lines": 0.0,
@@ -151,14 +156,15 @@ def _text_features(ocr: "OcrResult | None", width: int, height: int) -> dict[str
     }
     if ocr is None:
         return empty
-    readable = [line for line in ocr.lines if line.tier != "unreadable"]
+    plausible = [line for line in ocr.lines if line.box[3] - line.box[1] <= MAX_LINE_SHARE * height]
+    readable = [line for line in plausible if line.tier != "unreadable"]
     bad = (len(ocr.lines) - len(readable)) + sum(
         1 for u in ocr.unreadable if u.reason == "not_recognised"
     )
     total = len(readable) + bad
     unrecognised = bad / total if total else 0.0
     if not readable:
-        return empty | {"unrecognised": unrecognised}
+        return empty | {"unrecognised": unrecognised, "unread_regions": float(bad)}
     area = max(1, width * height)
     heights = [max(1, line.box[3] - line.box[1]) for line in readable]
     cv = statistics.pstdev(heights) / statistics.fmean(heights) if len(heights) >= 2 else 0.0
@@ -171,6 +177,7 @@ def _text_features(ocr: "OcrResult | None", width: int, height: int) -> dict[str
         ),
         "ocr_confidence": ocr.stats.mean_confidence,
         "unrecognised": unrecognised,
+        "unread_regions": float(bad),
         "line_height_cv": cv,
         "headline": max(heights) / max(1, height),
         "short_lines": sum(1 for line in readable if len(line.words) <= 3) / len(readable),

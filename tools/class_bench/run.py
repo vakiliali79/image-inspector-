@@ -18,7 +18,8 @@ them through the real engine, to exercise the Persian lexicon end to end.
 
 It reports the confusion matrix, per-class accuracy and the share of ``unknown``,
 classifier time per image (classification only, OCR excluded) by input size, and peak
-memory: the RSS growth of a fresh process classifying 4000x3000 and 1200x1600 images.
+memory: the peak RSS above the resident image of a fresh process classifying
+4000x3000 and 1200x1600 images (Linux: the peak is reset through /proc/self/clear_refs).
 
 Every image is synthetic. The numbers show the rules respond to the evidence each
 category is defined by; they are **not** accuracy on real photographs or screenshots.
@@ -127,17 +128,30 @@ def _summary(rows: list[tuple[str, str]]) -> dict[str, Any]:
 
 
 _MEMORY_PROBE = """
-import resource, sys, time
+import os, sys, time
 sys.path.insert(0, {root!r})
 from PIL import Image
 from image_inspector.classify import classify
 from tests.support import class_images as ci
+
+
+def status(key):
+    with open("/proc/self/status") as f:
+        for line in f:
+            if line.startswith(key):
+                return int(line.split()[1]) // 1024
+    raise SystemExit("no " + key)
+
+
 image = ci.photo(1).image.resize(({w}, {h}))
-base = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+classify(image.resize((64, 64)))  # imports and caches
+before = status("VmRSS")
+with open("/proc/self/clear_refs", "w") as f:
+    f.write("5")  # reset the peak (VmHWM) to the current RSS
+t = time.perf_counter()
 classify(image)
-t = time.perf_counter(); classify(image); ms = (time.perf_counter() - t) * 1000
-peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-print(base // 1024, peak // 1024, round(ms, 1))
+ms = (time.perf_counter() - t) * 1000
+print(before, status("VmHWM"), round(ms, 1))
 """
 
 
@@ -152,8 +166,8 @@ def _memory(w: int, h: int) -> dict[str, float]:
     base, peak, ms = out.stdout.split()
     return {
         "image": f"{w}x{h}",
-        "rss_before_mib": int(base),
-        "peak_rss_mib": int(peak),
+        "rss_before_mib": int(base),  # interpreter, Pillow and the decoded image
+        "peak_rss_mib": int(peak),  # peak while classifying (VmHWM after reset)
         "growth_mib": int(peak) - int(base),
         "classify_ms": float(ms),
     }

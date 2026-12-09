@@ -303,27 +303,46 @@ def test_runtime_on_12_megapixels(label: str) -> None:
 
 
 _MEMORY_PROBE = """
-import resource, sys
+import sys
 sys.path.insert(0, {root!r})
 from PIL import Image
 from image_inspector.classify import classify
-image = Image.effect_noise((4000, 3000), 40).convert("RGB")
-before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+from tests.support import class_images as ci
+
+
+def status(key):
+    with open("/proc/self/status") as f:
+        for line in f:
+            if line.startswith(key):
+                return int(line.split()[1]) // 1024
+    raise SystemExit("no " + key)
+
+
+image = ci.photo(1).image.resize((4000, 3000))
+classify(image.resize((64, 64)))  # imports and caches
+before = status("VmRSS")
+try:
+    with open("/proc/self/clear_refs", "w") as f:
+        f.write("5")  # reset the peak (VmHWM) to the current RSS
+except OSError:
+    raise SystemExit("skip")
 classify(image)
-after = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-print((after - before) // 1024)
+print(status("VmHWM") - before)
 """
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="ru_maxrss in KiB on Linux")
+@pytest.mark.skipif(sys.platform != "linux", reason="reads /proc/self/status")
 def test_memory_growth_on_12_megapixels_is_bounded() -> None:
     out = subprocess.run(  # noqa: S603 - our own interpreter and a fixed script
         [sys.executable, "-c", _MEMORY_PROBE.format(root=str(ROOT))],
         capture_output=True,
         text=True,
-        check=True,
+        check=False,
         timeout=120,
     )
+    if out.returncode and "skip" in out.stderr:
+        pytest.skip("cannot reset the peak RSS (/proc/self/clear_refs not writable)")
+    assert out.returncode == 0, out.stderr[-500:]
     growth_mib = int(out.stdout.strip())
     # The image itself (36 MiB) is resident; features work on <=1024/800 px copies.
     assert growth_mib < 120, growth_mib

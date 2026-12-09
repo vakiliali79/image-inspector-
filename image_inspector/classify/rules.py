@@ -103,7 +103,10 @@ RULES: Final[tuple[Rule, ...]] = (
         "unrecognised_ink",
         0.35,
         lambda f: (
-            f.ink_share >= 0.02 and (f.unrecognised >= 0.5 or f.lines <= 1) and _plain_page(f)
+            f.ink_share >= 0.02
+            and f.unrecognised >= 0.5
+            and f.unread_regions >= 3
+            and _plain_page(f)
         ),
     ),
     Rule(

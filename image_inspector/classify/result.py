@@ -98,6 +98,7 @@ FEATURE_NAMES: Final[frozenset[str]] = frozenset(
         "text_area",
         "ocr_confidence",
         "unrecognised",
+        "unread_regions",
         "line_height_cv",
         "headline",
         "short_lines",

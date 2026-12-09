@@ -74,7 +74,9 @@ Scope:
 - Threshold configuration and a first calibration on synthetic degradations, with known ground truth.
 - Persian suggestion texts for each issue (keys only; final wording in Phase 6).
 
-## Phase 5 — Image classification (size: M)
+## Phase 5 — Image classification (size: M) — implemented 2026-12-09; awaiting owner review
+
+Implementation, CLIP-family licence evaluation, synthetic evaluation, limitations and acceptance status: `docs/phases/PHASE_5.md`. Rules-only classifier (Pillow, no model, no ML runtime) for the owner's eight categories, with an `unknown` fallback; advisory only. No ML checkpoint shipped: three candidates rejected on licence (deployed use out of scope or research-only), SigLIP-base passes the licence screen but is not adopted (TD-05). Real-world accuracy is not measured (Phase 7). Phase 6 starts only on the owner's explicit authorisation.
 
 Scope:
 - Rule-based classifier with documented features and lexicons (fa/en).

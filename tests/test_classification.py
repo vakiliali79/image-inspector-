@@ -333,3 +333,22 @@ def test_labels_cover_the_owner_categories() -> None:
         "photo",
         "unknown",
     }
+
+
+def test_printed_page_that_ocr_missed_is_not_called_handwriting() -> None:
+    """Seen with the real engine on bordered certificates: one implausibly tall "line"
+    and no other text. That is an OCR failure, not evidence of handwriting."""
+    page = ci.document(5001)
+    w, h = page.image.size
+    missed = ci.Sample(page.image, "document", [((w // 4, h // 10, w // 2, h * 6 // 10), ["x"])])
+    result = classify_sample(missed)
+    assert result.label != "handwriting"
+    assert result.features["lines"] == 0
+    assert result.features["unread_regions"] == 1
+
+
+def test_handwriting_needs_several_unread_regions() -> None:
+    sample = ci.handwriting(3)
+    few = ci.Sample(sample.image, "handwriting", [], sample.ink_regions[:2])
+    assert classify_sample(few).label != "handwriting"
+    assert classify_sample(sample).label == "handwriting"
