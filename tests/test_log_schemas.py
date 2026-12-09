@@ -235,6 +235,8 @@ def test_startup_schema_mirrors_settings_constraints() -> None:
         "worker_rss_limit_mb",
         "deepseek_timeout_seconds",
         "vision_max_side",
+        "storage_enabled",
+        "user_storage_quota_bytes",
     }
     derived = {
         "allowed_user_count", "admin_user_count", "access_mode",

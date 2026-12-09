@@ -15,6 +15,7 @@ import argparse
 import asyncio
 import io
 import logging
+import os
 import sys
 from collections.abc import Sequence
 
@@ -72,6 +73,8 @@ declare_event(
     deepseek_base_url_default=BoolField(),
     deepseek_timeout_seconds=IntField(10, 600),
     vision_max_side=IntField(1024, 8192),
+    storage_enabled=BoolField(),
+    user_storage_quota_bytes=IntField(1024**2, 1024**4),
 )
 declare_event("temp_storage_unavailable", error_code=ERROR_CODE_FIELD)
 declare_event("database_unavailable", error_code=ERROR_CODE_FIELD)
@@ -131,7 +134,10 @@ async def _run(settings: Settings, self_check: bool) -> int:
 
     if self_check:
         return await _self_check(settings)
-    await run_bot(settings)
+    if await run_bot(settings):
+        # Key recycling (Plan §7.3): a fresh process image drops every cached key.
+        logging.shutdown()
+        os.execv(sys.executable, [sys.executable, "-m", "image_inspector"])  # noqa: S606 - own interpreter, fixed arguments
     return EXIT_OK
 
 

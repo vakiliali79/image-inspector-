@@ -183,6 +183,21 @@ InspectionResult : image_meta(w,h,format,orig_w,orig_h), orientation, issues[], 
 > statistics: 365 days; quota 2 GB per user. Until Phase 7 is accepted,
 > everything in this section, including the "Never stored" list and `tests/test_storage.py`,
 > remains in force unchanged. Exact replacement text: [CATEGORIZATION_PLAN.md](phases/CATEGORIZATION_PLAN.md) §16.
+>
+> **P7 implementation status (2026-12-09, development branch, not accepted, not deployed).**
+> The design above is implemented behind `STORAGE_ENABLED` (default `false`; refused in
+> production until a production KMS adapter exists in P15). With storage off, the bot and
+> this section behave exactly as before. Components: `crypto/aead.py` (AES-256-GCM, AAD),
+> `kms/` (`KeyManager` adapter and the development/test emulator), `keyholder/` (separate
+> process, sole holder of epoch keys and the KMS credential), `storage/migrate.py` and
+> `storage/migrations/` (schema v2, forward-only, pre-migration copy kept 6 days),
+> `storage/keys.py` (key service, four-phase daily roll, invariant and repair check),
+> `storage/vault.py` and `storage/blobs.py` (per-user repository, Recently Deleted, purge,
+> delete-all, quota), `storage/ledger.py` (deletion ledger), `storage/backup.py`,
+> `storage/offsite.py` and `storage/restore.py` (backups, verifier, restore tool),
+> `storage/secure.py` (start-up, maintenance, alerts), `pricing.py` (pricing versions and
+> cost estimates). Evidence: [PHASE_7.md](phases/PHASE_7.md); threats:
+> [THREAT_MODEL.md](THREAT_MODEL.md); procedures: [OPERATIONS.md](OPERATIONS.md).
 
 **User key.** `user_key = HMAC-SHA256(PSEUDONYM_KEY, telegram_user_id)`. The secret key comes from an environment variable or Docker secret and is never stored in the database or logs.
 

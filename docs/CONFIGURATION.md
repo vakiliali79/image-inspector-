@@ -50,12 +50,54 @@ values, and exits with code `2`.
 |---|---|---|---|
 | `DATA_DIR` | absolute path | `<working dir>/var/data` (development and test only) | Directory of the SQLite database `image_inspector.sqlite3`. Same path rules as `TEMP_ROOT`. Must be set explicitly when `APP_ENV=production`. Must not be `TEMP_ROOT` or inside it (temp entries are swept), and `TEMP_ROOT` must not be inside it. Created with mode `0700`; the database file has mode `0600`. The Docker image uses `/app/data` (a named volume in Compose). |
 | `EVENTS_RETENTION_DAYS` | integer, 1–365 | `30` | `events` rows older than this are pruned. |
-| `USAGE_RETENTION_DAYS` | integer, 1–730 | `90` | `user_daily_usage` rows older than this are pruned. |
+| `USAGE_RETENTION_DAYS` | integer, 1–730 | `400` | `user_daily_usage` rows older than this are pruned. 400 days (Plan §9.4): the pseudonymous daily token and cost aggregates outlive the content, so they are kept long enough for a yearly view. They contain no content and no Telegram ID. |
 | `SETTINGS_INACTIVE_DAYS` | integer, 1–3650 | `365` | `user_settings` rows not seen for this long are pruned. |
 | `GLOBAL_STATS_RETENTION_DAYS` | integer, 1–3650 | `365` | `global_daily_stats` rows older than this are pruned. |
 
 Pruning runs at start-up and then every hour. "Delete my data" in `/settings` removes a
 user's settings, daily usage and events at once.
+
+## Secure storage (P7)
+
+Secure private storage of images and results (`docs/phases/PHASE_7.md`). **Off by
+default**; in this phase it can be enabled only in `development` and `test`, because no
+production KMS adapter exists before P15 (production refuses `STORAGE_ENABLED=true`).
+When enabled, the bot needs a running key-holder process (`python -m
+image_inspector.keyholder`) that it reaches over `KEYHOLDER_SOCKET`.
+
+| Variable | Type | Default | Rules |
+|---|---|---|---|
+| `STORAGE_ENABLED` | boolean | `false` | Store each image (original and derivatives, encrypted) with its raw extraction text, per user, with a delete button, Recently Deleted (`/deleted`) and delete-all. Refused with `APP_ENV=production` until P15. Needs `KEYHOLDER_SOCKET` and `BACKUP_DIR`. |
+| `KEYHOLDER_SOCKET` | absolute path | empty | Unix socket of the key holder. The bot never holds an epoch key or the KMS credential; it asks the key holder to wrap and unwrap per-user keys. |
+| `BACKUP_DIR` | absolute path | empty | Local backup volume: encrypted backup sets (one per epoch, deleted at `S_e + 6 days`), the second copy of the deletion ledger and pre-migration database copies. Must be separate from `DATA_DIR` (neither inside the other) and not inside `TEMP_ROOT`. |
+| `OFFSITE_DIR` | absolute path | empty | Development/test stand-in for the off-site backup target: each set is also stored there with its expiry, and the target deletes it at `S_e + 6 days` by itself. Same rules as `BACKUP_DIR`. Empty: local sets only. |
+| `ROLL_TIME_UTC` | `HH:MM` (UTC) | `00:00` | Daily epoch roll time `R` (`S_e = e × 1 day + R`). Must be the same for the bot, the key holder and the restore tool. |
+| `USER_STORAGE_QUOTA_BYTES` | integer, 1 MiB – 1 TiB | `2147483648` (2 GiB) | Per-user storage quota: encrypted sizes of all images not yet purged (Recently Deleted included) plus stored texts. Checked before download and again before storing, so an upload over the quota is refused before any request or cost. |
+| `KMS_CREDENTIAL` | — | — | **Refused by the bot.** The KMS credential is given only to the key holder and the restore tool (below). |
+
+### Key holder and restore tool (`python -m image_inspector.keyholder`, `python -m image_inspector.storage.restore`)
+
+These processes read their own settings (`image_inspector/keyholder/config.py`); the bot's
+settings above do not apply to them.
+
+| Variable | Type | Default | Rules |
+|---|---|---|---|
+| `APP_ENV` | `development` \| `test` \| `production` | `development` | `test` requires test credentials (prefix `test-`); `development` and `production` refuse them. `production` refuses the KMS emulator, so the key holder cannot start in production in this phase. |
+| `DATA_DIR` | absolute path | — (required) | The bot's data directory; the key holder reads `epoch_keys` through a read-only connection. |
+| `KEYHOLDER_SOCKET` | absolute path | — (required) | Socket path (directory created `0750`, socket `0660`). |
+| `KEYHOLDER_ALLOWED_UIDS` | comma-separated user IDs | the key holder's own UID | Peers are checked with `SO_PEERCRED`; others are refused (alert `peer_refused`). |
+| `KMS_BACKEND` | `emulator` | `emulator` | Only the development/test emulator exists before P15. |
+| `KMS_EMULATOR_SOCKET` | absolute path | — (required for the emulator) | Socket of `python -m image_inspector.kms.emulator`. |
+| `KMS_CREDENTIAL` | secret string, ≥ 16 characters | — (required) | KMS credential. Test profile: must start with `test-`. Never logged (registered for redaction). |
+| `KMS_TIMEOUT_SECONDS` | float, 0.5–60 | `5.0` | Per KMS request. |
+| `ROLL_TIME_UTC` | `HH:MM` | `00:00` | As above; must match the bot. |
+| `KEYHOLDER_RECYCLE_SECONDS` | integer, 60–86400 | `86400` | Planned in-memory hand-over to a fresh process (daily). |
+| `KEYHOLDER_HANDOVER_RETRY_SECONDS` | integer, 10–3600 | `3600` | Retry interval after a failed hand-over (with an alert each time). |
+| `BACKUP_DIR`, `OFFSITE_DIR` | absolute paths | — | Restore tool only: where the sets are. |
+| `RESTORE_STAGING_DIR` | absolute path | `BACKUP_DIR/.staging` | Restore tool only: private staging directory (`0700`), removed after each restore. |
+
+`II_TEST_CLOCK_FILE` (a simulated clock for the real-process tests) is honoured only with
+`APP_ENV=test`.
 
 ## Access control
 
@@ -117,6 +159,10 @@ an old `.env` are ignored.
 - `DATA_DIR` equal to `TEMP_ROOT`, inside it, or containing it.
 - An invalid entry in `ALLOWED_USER_IDS` / `ADMIN_USER_IDS` (the error names the variable, not the value).
 - `DEEPSEEK_API_KEY` equal to `BOT_TOKEN` or `PSEUDONYM_KEY`.
+- `APP_ENV=test` with a `PSEUDONYM_KEY` that does not start with `test-`; any other profile with one that does.
+- `KMS_CREDENTIAL` given to the bot.
+- `STORAGE_ENABLED=true` with `APP_ENV=production` (until P15), or without `KEYHOLDER_SOCKET` and `BACKUP_DIR`.
+- `BACKUP_DIR` or `OFFSITE_DIR` equal to, inside or containing `DATA_DIR`, or inside `TEMP_ROOT`.
 
 ## Compose-only variables (`compose.yaml` interpolation)
 

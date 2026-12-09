@@ -29,6 +29,14 @@ a clear Persian message.
 DeepSeek, an external service. DeepSeek's API guides do not state its retention or training
 policy. Nothing from the image or the answer is stored or logged by the bot.
 
+**Phase 7 (development branch, not accepted, not deployed):** optional encrypted, per-user
+storage of images and pass-1 text with Recently Deleted, purge, delete-all, a deletion
+ledger, expiring encrypted backups and cryptographic erasure through daily KMS key
+versions. It is off unless `STORAGE_ENABLED=true` (test/development only; production
+refuses it until P15) and needs the separate key-holder process. See
+[docs/phases/PHASE_7.md](docs/phases/PHASE_7.md), [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)
+and [docs/OPERATIONS.md](docs/OPERATIONS.md).
+
 ## Requirements
 
 - Python 3.12 and [uv](https://docs.astral.sh/uv/) for local development.
@@ -122,6 +130,7 @@ image_inspector/
 │   ├── intake.py            # pre-checks and capped download into a job dir
 │   ├── limits.py            # rate limit, one job per user, bounded queue
 │   ├── messages_fa.py       # Persian user texts and error messages
+│   ├── storage_bridge.py    # bot side of secure storage (P7; only with STORAGE_ENABLED)
 │   └── vision_fa.py         # Persian rendering of the DeepSeek extraction
 ├── workers/
 │   ├── supervisor.py        # WorkerSupervisor: spawn, deadlines, RSS cap, kill, replace
@@ -136,8 +145,20 @@ image_inspector/
 ├── vision/
 │   ├── client.py            # DeepSeek Chat Completions client, error mapping, retries
 │   └── prompt.py            # extraction instructions (free Persian text answer)
+├── crypto/aead.py           # AES-256-GCM sealing with AAD (P7)
+├── kms/                     # KeyManager adapter + dev/test KMS emulator (refused in production)
+├── keyholder/               # key-holder process: sole holder of epoch keys and KMS credential
+├── clock.py, epochs.py      # system/test clock; epoch schedule (S_e, limits, retention)
+├── ipc.py                   # framed Unix-socket messages, peer credentials
+├── pricing.py               # pricing versions, cost estimates, pricing CLI
 ├── storage/
-│   └── db.py                # SQLite: settings, pseudonymous counters, retention
+│   ├── db.py                # SQLite: settings, pseudonymous counters, retention
+│   ├── migrate.py, migrations/  # forward-only migrations, pre-migration copies
+│   ├── keys.py              # key service, daily roll, invariant/repair check
+│   ├── vault.py, blobs.py   # per-user encrypted repository, Recently Deleted, purge, quota
+│   ├── ledger.py            # MAC-chained deletion ledger (two copies)
+│   ├── backup.py, offsite.py, restore.py  # backup sets, verifier, restore tool
+│   └── secure.py            # start-up, maintenance mode, schedule, alerts
 ├── security/
 │   ├── pseudonym.py         # HMAC-SHA256 user keys (pseudonymous, not anonymous)
 │   ├── tempfiles.py         # job/worker temp dirs, safe cleanup, stale sweep
@@ -169,4 +190,7 @@ THIRD_PARTY_LICENSES.md      # dependency versions and licences
 - [Phase 2 notes](docs/phases/PHASE_2.md)
 - [Phases 3–6 notes](docs/phases/PHASE_3.md) (retired OCR system, history only)
 - [DeepSeek migration](docs/phases/DEEPSEEK_MIGRATION.md)
+- [Phase 7 notes](docs/phases/PHASE_7.md) (secure storage and deletion lifecycle)
+- [Threat model](docs/THREAT_MODEL.md)
+- [Operations (draft)](docs/OPERATIONS.md)
 - [Third-party licences](THIRD_PARTY_LICENSES.md)

@@ -102,13 +102,22 @@ class JobOutcome:
     # The sanitised JPEG for the vision API (read from the job directory before it is
     # removed); None for a pipeline that prepares no image. Held in memory only.
     image: bytes | None = None
+    # The metadata-stripped thumbnail, read the same way; None if none was written.
+    thumbnail: bytes | None = None
 
 
-def _read_prepared(job_dir: Path, expected: int) -> bytes | None:
-    """Read the worker's prepared JPEG: a regular file (no symlink) of exactly the size
-    the worker reported, at most ``MAX_PREPARED_BYTES``, starting with a JPEG marker.
-    Anything else is treated as a protocol failure (None)."""
-    path = job_dir / protocol.PREPARED_NAME
+def _read_prepared(
+    job_dir: Path,
+    expected: int,
+    name: str = protocol.PREPARED_NAME,
+    cap: int = protocol.MAX_PREPARED_BYTES,
+) -> bytes | None:
+    """Read a JPEG the worker wrote: a regular file (no symlink) of exactly the size the
+    worker reported, at most ``cap`` bytes, starting with a JPEG marker. Anything else is
+    treated as a protocol failure (None)."""
+    if expected > cap:
+        return None
+    path = job_dir / name
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
     except OSError:
@@ -118,7 +127,7 @@ def _read_prepared(job_dir: Path, expected: int) -> bytes | None:
         if not stat.S_ISREG(info.st_mode) or info.st_size != expected:
             return None
         chunks: list[bytes] = []
-        remaining = min(expected, protocol.MAX_PREPARED_BYTES) + 1
+        remaining = min(expected, cap) + 1
         while remaining > 0:
             chunk = os.read(fd, min(remaining, 1 << 20))
             if not chunk:
@@ -431,10 +440,17 @@ class WorkerSupervisor:
             image = None
             if msg.prepared_bytes is not None:
                 image = _read_prepared(job.job_dir, msg.prepared_bytes)
-            if msg.prepared_bytes is not None and image is None:
+            thumbnail = None
+            if msg.thumb_bytes is not None:
+                thumbnail = _read_prepared(
+                    job.job_dir, msg.thumb_bytes, protocol.THUMB_NAME, protocol.MAX_THUMB_BYTES
+                )
+            if (msg.prepared_bytes is not None and image is None) or (
+                msg.thumb_bytes is not None and thumbnail is None
+            ):
                 outcome = JobOutcome("crashed", error_code=ErrorCode.PROTOCOL)
             else:
-                outcome = JobOutcome("ok", metadata=msg.metadata, image=image)
+                outcome = JobOutcome("ok", metadata=msg.metadata, image=image, thumbnail=thumbnail)
         else:
             outcome = JobOutcome("rejected", error_code=msg.code)
         worker.job = None

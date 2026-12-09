@@ -132,11 +132,34 @@ class VisionConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class AttemptUsage:
+    """Token usage of one request attempt (Plan §9.1). A count the API did not report is
+    None, never 0."""
+
+    attempt: int
+    outcome: str
+    duration_ms: int
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    total_tokens: int | None = None
+    cache_hit_tokens: int | None = None
+    cache_miss_tokens: int | None = None
+    reasoning_tokens: int | None = None
+
+    @property
+    def usage_available(self) -> bool:
+        return self.prompt_tokens is not None and self.completion_tokens is not None
+
+
+@dataclass(frozen=True, slots=True)
 class VisionResult:
-    """The model's answer as plain text. ``truncated``: it stopped at the token limit."""
+    """The model's answer exactly as decoded from the response ``content`` (Plan §3.3:
+    never trimmed or normalised here; presentation trims). ``truncated``: it stopped at
+    the token limit. ``attempts``: usage of every attempt, the failed ones included."""
 
     text: str
     truncated: bool = False
+    attempts: tuple[AttemptUsage, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -305,12 +328,37 @@ def inspect_response(body: bytes) -> tuple[ResponseShape, VisionResult | None, E
         if shape.reasoning_chars or shape.reasoning_units:
             return fail("reasoning_only")
         return fail("content_empty")
-    return shape, VisionResult(text.strip(), truncated=finish == "length"), bad
+    return shape, VisionResult(text, truncated=finish == "length"), bad
 
 
 def log_shape(shape: ResponseShape) -> None:
     level = logging.INFO if shape.reason == "ok" else logging.WARNING
     log_event(logger, level, "vision_response_shape", **shape.fields())
+
+
+def _count(obj: object, key: str) -> int | None:
+    if not isinstance(obj, dict):
+        return None
+    value = obj.get(key)
+    return value if type(value) is int and value >= 0 else None
+
+
+def usage_of(body: bytes) -> dict[str, int | None]:
+    """Token counts reported in a response body; None where not reported."""
+    try:
+        payload = json.loads(body.decode("utf-8").strip())
+    except (UnicodeDecodeError, ValueError):
+        payload = None
+    usage = payload.get("usage") if isinstance(payload, dict) else None
+    details = usage.get("completion_tokens_details") if isinstance(usage, dict) else None
+    return {
+        "prompt_tokens": _count(usage, "prompt_tokens"),
+        "completion_tokens": _count(usage, "completion_tokens"),
+        "total_tokens": _count(usage, "total_tokens"),
+        "cache_hit_tokens": _count(usage, "prompt_cache_hit_tokens"),
+        "cache_miss_tokens": _count(usage, "prompt_cache_miss_tokens"),
+        "reasoning_tokens": _count(details, "reasoning_tokens"),
+    }
 
 
 def parse_response(body: bytes) -> tuple[VisionResult, int, int]:
@@ -320,12 +368,12 @@ def parse_response(body: bytes) -> tuple[VisionResult, int, int]:
     log_shape(shape)
     if result is None:
         raise VisionError(code)
-    usage = json.loads(body.decode("utf-8").strip()).get("usage")
-    prompt_tokens = completion_tokens = 0
-    if isinstance(usage, dict):
-        prompt_tokens = _int(usage.get("prompt_tokens"))
-        completion_tokens = _int(usage.get("completion_tokens"))
-    return result, prompt_tokens, completion_tokens
+    usage = usage_of(body)
+    return result, usage["prompt_tokens"] or 0, usage["completion_tokens"] or 0
+
+
+def _elapsed_ms(started: float) -> int:
+    return min(int((time.monotonic() - started) * 1000), 3_600_000)
 
 
 class DeepSeekVision:
@@ -376,16 +424,20 @@ class DeepSeekVision:
             ensure_ascii=False,
         ).encode("utf-8")
         image_kb = len(image_jpeg) // 1024
+        attempts: list[AttemptUsage] = []
         for attempt in (1, 2):
             started = time.monotonic()
             status = 0
+            usage: dict[str, int | None] = {}
             try:
                 reply = await self._post(body)
                 status = reply.status
+                usage = usage_of(reply.body)
                 if status == 200:
                     result, p_tokens, c_tokens = parse_response(reply.body)
                     self._log("ok", status, attempt, image_kb, started, p_tokens, c_tokens)
-                    return result
+                    attempts.append(AttemptUsage(attempt, "ok", _elapsed_ms(started), **usage))
+                    return VisionResult(result.text, result.truncated, tuple(attempts))
                 code = _STATUS_CODES.get(status, ErrorCode.VISION_UNAVAILABLE)
                 retry = status in _RETRYABLE_STATUS
             except VisionError as exc:
@@ -395,8 +447,9 @@ class DeepSeekVision:
             except aiohttp.ClientError:
                 code, retry = ErrorCode.VISION_NETWORK, True
             self._log(code.value, status, attempt, image_kb, started, 0, 0)
+            attempts.append(AttemptUsage(attempt, code.value, _elapsed_ms(started), **usage))
             if not retry or attempt == 2:
-                raise VisionError(code)
+                raise VisionError(code, tuple(attempts))
             await asyncio.sleep(RETRY_DELAY_SECONDS)
         raise VisionError(ErrorCode.VISION_UNAVAILABLE)  # pragma: no cover - loop returns
 

@@ -1,6 +1,6 @@
 # Third-Party Licences
 
-Inventory as of Phase 3 (2026-12-08; first written in Phase 1 on 2026-12-07). Versions are the exact pins in `uv.lock`,
+Inventory as of Phase 7 (2026-12-09; Phase 3 on 2026-12-08; first written in Phase 1 on 2026-12-07). Versions are the exact pins in `uv.lock`,
 `requirements.lock` (runtime) and `requirements-dev.lock` (development). Licences are taken
 from each installed distribution's own package metadata (`License-Expression`, `License`
 or licence classifier), cross-checked against its bundled licence file name. Source for
@@ -16,6 +16,12 @@ API client). No ML framework and no model file is included.
 External service (not a shipped component): the **DeepSeek API** (`deepseek-flash`, https://api.deepseek.com)
 processes every image under DeepSeek's own terms of service. Its API guides state no data
 retention or training policy; the owner must review DeepSeek's terms and privacy policy.
+
+**Phase 7 (2026-12-09):** `cryptography` added for encryption at rest, with `cffi` and
+`pycparser`; `pip-audit` added as a development tool with its dependencies. Licences read
+from each distribution's metadata; all are on or compatible with the NFR-LIC-02 list
+(MIT-0 is MIT without the attribution condition; PSF-2.0 as below). The `cryptography`
+wheel bundles a statically linked OpenSSL 3 (Apache-2.0). No GPL/AGPL component.
 
 ## Runtime dependencies (shipped in the Docker runtime image)
 
@@ -42,6 +48,9 @@ retention or training policy; the owner must review DeepSeek's terms and privacy
 | idna | 3.21 | BSD-3-Clause | yarl |
 | magic-filter | 1.0.12 | MIT | aiogram |
 | certifi | 2026.11.20 | **MPL-2.0** | aiogram (CA bundle for HTTPS to the Telegram Bot API) |
+| cryptography | 51.0.1 | Apache-2.0 OR BSD-3-Clause | direct (Phase 7: AES-256-GCM, HMAC; used under Apache-2.0) |
+| cffi | 2.1.1 | MIT-0 | cryptography |
+| pycparser | 3.12 | BSD-3-Clause | cffi |
 
 ### Licences outside the NFR-LIC-02 list
 
@@ -88,6 +97,29 @@ compiled into the wheel was **not verified** beyond reading that file.
 | Package | Version | Licence | Purpose |
 |---|---|---|---|
 | pytest | 9.2.0 | MIT | test runner |
+| pip-audit | 2.10.1 | Apache-2.0 | dependency vulnerability audit (Phase 7) |
+| boolean-py | 5.0 | BSD-2-Clause | pip-audit (via license-expression) |
+| cachecontrol | 0.15.0 | Apache-2.0 | pip-audit |
+| charset-normalizer | 3.5.3 | MIT | requests |
+| cyclonedx-python-lib | 9.1.0 | Apache-2.0 | pip-audit |
+| defusedxml | 0.7.1 | PSF-2.0 | cyclonedx-python-lib |
+| filelock | 4.4.1 | MIT | cachecontrol |
+| license-expression | 30.4.4 | Apache-2.0 | cyclonedx-python-lib |
+| markdown-it-py | 4.3.0 | MIT | rich |
+| mdurl | 0.1.2 | MIT | markdown-it-py |
+| msgpack | 1.2.4 | Apache-2.0 | cachecontrol |
+| packageurl-python | 0.17.6 | MIT | cyclonedx-python-lib |
+| pip | 26.3 | MIT | pip-api |
+| pip-api | 0.0.35 | Apache-2.0 | pip-audit |
+| pip-requirements-parser | 32.0.1 | MIT | pip-audit |
+| platformdirs | 4.14.10 | MIT | pip-audit |
+| py-serializable | 2.2.0 | Apache-2.0 | cyclonedx-python-lib |
+| pyparsing | 3.3.3 | MIT | pip-requirements-parser |
+| requests | 2.34.2 | Apache-2.0 | pip-audit |
+| rich | 15.0.0 | MIT | pip-audit |
+| tomli | 2.5.0 | MIT | pip-audit |
+| tomli-w | 1.2.0 | MIT | pip-audit |
+| urllib3 | 2.8.0 | MIT | requests |
 | pytest-cov | 7.1.0 | MIT | coverage plugin |
 | pytest-asyncio | 1.5.0 | Apache-2.0 | asyncio tests (Phase 2) |
 | coverage | 7.18.0 | Apache-2.0 | coverage measurement |

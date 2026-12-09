@@ -44,6 +44,8 @@ Existing OCR bots mostly dump text. They do not:
 > Phase 7 is accepted, "Private" becomes: encrypted, per-user, user-deletable storage of
 > images and results, 30-day Recently Deleted, immediate delete-all, no public URLs. See
 > [phases/CATEGORIZATION_PLAN.md](phases/CATEGORIZATION_PLAN.md) §7, §8 and §16.
+> The storage is implemented in P7 on the development branch (off by default, refused in
+> production until P15) and awaits acceptance: [phases/PHASE_7.md](phases/PHASE_7.md).
 
 ## 4. Target users
 

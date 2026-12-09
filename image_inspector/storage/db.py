@@ -50,8 +50,14 @@ from pathlib import Path
 from typing import Final, Literal, TypeVar
 
 from image_inspector.errors import ErrorCode, StorageError
+from image_inspector.storage.migrate import (
+    PRE_MIGRATION_DIRNAME,
+    MigrationReport,
+    expire_pre_migration,
+    migrate,
+    target_version,
+)
 
-SCHEMA_VERSION: Final[int] = 1
 DB_FILENAME: Final[str] = "image_inspector.sqlite3"
 _USER_KEY_LEN: Final[int] = 64
 
@@ -60,41 +66,6 @@ EventStatus = Literal[
 ]
 EVENT_STATUSES: Final[frozenset[str]] = frozenset(EventStatus.__args__)  # type: ignore[attr-defined]
 DetailLevel = Literal["short", "full"]
-
-_SCHEMA: Final[str] = f"""
-CREATE TABLE IF NOT EXISTS user_settings (
-    user_key      TEXT PRIMARY KEY CHECK (length(user_key) = {_USER_KEY_LEN}),
-    settings_json TEXT NOT NULL CHECK (length(settings_json) <= 1024),
-    created_day   TEXT NOT NULL,
-    last_seen_day TEXT NOT NULL
-) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS user_daily_usage (
-    user_key TEXT NOT NULL CHECK (length(user_key) = {_USER_KEY_LEN}),
-    day      TEXT NOT NULL,
-    images   INTEGER NOT NULL DEFAULT 0,
-    total_ms INTEGER NOT NULL DEFAULT 0,
-    errors   INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (user_key, day)
-) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS events (
-    id          INTEGER PRIMARY KEY,
-    ts          INTEGER NOT NULL,
-    user_key    TEXT NOT NULL CHECK (length(user_key) = {_USER_KEY_LEN}),
-    duration_ms INTEGER NOT NULL,
-    status      TEXT NOT NULL,
-    error_code  TEXT
-);
-CREATE INDEX IF NOT EXISTS events_ts ON events (ts);
-CREATE INDEX IF NOT EXISTS events_user ON events (user_key);
-CREATE TABLE IF NOT EXISTS global_daily_stats (
-    day                TEXT PRIMARY KEY,
-    images             INTEGER NOT NULL DEFAULT 0,
-    errors             INTEGER NOT NULL DEFAULT 0,
-    total_ms           INTEGER NOT NULL DEFAULT 0,
-    class_counts_json  TEXT NOT NULL DEFAULT '{{}}',
-    status_counts_json TEXT NOT NULL DEFAULT '{{}}'
-) WITHOUT ROWID;
-"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,10 +162,18 @@ def _check_user_key(user_key: str) -> None:
 class Database:
     """Synchronous storage API. Use :class:`AsyncDatabase` from the event loop."""
 
-    def __init__(self, path: Path, *, clock: Callable[[], datetime] = _utc_now) -> None:
+    def __init__(
+        self,
+        path: Path,
+        *,
+        clock: Callable[[], datetime] = _utc_now,
+        backup_dir: Path | None = None,
+    ) -> None:
         self._path = path
         self._clock = clock
+        self._backup_dir = backup_dir or path.parent / PRE_MIGRATION_DIRNAME
         self._conn: sqlite3.Connection | None = None
+        self.migration: MigrationReport | None = None
 
     @property
     def path(self) -> Path:
@@ -225,15 +204,12 @@ class Database:
             if str(mode).lower() != "wal":
                 # The deletion guarantee above is written for WAL mode only.
                 raise StorageError("database could not be switched to WAL mode")
-            conn.execute("PRAGMA synchronous=NORMAL")
+            # FULL: a purge or roll that reports success survives a power loss (Plan §8.3).
+            conn.execute("PRAGMA synchronous=FULL")
             conn.execute("PRAGMA secure_delete=ON")
             conn.execute("PRAGMA foreign_keys=ON")
             conn.execute("PRAGMA busy_timeout=5000")
-            version = conn.execute("PRAGMA user_version").fetchone()[0]
-            if version > SCHEMA_VERSION:
-                raise StorageError("database schema is newer than this version")
-            conn.executescript(_SCHEMA)
-            conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+            self.migration = migrate(conn, self._backup_dir, int(self._clock().timestamp() * 1000))
         except StorageError:
             conn.close()
             raise
@@ -241,6 +217,15 @@ class Database:
             conn.close()
             raise StorageError(f"cannot initialise database ({type(exc).__name__})") from None
         self._conn = conn
+
+    @property
+    def connection(self) -> sqlite3.Connection:
+        """The single connection, for the secure store on the same thread."""
+        return self._db()
+
+    @property
+    def schema_version(self) -> int:
+        return target_version()
 
     def close(self) -> None:
         if self._conn is not None:
@@ -314,8 +299,18 @@ class Database:
         status: EventStatus,
         error_code: ErrorCode | None,
         duration_ms: int,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        cost_micro: int = 0,
+        cost_unknown: int = 0,
     ) -> None:
-        """Record one finished job in the per-user counters, events and global stats."""
+        """Record one finished job in the per-user counters, events and global stats.
+        Tokens and cost are totals of the job's requests whose usage was reported;
+        ``cost_unknown`` counts requests whose usage or price was unknown (never 0 cost)."""
+        tokens = (
+            max(0, int(input_tokens)), max(0, int(output_tokens)), max(0, int(cost_micro)),
+            max(0, int(cost_unknown)),
+        )  # fmt: skip
         _check_user_key(user_key)
         if status not in EVENT_STATUSES:
             raise StorageError("invalid event status")
@@ -327,12 +322,17 @@ class Database:
         now_ts = int(self._clock().timestamp())
         with self._tx() as conn:
             conn.execute(
-                "INSERT INTO user_daily_usage (user_key, day, images, total_ms, errors)"
-                " VALUES (?, ?, ?, ?, ?)"
+                "INSERT INTO user_daily_usage (user_key, day, images, total_ms, errors,"
+                " input_tokens, output_tokens, cost_micro, cost_unknown)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
                 " ON CONFLICT(user_key, day) DO UPDATE SET"
                 " images = images + excluded.images, total_ms = total_ms + excluded.total_ms,"
-                " errors = errors + excluded.errors",
-                (user_key, today, int(ok), duration_ms if ok else 0, int(not ok)),
+                " errors = errors + excluded.errors,"
+                " input_tokens = input_tokens + excluded.input_tokens,"
+                " output_tokens = output_tokens + excluded.output_tokens,"
+                " cost_micro = cost_micro + excluded.cost_micro,"
+                " cost_unknown = cost_unknown + excluded.cost_unknown",
+                (user_key, today, int(ok), duration_ms if ok else 0, int(not ok), *tokens),
             )
             conn.execute(
                 "INSERT INTO events (ts, user_key, duration_ms, status, error_code)"
@@ -345,14 +345,20 @@ class Database:
             counts = _load_counts(row[0]) if row else {}
             counts[status] = counts.get(status, 0) + 1
             conn.execute(
-                "INSERT INTO global_daily_stats (day, images, errors, total_ms, status_counts_json)"
-                " VALUES (?, ?, ?, ?, ?)"
+                "INSERT INTO global_daily_stats (day, images, errors, total_ms, status_counts_json,"
+                " input_tokens, output_tokens, cost_micro, cost_unknown)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
                 " ON CONFLICT(day) DO UPDATE SET"
                 " images = images + excluded.images, errors = errors + excluded.errors,"
                 " total_ms = total_ms + excluded.total_ms,"
-                " status_counts_json = excluded.status_counts_json",
-                (today, int(ok), int(not ok), duration_ms if ok else 0, json.dumps(counts)),
-            )
+                " status_counts_json = excluded.status_counts_json,"
+                " input_tokens = input_tokens + excluded.input_tokens,"
+                " output_tokens = output_tokens + excluded.output_tokens,"
+                " cost_micro = cost_micro + excluded.cost_micro,"
+                " cost_unknown = cost_unknown + excluded.cost_unknown",
+                (today, int(ok), int(not ok), duration_ms if ok else 0, json.dumps(counts),
+                 *tokens),
+            )  # fmt: skip
 
     def user_stats(self, user_key: str) -> UsageStats:
         """The user's counters within the retention window (all rows still stored)."""
@@ -427,6 +433,10 @@ class Database:
                     (self._day(retention.global_stats_days),),
                 ).rowcount,
             }
+        # Pre-migration copies hold rows deleted since; they go after 6 days, like backups.
+        result["pre_migration_copies"] = expire_pre_migration(
+            self._backup_dir, self._clock().timestamp()
+        )
         # Pruned rows must not survive in the WAL either. Also retries a checkpoint that
         # an earlier delete_user() could not complete.
         result["wal_cleared"] = int(self.checkpoint())
@@ -481,6 +491,10 @@ class AsyncDatabase:
         status: EventStatus,
         error_code: ErrorCode | None,
         duration_ms: int,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        cost_micro: int = 0,
+        cost_unknown: int = 0,
     ) -> None:
         await self._call(
             self._db.record_job,
@@ -488,7 +502,15 @@ class AsyncDatabase:
             status=status,
             error_code=error_code,
             duration_ms=duration_ms,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cost_micro=cost_micro,
+            cost_unknown=cost_unknown,
         )
+
+    async def run(self, func: Callable[..., T], *args: object, **kwargs: object) -> T:
+        """Run ``func`` on the database thread (the secure store shares the connection)."""
+        return await self._call(func, *args, **kwargs)
 
     async def user_stats(self, user_key: str) -> UsageStats:
         return await self._call(self._db.user_stats, user_key)

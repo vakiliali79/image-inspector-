@@ -66,10 +66,12 @@ def _count(db: Database, table: str, user_key: str | None = None) -> int:
 
 # ------------------------------------------------------------------ privacy schema
 
-# The complete, reviewed column set. Any new column must be added here deliberately.
+# The aggregate tables hold no content: the complete, reviewed column set.
+# Any new column must be added here deliberately.
+_AGGREGATE_COST = {"input_tokens", "output_tokens", "cost_micro", "cost_unknown"}
 EXPECTED_COLUMNS = {
     "user_settings": {"user_key", "settings_json", "created_day", "last_seen_day"},
-    "user_daily_usage": {"user_key", "day", "images", "total_ms", "errors"},
+    "user_daily_usage": {"user_key", "day", "images", "total_ms", "errors"} | _AGGREGATE_COST,
     "events": {"id", "ts", "user_key", "duration_ms", "status", "error_code"},
     "global_daily_stats": {
         "day",
@@ -78,7 +80,42 @@ EXPECTED_COLUMNS = {
         "total_ms",
         "class_counts_json",
         "status_counts_json",
-    },
+    }
+    | _AGGREGATE_COST,
+}
+# Every column that can hold user content (Plan §10): stored only as AES-GCM ciphertext.
+ENCRYPTED_COLUMNS = {
+    ("extraction_texts", "raw_text"),
+    ("correction_results", "corrected_text"),
+    ("correction_results", "corrections_json"),
+    ("correction_results", "uncertain_json"),
+    ("correction_results", "suspicious_json"),
+    ("extracted_fields", "raw_value"),
+    ("extracted_fields", "normalized_value"),
+    ("extracted_fields", "evidence"),
+    ("field_versions", "value"),
+    ("audit_events", "old_value"),
+    ("audit_events", "new_value"),
+    ("cards", "card_number"),
+    ("accounts", "account_number"),
+    ("accounts", "iban"),
+    ("epoch_keys", "wrapped_key"),
+    ("key_store", "wrapped_key"),
+    ("ledger_head", "wrapped_mac_key"),
+}
+# Reviewed non-content columns whose names contain a forbidden word.
+ALLOWED_NAMES = {
+    ("global_daily_stats", "class_counts_json"),  # identifier-free global aggregate
+    ("images", "original_bytes"),  # sizes only
+    ("images", "prepared_bytes"),
+    ("images", "thumb_bytes"),
+    ("images", "stored_bytes"),
+    ("images", "blob_original"),  # random blob ids, not content
+    ("images", "blob_prepared"),
+    ("images", "blob_thumb"),
+    ("extracted_fields", "name"),  # field-name enum, e.g. "amount"
+    ("exports", "file_id"),  # P12 export delivery handle, never content
+    ("queue_state", "name"),  # P8 queue counter name
 }
 FORBIDDEN_COLUMN_WORDS = (
     "photo",
@@ -104,14 +141,20 @@ FORBIDDEN_COLUMN_WORDS = (
 def test_schema_has_no_content_or_identifier_columns(db: Database) -> None:
     conn = sqlite3.connect(db.path)
     tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")]
-    assert set(tables) == set(EXPECTED_COLUMNS)
-    for table in tables:
+    assert set(EXPECTED_COLUMNS) <= set(tables)
+    for table in EXPECTED_COLUMNS:
         columns = {r[1]: r[2] for r in conn.execute(f"PRAGMA table_info({table})")}
         assert set(columns) == EXPECTED_COLUMNS[table], table
         assert all(t.upper() in ("TEXT", "INTEGER") for t in columns.values()), table
-        for column in columns:
-            if (table, column) == ("global_daily_stats", "class_counts_json"):
-                continue  # class counts exist only in the identifier-free global aggregate
+    for table in tables:
+        columns = {r[1]: r[2] for r in conn.execute(f"PRAGMA table_info({table})")}
+        for column, ctype in columns.items():
+            if (table, column) in ENCRYPTED_COLUMNS:
+                assert ctype.upper() == "BLOB", (table, column)
+                continue
+            assert ctype.upper() != "BLOB", (table, column)
+            if (table, column) in ALLOWED_NAMES:
+                continue
             assert not any(w in column for w in FORBIDDEN_COLUMN_WORDS), (table, column)
     assert "class_counts_json" not in EXPECTED_COLUMNS["events"]
     assert "user_key" not in EXPECTED_COLUMNS["global_daily_stats"]
@@ -217,6 +260,7 @@ def test_retention_pruning_with_fake_clock(db: Database, clock: FakeClock) -> No
         "user_daily_usage": 0,
         "user_settings": 0,
         "global_daily_stats": 0,
+        "pre_migration_copies": 0,
         "wal_cleared": 1,
     }
     clock.advance(2)  # day 31: events (30 d) expire

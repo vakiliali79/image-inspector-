@@ -30,8 +30,16 @@ def welcome() -> str:
     )
 
 
-def help_text(*, max_mb: int, max_megapixels: int, min_side: int, per_minute: int) -> str:
-    return (
+def help_text(
+    *,
+    max_mb: int,
+    max_megapixels: int,
+    min_side: int,
+    per_minute: int,
+    storage_enabled: bool = False,
+    quota_text: str = "",
+) -> str:
+    head = (
         "📖 راهنما\n\n"
         f"• قالب{Z}های پشتیبانی{Z}شده: {FORMATS} (از تصاویر چندصفحه{Z}ای فقط صفحهٔ اول).\n"
         f"• حداکثر حجم فایل: {max_mb} مگابایت.\n"
@@ -42,12 +50,40 @@ def help_text(*, max_mb: int, max_megapixels: int, min_side: int, per_minute: in
         "🔒 حریم خصوصی:\n"
         f"• برای تحلیل، تصویر به «پردازشگر تصویر» ارسال می{Z}شود؛ "
         f"این پردازشگر یک سرویس خارجی و بیرون از سرور این ربات است.\n"
-        f"• تصویر فقط موقتاً روی سرور ربات نگه داشته و بلافاصله پس از پردازش حذف می{Z}شود.\n"
-        f"• محتوای تصویر، متن پیام و نام فایل ذخیره نمی{Z}شود.\n"
-        f"• فقط تنظیمات و شمارنده{Z}های آماری با یک شناسهٔ مستعار (نه شناسهٔ تلگرام) "
-        f"نگه داشته می{Z}شود و پس از مدت مشخصی خودکار پاک می{Z}شود.\n"
-        f"• با دکمهٔ «حذف داده{Z}های من» در /settings همه را فوراً پاک کنید."
     )
+    if not storage_enabled:
+        return head + (
+            f"• تصویر فقط موقتاً روی سرور ربات نگه داشته و بلافاصله پس از پردازش حذف می{Z}شود.\n"
+            f"• محتوای تصویر، متن پیام و نام فایل ذخیره نمی{Z}شود.\n"
+            f"• فقط تنظیمات و شمارنده{Z}های آماری با یک شناسهٔ مستعار (نه شناسهٔ تلگرام) "
+            f"نگه داشته می{Z}شود و پس از مدت مشخصی خودکار پاک می{Z}شود.\n"
+            f"• با دکمهٔ «حذف داده{Z}های من» در /settings همه را فوراً پاک کنید."
+        )
+    return head + (
+        f"• تصویر اصلی (همراه با فراداده{Z}های آن، مانند موقعیت مکانی)، نسخهٔ آماده{Z}شده، "
+        f"تصویر کوچک و متن استخراج{Z}شده به{Z}صورت رمزگذاری{Z}شده و فقط برای شما ذخیره "
+        f"می{Z}شود. هیچ مدیری به محتوای شما دسترسی ندارد.\n"
+        f"• دکمهٔ «🗑 حذف» زیر هر گزارش، تصویر را به «حذف{Z}شده{Z}ها» (/deleted) می{Z}برد؛ "
+        f"تا 30 روز قابل بازگرداندن است و پس از آن خودکار برای همیشه حذف می{Z}شود.\n"
+        f"• حذف دائمی: تصویر و داده{Z}های آن فوراً از دسترس خارج می{Z}شوند و حداکثر ظرف 7 روز "
+        f"از نسخه{Z}های پشتیبان پاک و به{Z}صورت رمزنگاری غیرقابل بازیابی می{Z}شوند "
+        f"(به شرط آن{Z}که سرویس مدیریت کلید، حذف کلید را طبق زمان{Z}بندی انجام دهد).\n"
+        f"• آمار روزانهٔ شما (تعداد تصاویر، توکن{Z}ها و هزینهٔ تخمینی؛ بدون هیچ محتوایی) "
+        f"پس از حذف تک{Z}تصویرها تا 400 روز باقی می{Z}ماند و با «حذف داده{Z}های من» پاک می{Z}شود.\n"
+        f"• فضای ذخیرهٔ هر کاربر: {quota_text} (شامل حذف{Z}شده{Z}ها). "
+        f"تصاویر قدیمی هرگز خودکار حذف نمی{Z}شوند.\n"
+        f"• نسخه{Z}های بیرون از این ربات، مانند تاریخچهٔ گفت{Z}وگوی تلگرام و داده{Z}هایی که "
+        f"پردازشگر تصویر طبق شرایط خود نگه می{Z}دارد، شامل این حذف نمی{Z}شوند.\n"
+        f"• با دکمهٔ «حذف داده{Z}های من» در /settings همه{Z}چیز فوراً حذف می{Z}شود."
+    )
+
+
+def size_text(num_bytes: int) -> str:
+    """'2 گیگابایت', '150 مگابایت' (ASCII digits)."""
+    gib = 1024**3
+    if num_bytes >= gib and num_bytes % gib == 0:
+        return f"{num_bytes // gib} گیگابایت"
+    return f"{max(1, round(num_bytes / 1024**2))} مگابایت"
 
 
 # ------------------------------------------------------------------ settings
@@ -85,6 +121,17 @@ DELETED_WAL_PENDING: Final[str] = (
     f"و به{Z}طور خودکار دوباره تلاش می{Z}شود."
 )
 DELETE_CANCELLED: Final[str] = "حذف لغو شد."
+# With secure storage enabled (Plan §8.1 delete-all, §8.8 disclosure).
+DELETE_CONFIRM_STORAGE: Final[str] = (
+    f"آیا مطمئن هستید؟ همهٔ داده{Z}های شما فوراً و برای همیشه حذف می{Z}شود: همهٔ تصاویر "
+    f"(از جمله حذف{Z}شده{Z}ها)، متن{Z}های استخراج{Z}شده، سوابق مصرف، آمار روزانه، تنظیمات "
+    f"و رویدادها. این کار برگشت{Z}پذیر نیست. نسخه{Z}های پشتیبان حداکثر ظرف 7 روز پاک و "
+    f"غیرقابل بازیابی می{Z}شوند."
+)
+DELETED_STORAGE: Final[str] = (
+    f"✅ همهٔ داده{Z}های شما حذف شد و دیگر در دسترس نیست. نسخه{Z}های پشتیبان حداکثر ظرف "
+    f"7 روز پاک و غیرقابل بازیابی می{Z}شوند."
+)
 SAVED: Final[str] = "ذخیره شد"
 
 
@@ -226,6 +273,96 @@ SHOW_REFERENCE: Final[frozenset[ErrorCode]] = frozenset(
         ErrorCode.VISION_UNAVAILABLE,
     }
 )
+
+
+# ------------------------------------------------------------------ secure storage (P7)
+
+MAINTENANCE: Final[str] = (
+    f"🔧 ربات موقتاً در حالت نگه{Z}داری است و تصویر جدیدی نمی{Z}پذیرد و داده{Z}های ذخیره{Z}شده "
+    f"را نمایش نمی{Z}دهد. لطفاً کمی بعد دوباره تلاش کنید."
+)
+STORAGE_FAILED: Final[str] = (
+    f"❌ ذخیرهٔ امن تصویر ممکن نشد؛ تصویر پردازش نشد و هزینه{Z}ای ثبت نشد. "
+    f"لطفاً کمی بعد دوباره تلاش کنید."
+)
+
+
+def quota_exceeded(quota_text: str) -> str:
+    return (
+        f"📦 فضای ذخیرهٔ شما ({quota_text}) پر است؛ این تصویر پردازش نشد و هزینه{Z}ای ندارد. "
+        f"با حذف دائمی تصاویر یا خالی کردن «حذف{Z}شده{Z}ها» (/deleted) فضا آزاد کنید. "
+        f"تصاویر قدیمی هرگز خودکار حذف نمی{Z}شوند."
+    )
+
+
+UNKNOWN: Final[str] = "نامشخص"
+PASS1_LABEL: Final[str] = "استخراج اولیه"
+USAGE_NOTE: Final[str] = f"هزینه{Z}ها تخمینی است و ممکن است با صورت{Z}حساب واقعی متفاوت باشد."
+
+
+def usage_line(
+    *,
+    attempt: int,
+    attempts: int,
+    input_tokens: int | None,
+    output_tokens: int | None,
+    total_tokens: int | None,
+    cost_usd: str | None,
+) -> str:
+    """One request (Plan §9.4); unknown values are «نامشخص», never 0."""
+
+    def n(value: int | None) -> str:
+        return UNKNOWN if value is None else str(value)
+
+    label = PASS1_LABEL if attempts == 1 else f"{PASS1_LABEL} (تلاش {attempt})"
+    cost = UNKNOWN if cost_usd is None else f"{cost_usd} دلار"
+    return (
+        f"{label}: ورودی {n(input_tokens)}، خروجی {n(output_tokens)}، "
+        f"مجموع {n(total_tokens)} توکن — هزینهٔ تخمینی {cost}"
+    )
+
+
+BTN_IMAGE_DELETE: Final[str] = "🗑 حذف"
+IMAGE_SOFT_DELETED: Final[str] = (
+    f"🗑 تصویر به «حذف{Z}شده{Z}ها» منتقل شد و تا 30 روز قابل بازگرداندن است: /deleted"
+)
+IMAGE_NOT_FOUND: Final[str] = "این مورد پیدا نشد یا قبلاً حذف شده است."
+BTN_RESTORE: Final[str] = "♻️ بازگرداندن"
+BTN_PURGE: Final[str] = "❌ حذف دائمی"
+BTN_EMPTY_TRASH: Final[str] = f"🧹 خالی کردن حذف{Z}شده{Z}ها"
+RESTORED: Final[str] = "♻️ تصویر بازگردانده شد."
+PURGE_CONFIRM: Final[str] = (
+    f"این تصویر و همهٔ داده{Z}های آن برای همیشه حذف می{Z}شود و قابل بازگرداندن نیست. "
+    f"آمار روزانهٔ شما (بدون محتوا) باقی می{Z}ماند. ادامه می{Z}دهید؟"
+)
+EMPTY_CONFIRM: Final[str] = (
+    f"همهٔ موارد «حذف{Z}شده{Z}ها» برای همیشه حذف می{Z}شوند و قابل بازگرداندن نیستند. "
+    f"آمار روزانهٔ شما (بدون محتوا) باقی می{Z}ماند. ادامه می{Z}دهید؟"
+)
+PURGED: Final[str] = (
+    f"✅ برای همیشه حذف شد و دیگر در دسترس نیست. نسخه{Z}های پشتیبان حداکثر ظرف 7 روز "
+    f"پاک و غیرقابل بازیابی می{Z}شوند."
+)
+# Short toasts (Telegram limits callback answers to 200 characters).
+PURGED_SHORT: Final[str] = "✅ برای همیشه حذف شد."
+DELETED_SHORT: Final[str] = f"✅ همهٔ داده{Z}های شما حذف شد."
+MAINTENANCE_SHORT: Final[str] = f"🔧 ربات موقتاً در حالت نگه{Z}داری است."
+TRASH_EMPTY: Final[str] = f"🗑 «حذف{Z}شده{Z}ها» خالی است."
+STORAGE_OFF: Final[str] = f"ذخیره{Z}سازی تصاویر در این ربات فعال نیست."
+
+
+def trash_title(count: int, shown: int) -> str:
+    more = f" ({shown} مورد اخیر نمایش داده می{Z}شود)" if shown < count else ""
+    return (
+        f"🗑 حذف{Z}شده{Z}ها: {count} مورد{more}\n"
+        f"هر مورد پس از 30 روز خودکار برای همیشه حذف می{Z}شود."
+    )
+
+
+def trash_item(*, index: int, deleted_day: str, days_left: int, size_kb: int) -> str:
+    return (
+        f"{index}. حذف{Z}شده در {deleted_day} — {days_left} روز تا حذف دائمی — {size_kb} کیلوبایت"
+    )
 
 
 def error(code: ErrorCode, correlation_id: str | None) -> str:

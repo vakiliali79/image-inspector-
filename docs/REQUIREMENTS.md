@@ -138,6 +138,12 @@ Each check produces: `name`, `severity` (none/low/medium/high), `region` (whole 
 
 ### 1.8 Approved capabilities for P7–P15 (2026-12-09; not yet implemented)
 
+> **P7 status (2026-12-09):** FR-STO-01, FR-STO-02, FR-STO-03 and the pass-1 part of
+> FR-COST-02 are implemented on the development branch and tested
+> ([phases/PHASE_7.md](phases/PHASE_7.md)); **not accepted and not deployed**. Storage is
+> off by default and refused in production until P15. The owner's manual acceptance and
+> closure step C are still open.
+
 Short statements only. The authoritative definitions are in the architecture plan ("CP") and
 the phases in [phases/DELIVERY_PLAN.md](phases/DELIVERY_PLAN.md).
 

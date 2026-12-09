@@ -110,6 +110,9 @@ class VisionError(InspectorError):
     """A DeepSeek vision request failed. ``code`` says why; the message never contains
     the API key, the image, the response body or any extracted text."""
 
-    def __init__(self, code: ErrorCode) -> None:
+    def __init__(self, code: ErrorCode, attempts: tuple[object, ...] = ()) -> None:
         super().__init__("vision analysis failed")
         self.code = code
+        # Per-attempt token usage (vision.client.AttemptUsage), recorded even on failure
+        # (Plan §9.1). Counts only; never content.
+        self.attempts = attempts

@@ -1,0 +1,98 @@
+"""Settings of the key-holder process (and the restore tool's KMS access).
+
+Separate from the bot's settings on purpose: the KMS credential exists only here, and the
+bot never reads it. Environment separation (DELIVERY_PLAN P7): the test profile requires
+test credentials (prefix ``test-``), the production profile refuses them, and production
+refuses the KMS emulator — no production KMS adapter exists before P15, so the key holder
+cannot start in production in this phase.
+"""
+
+import os
+from pathlib import Path
+from typing import Annotated, Literal, Self
+
+from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+from image_inspector.config import TEST_SECRET_PREFIX
+from image_inspector.epochs import parse_roll_time
+from image_inspector.errors import ConfigError
+
+UidSet = Annotated[frozenset[int], NoDecode]
+
+
+class KeyHolderSettings(BaseSettings):
+    model_config = SettingsConfigDict(
+        case_sensitive=False, extra="ignore", hide_input_in_errors=True, frozen=True
+    )
+
+    app_env: Literal["development", "test", "production"] = "development"
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
+    log_format: Literal["json", "console"] = "json"
+    data_dir: Path
+    keyholder_socket: Path
+    keyholder_allowed_uids: UidSet = frozenset()
+    kms_backend: Literal["emulator"] = "emulator"
+    kms_emulator_socket: Path | None = None
+    kms_credential: SecretStr
+    kms_timeout_seconds: float = Field(default=5.0, ge=0.5, le=60.0)
+    roll_time_utc: str = "00:00"
+    # Daily recycling of the key holder (Plan §7.3); hourly retries after a failure.
+    keyholder_recycle_seconds: int = Field(default=86_400, ge=60, le=86_400)
+    keyholder_handover_retry_seconds: int = Field(default=3_600, ge=10, le=3_600)
+
+    @field_validator("keyholder_allowed_uids", mode="before")
+    @classmethod
+    def _parse_uids(cls, value: object) -> object:
+        if isinstance(value, str):
+            parts = [p.strip() for p in value.split(",") if p.strip()]
+            if not all(p.isascii() and p.isdigit() for p in parts):
+                raise ValueError("must be a comma-separated list of numeric user IDs")
+            return frozenset(int(p) for p in parts)
+        return value
+
+    @field_validator("roll_time_utc")
+    @classmethod
+    def _check_roll_time(cls, value: str) -> str:
+        parse_roll_time(value)
+        return value
+
+    @field_validator("kms_credential")
+    @classmethod
+    def _check_credential(cls, value: SecretStr) -> SecretStr:
+        if len(value.get_secret_value()) < 16:
+            raise ValueError("KMS_CREDENTIAL must be at least 16 characters")
+        return value
+
+    @model_validator(mode="after")
+    def _check_profile(self) -> Self:
+        cred = self.kms_credential.get_secret_value()
+        if self.app_env == "test" and not cred.startswith(TEST_SECRET_PREFIX):
+            raise ValueError("the test profile refuses non-test KMS credentials")
+        if self.app_env != "test" and cred.startswith(TEST_SECRET_PREFIX):
+            raise ValueError(f"the {self.app_env} profile refuses test KMS credentials")
+        if self.app_env == "production" and self.kms_backend == "emulator":
+            raise ValueError("the production profile refuses the KMS emulator")
+        if self.kms_backend == "emulator" and self.kms_emulator_socket is None:
+            raise ValueError("KMS_EMULATOR_SOCKET is required for the emulator backend")
+        return self
+
+    @property
+    def roll_offset(self) -> float:
+        return parse_roll_time(self.roll_time_utc)
+
+    @property
+    def allowed_uids(self) -> frozenset[int]:
+        return self.keyholder_allowed_uids or frozenset({os.geteuid()})
+
+
+def load_keyholder_settings() -> KeyHolderSettings:
+    try:
+        return KeyHolderSettings()
+    except ValidationError as exc:
+        problems = tuple(
+            f"{'.'.join(str(p) for p in e['loc']).upper() or 'SETTINGS'}: "
+            + str(e["msg"]).removeprefix("Value error, ")
+            for e in exc.errors(include_input=False)
+        )
+        raise ConfigError("key-holder configuration is invalid", problems) from None

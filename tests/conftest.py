@@ -12,7 +12,10 @@ from image_inspector import logging_setup
 
 # Fake values with the right shape. They are not real credentials.
 FAKE_BOT_TOKEN = "987654321:AAFakeTokenForTestsOnly_abcdefghijk"
-FAKE_PSEUDONYM_KEY = "test-pseudonym-key-0123456789abcdefghijklmnop"
+# Development-profile key; the test profile requires (and every other profile refuses)
+# secrets with the "test-" prefix (P7 profile separation).
+FAKE_PSEUDONYM_KEY = "dev-pseudonym-key-0123456789abcdefghijklmnopq"
+FAKE_TEST_PSEUDONYM_KEY = "test-pseudonym-key-0123456789abcdefghijklmnop"
 
 SETTING_ENV_NAMES = (
     "APP_ENV",
@@ -49,6 +52,14 @@ SETTING_ENV_NAMES = (
     "DEEPSEEK_MAX_TOKENS",
     "VISION_MAX_SIDE",
     "VISION_JPEG_QUALITY",
+    "STORAGE_ENABLED",
+    "KEYHOLDER_SOCKET",
+    "BACKUP_DIR",
+    "OFFSITE_DIR",
+    "ROLL_TIME_UTC",
+    "USER_STORAGE_QUOTA_BYTES",
+    "KMS_CREDENTIAL",
+    "II_TEST_CLOCK_FILE",
 )
 
 

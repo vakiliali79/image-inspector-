@@ -154,9 +154,11 @@ The removed module `vision/schema.py` provided local digit normalisation and the
   pass-1 text, a 30-day Recently Deleted, immediate delete-all, and backups that expire within
   7 days and cannot restore deleted content. `/help` is updated in the same change. See
   [CATEGORIZATION_PLAN.md](CATEGORIZATION_PLAN.md) §7–§8.
-- **Known gap for Phase 7:** the parser currently returns the answer trimmed
-  (`text.strip()`). That is harmless while nothing is stored, but Phase 7 must store the
-  untrimmed `content` and keep trimming in the presentation layer.
+- **Known gap for Phase 7 — closed in P7 (pending acceptance):** the parser now keeps the
+  answer exactly as received; trimming happens only in the presentation layer, and the
+  stored pass-1 text is byte-exact (tests in `tests/test_secure_storage.py`,
+  `tests/test_vision.py`). Storage stays off unless `STORAGE_ENABLED=true`, which
+  production refuses until P15. See [PHASE_7.md](PHASE_7.md).
 
 ## 6. Configuration and deployment
 

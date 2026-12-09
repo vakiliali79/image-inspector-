@@ -50,7 +50,8 @@ PERSIAN = "این تصویر یک رسید بانکی است.\nمبلغ: ۲۱٬�
 
 def test_plain_persian_text_is_accepted_as_is() -> None:
     result, prompt, completion = vc.parse_response(b"\n\n" + _reply("  " + PERSIAN + "\n"))
-    assert result == vc.VisionResult(PERSIAN, truncated=False)
+    # Byte-exact (Plan §3.3): surrounding whitespace is kept; presentation trims it.
+    assert result == vc.VisionResult("  " + PERSIAN + "\n", truncated=False)
     assert (prompt, completion) == (900, 300)
 
 

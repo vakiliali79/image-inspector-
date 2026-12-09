@@ -44,11 +44,15 @@ def clean(text: str) -> str:
     return text.translate(_BIDI_CONTROLS)
 
 
-def render_lines(result: VisionResult) -> list[Line]:
+def render_lines(result: VisionResult, usage: list[str] | None = None) -> list[Line]:
     lines = [Line(TITLE, "heading"), Line("")]
-    lines += [Line(clean(row).rstrip(), "raw") for row in result.text.splitlines()]
+    # The stored pass-1 text is byte-exact (Plan §3.3); trimming is presentation only.
+    lines += [Line(clean(row).rstrip(), "raw") for row in result.text.strip().splitlines()]
     if result.truncated:
         lines += [Line(""), Line(TRUNCATED)]
+    if usage:
+        # Per-request usage block (Plan §9.4, Q4); our own fixed text, never model output.
+        lines += [Line("")] + [Line(text) for text in usage]
     lines += [Line(""), Line(DISCLAIMER)]
     return lines
 
@@ -60,9 +64,9 @@ class Rendered:
     txt_reason: Literal["none", "long", "requested"]
 
 
-def render(result: VisionResult, *, attach_txt: bool) -> Rendered:
+def render(result: VisionResult, *, attach_txt: bool, usage: list[str] | None = None) -> Rendered:
     """HTML messages (each within Telegram's limit) and an optional .txt attachment."""
-    lines = render_lines(result)
+    lines = render_lines(result, usage)
     messages = split_messages(lines)
     reason: Literal["none", "long", "requested"] = "requested" if attach_txt else "none"
     if len(messages) > MAX_MESSAGES:
