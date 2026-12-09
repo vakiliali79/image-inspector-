@@ -1,5 +1,13 @@
 # Image Inspector — Risk Register
 
+> **Superseded in part (2026-12-09): DeepSeek migration.** The local OCR system (Tesseract,
+> image-quality analysis, rule-based classification, the OCR report) is **retired** and has been
+> removed from the code. Every image is now analysed by the external DeepSeek vision API
+> (`deepseek-flash`), with no OCR and no fallback. Wherever this document describes local-only
+> processing, "no paid AI APIs", OCR engines, OCR models or OCR settings, that text is
+> history only. The current design is in
+> [phases/DEEPSEEK_MIGRATION.md](phases/DEEPSEEK_MIGRATION.md).
+
 Status: Phase 0 (revision 3).
 Scales: Likelihood (L) and Impact (I) are rated 1-5. Score = L × I. Owner is "dev" (development) or "PO" (product owner) unless stated.
 
@@ -42,3 +50,34 @@ Scales: Likelihood (L) and Impact (I) are rated 1-5. Score = L × I. Owner is "d
 - Very small, decorative, curved or handwritten text may be missed or misread.
 - Image categories are broad guesses from rules (and, if enabled, a local model). The bot does not "understand" the image.
 - Quality findings are estimates from signal measurements and can be wrong on artistic or unusual images.
+
+## Planned risks for the inserted phases (2026-12-09)
+
+These apply once the corresponding phase is implemented. Details and mitigations:
+[phases/CATEGORIZATION_PLAN.md](phases/CATEGORIZATION_PLAN.md) and [phases/DELIVERY_PLAN.md](phases/DELIVERY_PLAN.md). Phase numbers follow revision 4 (P7–P15). This table is the authoritative list of these risks.
+
+| ID | Risk | Main mitigation | Phase |
+|---|---|---|---|
+| R-31 | Breach of stored financial data and images (database, blobs or backups copied). | Envelope encryption with AAD, master key outside the data volume and backups, encrypted backups, least-privilege processes, no public URLs. | 7, 11 |
+| R-32 | Loss of the KMS account or its current key versions makes all history unreadable. | KMS durability guarantees, owner's KMS account recovery, KMS-side protection of current versions, alerts on unexpected destruction, restore drills. | 7, 14, 15 |
+| R-33 | Cross-user access (IDOR) through the API or exports. | Composite foreign keys, scoped repository layer, random IDs, 404 for foreign IDs, IDOR suites. | 7, 11, 12, 14 |
+| R-34 | Pass 2 or a user edit silently changes financial values. | Prompt rules, deterministic checks, immutable pass 1, AI version 1 kept permanently, AI and user values shown separately. | 9, 10 |
+| R-35 | Labels, reviews or exports taken as proof (for example "incoming transfer", "reviewed"). | Descriptive wording, disclaimers, no operational routes or services, allow-list tests. | 9–13 |
+| R-36 | Cost growth from two passes and retries; storage growth from originals. | Per-pass and per-attempt usage, limits and ceilings, quotas, measurement in P14. | 7, 8, 9, 14 |
+| R-37 | Attack surface of the public HTTPS endpoint. | `initData` validation, sessions, rate limits, strict CSP, reverse proxy, one authorised port. | 11, 15 |
+| R-38 | Purged data persists in rotating backups or as physical residue (SSD wear-levelling, snapshots). | Cryptographic erasure, not overwriting: backup sets deleted and verified within 7 days; backup sets deleted at 6 days; residue undecryptable within 7 days through provider-enforced destruction of epoch-key versions fixed at creation (24-hour KMS delay included), independent of master-key rotation and of this service's availability; no application or admin path reads backups (CP §8.0). | 7 |
+| R-39 | A restore resurrects permanently deleted content. | Deletion ledger kept outside the database, in two locations and in every backup; applied by the restore tool and at every start; fail closed without it; tested. | 7 |
+| R-40 | Stored original metadata (GPS, device) leaks. | Metadata exists only inside the encrypted original; never extracted, logged or served; derivatives stripped; scan tests. | 7, 10 |
+| R-41 | The vendored Telegram WebApp script is outdated or tampered with. | Pinned SHA-256 test; documented source, licence, review; monthly update check. | 11 |
+| R-42 | The KMS provider fails to enforce a destruction it accepted (the one case the 7-day guarantee cannot cover, CP §8.9 F6). | KMS chosen against documented requirements (provider-enforced destruction times, ≤ 24-hour delay, destruction state reporting); daily verification; alerts and repeated requests; promise worded as conditional on the provider. G1 and G2 unaffected. | 7, 15 |
+| R-43 | Deletion ledger lost, truncated or tampered with. | MAC chain, head recorded in the database, two locations plus a copy per backup, fail closed (CP §8.2). | 7 |
+| R-44 | Exported files leak after download (outside our control). | Explicit warnings, masked identifiers by default, cleaned images by default, originals only after a metadata warning and confirmation. | 12 |
+| R-45 | Export download link leaked or replayed. | Single-use links valid for 10 minutes bound to the account, never logged, `no-store`. | 12 |
+| R-46 | One user or a burst overloads the VPS or the provider. | Fair queue, per-user and global limits, back-pressure, circuit breaker, load tests. | 8, 14 |
+| R-47 | Duplicate provider charges from redelivered updates, retries or timeouts. | Idempotency keys, duplicate-image prompt, no automatic retry after a read timeout, per-attempt usage. | 8 |
+| R-48 | A crash or queue failure corrupts or loses completed results. | Single-transaction persistence, immutability triggers, start-up recovery, crash tests. | 8 |
+| R-49 | CSV formula injection when exports are opened in spreadsheets. | Formula neutralisation in CSV only; JSON exact; documented in the manifest. | 12 |
+| R-50 | Glassmorphism too slow on typical Android devices in Telegram's browser. | Performance budget, limited blur layers, fallback without blur, measurements on the owner's device. | 13, 14 |
+| R-51 | Loss of KMS access for longer than the 5-day pre-provisioned pool — or any key-holder restart or server reboot during a KMS outage, which loses the in-memory keys at once — makes stored history unavailable, and unreadable when the current version's fixed destruction time arrives (deadline preserved, availability lost; CP §8.9 F2–F4). | Pre-provisioning of 5 epochs; daily in-memory hand-over instead of restarts; alerts from the first failed top-up and escalation at 5 days; owner's KMS account recovery; restore drills. | 7, 14, 15 |
+| R-52 | Plaintext keys in process memory are extracted (core dump, swap, debugger, another process) or outlive the deletion deadline in a long-running process or cache. | Single key-holder process with peer-checked socket and no export operation; core dumps disabled, non-dumpable, swap off or encrypted; daily hand-over and process recycling; hard lifetime limits with watchdogs and refusal of expired keys; tests AC-K2, AC-K4–AC-K6 (CP §7.3, §8.7). A compromised running host remains out of scope. | 7, 14, 15 |
+| R-53 | The daily roll fails repeatedly or is interrupted, or a restore re-wraps data before applying tombstones: history could become unreadable, or a purged key could be wrapped under a newer epoch. | Single-transaction re-wrap; the previous epoch key is retired only after the key holder reads the committed state; retries every 15 minutes with alerts and escalation; invariant and repair check; restore applies tombstones before re-keying; tests AC-K7–AC-K11 (CP §7.3, §8.6, §8.9 F10). | 7, 14 |

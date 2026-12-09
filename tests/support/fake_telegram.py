@@ -11,6 +11,7 @@ from aiogram.client.session.base import BaseSession
 from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
 from aiogram.methods import (
     AnswerCallbackQuery,
+    EditMessageReplyMarkup,
     EditMessageText,
     GetFile,
     SendChatAction,
@@ -71,7 +72,7 @@ class FakeSession(BaseSession):
                 chat=Chat(id=int(method.chat_id or 0), type="private"),
                 text=method.text,
             ).as_(bot)
-        if isinstance(method, AnswerCallbackQuery | SendChatAction):
+        if isinstance(method, AnswerCallbackQuery | SendChatAction | EditMessageReplyMarkup):
             return True
         if isinstance(method, SendDocument):
             document = method.document

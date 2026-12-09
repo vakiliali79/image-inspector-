@@ -3,7 +3,7 @@
 
 PYTHON ?= python3.12
 UV ?= uv
-IMAGE ?= image-inspector:phase3
+IMAGE ?= image-inspector:deepseek
 
 .PHONY: help sync lock lock-check lint format typecheck test check run self-check docker-build docker-test docker-run compose-config clean
 

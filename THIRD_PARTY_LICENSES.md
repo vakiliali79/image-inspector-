@@ -1,6 +1,6 @@
 # Third-Party Licences
 
-Inventory as of Phase 3 (2026-12-08; first written in Phase 1 on 2026-12-07). Versions are the exact pins in `uv.lock`,
+Inventory as of Phase 7 (2026-12-09; Phase 3 on 2026-12-08; first written in Phase 1 on 2026-12-07). Versions are the exact pins in `uv.lock`,
 `requirements.lock` (runtime) and `requirements-dev.lock` (development). Licences are taken
 from each installed distribution's own package metadata (`License-Expression`, `License`
 or licence classifier), cross-checked against its bundled licence file name. Source for
@@ -8,9 +8,20 @@ every Python package: the Python Package Index, `https://pypi.org/project/<name>
 Installs are hash-verified (`--require-hashes` in Docker, `uv.lock` hashes locally).
 
 Phase 2 adds the Telegram framework (aiogram and its HTTP stack) and Pillow (image
-decoding and sanitisation). Phase 3 adds the OCR engine (Tesseract and Leptonica, built
-from source in the Docker image, no new Python package) and three model files; see
-"OCR engine and models" below. No ML framework is included.
+decoding and sanitisation). **DeepSeek migration (2026-12-09):** the OCR engine
+(Tesseract, Leptonica) and its model files are no longer built or shipped; the sections on
+them below are kept as history. `aiohttp` is now also a direct dependency (the DeepSeek
+API client). No ML framework and no model file is included.
+
+External service (not a shipped component): the **DeepSeek API** (`deepseek-flash`, https://api.deepseek.com)
+processes every image under DeepSeek's own terms of service. Its API guides state no data
+retention or training policy; the owner must review DeepSeek's terms and privacy policy.
+
+**Phase 7 (2026-12-09):** `cryptography` added for encryption at rest, with `cffi` and
+`pycparser`; `pip-audit` added as a development tool with its dependencies. Licences read
+from each distribution's metadata; all are on or compatible with the NFR-LIC-02 list
+(MIT-0 is MIT without the attribution condition; PSF-2.0 as below). The `cryptography`
+wheel bundles a statically linked OpenSSL 3 (Apache-2.0). No GPL/AGPL component.
 
 ## Runtime dependencies (shipped in the Docker runtime image)
 
@@ -25,7 +36,7 @@ from source in the Docker image, no new Python package) and three model files; s
 | python-dotenv | 1.2.4 | BSD-3-Clause | pydantic-settings (the application does not load `.env` files itself) |
 | aiogram | 3.34.0 | MIT | direct (Phase 2: Telegram Bot API framework) |
 | pillow | 13.0.0 | MIT-CMU (an HPND-style permissive licence) | direct (Phase 2: image decoding; bundled native libraries below) |
-| aiohttp | 3.14.5 | Apache-2.0 AND MIT (vendored llhttp parser: MIT) | aiogram |
+| aiohttp | 3.14.5 | Apache-2.0 AND MIT (vendored llhttp parser: MIT) | direct (DeepSeek API client) and aiogram |
 | aiofiles | 25.1.0 | Apache-2.0 | aiogram |
 | aiohappyeyeballs | 2.7.1 | PSF-2.0 | aiohttp |
 | aiosignal | 1.4.0 | Apache-2.0 | aiohttp |
@@ -37,6 +48,9 @@ from source in the Docker image, no new Python package) and three model files; s
 | idna | 3.21 | BSD-3-Clause | yarl |
 | magic-filter | 1.0.12 | MIT | aiogram |
 | certifi | 2026.11.20 | **MPL-2.0** | aiogram (CA bundle for HTTPS to the Telegram Bot API) |
+| cryptography | 51.0.1 | Apache-2.0 OR BSD-3-Clause | direct (Phase 7: AES-256-GCM, HMAC; used under Apache-2.0) |
+| cffi | 2.1.1 | MIT-0 | cryptography |
+| pycparser | 3.12 | BSD-3-Clause | cffi |
 
 ### Licences outside the NFR-LIC-02 list
 
@@ -83,6 +97,29 @@ compiled into the wheel was **not verified** beyond reading that file.
 | Package | Version | Licence | Purpose |
 |---|---|---|---|
 | pytest | 9.2.0 | MIT | test runner |
+| pip-audit | 2.10.1 | Apache-2.0 | dependency vulnerability audit (Phase 7) |
+| boolean-py | 5.0 | BSD-2-Clause | pip-audit (via license-expression) |
+| cachecontrol | 0.15.0 | Apache-2.0 | pip-audit |
+| charset-normalizer | 3.5.3 | MIT | requests |
+| cyclonedx-python-lib | 9.1.0 | Apache-2.0 | pip-audit |
+| defusedxml | 0.7.1 | PSF-2.0 | cyclonedx-python-lib |
+| filelock | 4.4.1 | MIT | cachecontrol |
+| license-expression | 30.4.4 | Apache-2.0 | cyclonedx-python-lib |
+| markdown-it-py | 4.3.0 | MIT | rich |
+| mdurl | 0.1.2 | MIT | markdown-it-py |
+| msgpack | 1.2.4 | Apache-2.0 | cachecontrol |
+| packageurl-python | 0.17.6 | MIT | cyclonedx-python-lib |
+| pip | 26.3 | MIT | pip-api |
+| pip-api | 0.0.35 | Apache-2.0 | pip-audit |
+| pip-requirements-parser | 32.0.1 | MIT | pip-audit |
+| platformdirs | 4.14.10 | MIT | pip-audit |
+| py-serializable | 2.2.0 | Apache-2.0 | cyclonedx-python-lib |
+| pyparsing | 3.3.3 | MIT | pip-requirements-parser |
+| requests | 2.34.2 | Apache-2.0 | pip-audit |
+| rich | 15.0.0 | MIT | pip-audit |
+| tomli | 2.5.0 | MIT | pip-audit |
+| tomli-w | 1.2.0 | MIT | pip-audit |
+| urllib3 | 2.8.0 | MIT | requests |
 | pytest-cov | 7.1.0 | MIT | coverage plugin |
 | pytest-asyncio | 1.5.0 | Apache-2.0 | asyncio tests (Phase 2) |
 | coverage | 7.18.0 | Apache-2.0 | coverage measurement |
@@ -103,7 +140,7 @@ MPL-2.0 (hypothesis, pathspec) is a file-level copyleft licence. Both packages a
 development tools only: they are used unmodified, are not distributed in the runtime image,
 and are not imported by application code.
 
-## OCR engine and models (Phase 3; shipped in the Docker runtime image)
+## OCR engine and models (Phase 3; RETIRED, no longer shipped)
 
 Every file is listed with its URL, size and SHA-256 in `models/MANIFEST.json`; the Docker
 build fails on any mismatch. Licences were read from the files shipped with each release.
@@ -143,7 +180,7 @@ Ubuntu packages `fonts-vazirmatn`, `fonts-noto-core`, `fonts-dejavu-core`.
 |---|---|---|---|
 | Docker base image `python:3.12-slim-bookworm` | digest `sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64` (CPython 3.12.16 at pull time) | CPython: PSF-2.0; Debian bookworm packages: various free-software licences (see `/usr/share/doc/*/copyright` in the image) | Docker Hub official image `python` |
 
-## OCR runtime candidates: Python 3.12 wheel availability (Phase 1 check; nothing installed)
+## OCR runtime candidates: Python 3.12 wheel availability (Phase 1 check; nothing installed; historical)
 
 Phase 1 acceptance requires checking cp312 wheel availability for the OCR runtime
 candidates. The VPS CPU architecture is **not yet known**, so both x86_64 and aarch64 were

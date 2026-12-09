@@ -23,12 +23,22 @@ from typing import Annotated, Final, Literal, Self
 from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from image_inspector.epochs import parse_roll_time
 from image_inspector.errors import ConfigError
+
+# Secrets of the test profile carry this prefix; every other profile refuses it (P7).
+TEST_SECRET_PREFIX: Final[str] = "test-"  # noqa: S105 - a marker, not a secret
 
 DEFAULT_SECRETS_DIR: Final[Path] = Path("/run/secrets")
 
 _BOT_TOKEN_RE: Final[re.Pattern[str]] = re.compile(r"\d{5,20}:[A-Za-z0-9_-]{30,64}")
 _PLACEHOLDER_PREFIX: Final[str] = "REPLACE"
+# Printable ASCII without spaces; the exact key format is DeepSeek's and not assumed.
+_DEEPSEEK_KEY_RE: Final[re.Pattern[str]] = re.compile(r"[\x21-\x7e]{16,256}")
+_BASE_URL_RE: Final[re.Pattern[str]] = re.compile(
+    r"https://[A-Za-z0-9.-]+(:\d{1,5})?(/[A-Za-z0-9._~/-]*)?"
+)
+_MODEL_RE: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,63}")
 MIN_PSEUDONYM_KEY_BYTES: Final[int] = 32
 MIN_PSEUDONYM_KEY_DISTINCT_CHARS: Final[int] = 8
 
@@ -136,34 +146,36 @@ class Settings(BaseSettings):
     # Persistent storage (SQLite) and retention (ARCHITECTURE §5.2).
     data_dir: Path = Field(default_factory=_default_data_dir)
     events_retention_days: int = Field(default=30, ge=1, le=365)
-    usage_retention_days: int = Field(default=90, ge=1, le=730)
+    # Per-user daily aggregates survive single-image purges for up to 400 days (Plan §8.8).
+    usage_retention_days: int = Field(default=400, ge=1, le=730)
     settings_inactive_days: int = Field(default=365, ge=1, le=3_650)
     global_stats_retention_days: int = Field(default=365, ge=1, le=3_650)
 
-    # OCR (Phase 3, docs/phases/PHASE_3.md). The library and models are installed in the
-    # image under /opt/tesseract by the Dockerfile; workers load them before READY.
-    ocr_enabled: bool = True
-    ocr_tesseract_lib: Path = Path("/opt/tesseract/lib/libtesseract.so.5")
-    ocr_tessdata_dir: Path = Path("/opt/tesseract/tessdata")
-    ocr_max_side: int = Field(default=2560, ge=1024, le=8192)
-    ocr_target_line_height: int = Field(default=48, ge=24, le=96)
-    ocr_orientation: bool = True
-    ocr_combine: bool = True
-    ocr_check_missed_text: bool = True
-    ocr_confident_threshold: float = Field(default=0.85, gt=0.0, le=1.0)
-    ocr_unreadable_threshold: float = Field(default=0.60, ge=0.0, lt=1.0)
-    # Normalisation rules N2-N5 (N1, digits to ASCII, is always applied).
-    ocr_norm_separators: bool = True
-    ocr_norm_percent: bool = True
-    ocr_norm_yeh_kaf: bool = False
-    ocr_norm_strip_marks: bool = True
-    # Image quality analysis (Phase 4, docs/phases/PHASE_4.md). Runs in the OCR worker after
-    # recognition; needs OCR_ENABLED. Assessment only: it never blocks or approves anything.
-    quality_enabled: bool = True
-    # Image classification (Phase 5, docs/phases/PHASE_5.md). Runs in the OCR worker after
-    # quality analysis; needs OCR_ENABLED. Advisory only: it never blocks, approves or
-    # creates anything.
-    classification_enabled: bool = True
+    # DeepSeek vision API (docs/phases/DEEPSEEK_MIGRATION.md). Every accepted image is
+    # sent to this one model; there is no OCR and no other provider. The key is optional
+    # so that the bot can start and answer "not configured" until it is set.
+    deepseek_api_key: SecretStr | None = None
+    deepseek_base_url: str = "https://api.deepseek.com"
+    deepseek_model: str = "deepseek-flash"
+    deepseek_timeout_seconds: int = Field(default=180, ge=10, le=600)
+    deepseek_max_tokens: int = Field(default=4096, ge=512, le=16_384)
+    # Prepared image sent to the API: longest side (DeepSeek allows 8192 px) and JPEG
+    # quality. The original resolution is kept when it is within the limit.
+    vision_max_side: int = Field(default=4096, ge=1024, le=8192)
+    vision_jpeg_quality: int = Field(default=92, ge=60, le=95)
+
+    # Secure storage (P7; Plan §7-§8). Off by default: the bot then keeps its earlier
+    # behaviour and stores no image or text. Enabling it needs a running key holder
+    # (python -m image_inspector.keyholder). Production cannot enable it before the P15
+    # deployment work (docs/phases/PHASE_7.md, P7-2).
+    storage_enabled: bool = False
+    keyholder_socket: Path | None = None
+    backup_dir: Path | None = None
+    offsite_dir: Path | None = None
+    roll_time_utc: str = "00:00"
+    user_storage_quota_bytes: int = Field(default=2 * 1024**3, ge=1024**2, le=1024**4)
+    # Only present to be refused: the bot never holds the KMS credential (Plan §7.3).
+    kms_credential: SecretStr | None = None
 
     @field_validator("allowed_user_ids", "admin_user_ids", mode="before")
     @classmethod
@@ -216,6 +228,40 @@ class Settings(BaseSettings):
             raise ValueError("PSEUDONYM_KEY has too little variety; generate a random key")
         return value
 
+    @field_validator("deepseek_api_key", mode="before")
+    @classmethod
+    def _empty_key_is_none(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("deepseek_api_key")
+    @classmethod
+    def _check_deepseek_key(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None:
+            return None
+        raw = value.get_secret_value()
+        if raw.startswith(_PLACEHOLDER_PREFIX):
+            raise ValueError("DEEPSEEK_API_KEY is still the placeholder from .env.example")
+        if not _DEEPSEEK_KEY_RE.fullmatch(raw):
+            raise ValueError("DEEPSEEK_API_KEY has an unexpected format")
+        return value
+
+    @field_validator("deepseek_base_url")
+    @classmethod
+    def _check_base_url(cls, value: str) -> str:
+        value = value.strip().rstrip("/")
+        if not _BASE_URL_RE.fullmatch(value):
+            raise ValueError("DEEPSEEK_BASE_URL must be an https:// URL without credentials")
+        return value
+
+    @field_validator("deepseek_model")
+    @classmethod
+    def _check_model(cls, value: str) -> str:
+        if not _MODEL_RE.fullmatch(value):
+            raise ValueError("DEEPSEEK_MODEL is not a valid model identifier")
+        return value
+
     @field_validator("temp_root")
     @classmethod
     def _check_temp_root(cls, value: Path) -> Path:
@@ -225,6 +271,46 @@ class Settings(BaseSettings):
     @classmethod
     def _check_data_dir(cls, value: Path) -> Path:
         return _check_dedicated_dir(value, "DATA_DIR")
+
+    @field_validator("roll_time_utc")
+    @classmethod
+    def _check_roll_time(cls, value: str) -> str:
+        parse_roll_time(value)
+        return value
+
+    @model_validator(mode="after")
+    def _check_storage(self) -> Self:
+        pseudonym = self.pseudonym_key.get_secret_value()
+        # Development, test and production use separate secrets (Plan §7.3; P7).
+        if self.app_env == "test" and not pseudonym.startswith(TEST_SECRET_PREFIX):
+            raise ValueError("the test profile refuses a non-test PSEUDONYM_KEY")
+        if self.app_env != "test" and pseudonym.startswith(TEST_SECRET_PREFIX):
+            raise ValueError(f"the {self.app_env} profile refuses a test PSEUDONYM_KEY")
+        if self.kms_credential is not None:
+            raise ValueError("KMS_CREDENTIAL must not be given to the bot (key holder only)")
+        if not self.storage_enabled:
+            return self
+        if self.app_env == "production":
+            raise ValueError("STORAGE_ENABLED is not available in production before P15")
+        if self.keyholder_socket is None or self.backup_dir is None:
+            raise ValueError("STORAGE_ENABLED needs KEYHOLDER_SOCKET and BACKUP_DIR")
+        for name, path in (("BACKUP_DIR", self.backup_dir), ("OFFSITE_DIR", self.offsite_dir)):
+            if path is None:
+                continue
+            _check_dedicated_dir(path, name)
+            if (
+                path == self.data_dir
+                or path.is_relative_to(self.data_dir)
+                or (self.data_dir.is_relative_to(path))
+            ):
+                raise ValueError(f"{name} must be separate from DATA_DIR")
+            if path.is_relative_to(self.temp_root):
+                raise ValueError(f"{name} must not be inside TEMP_ROOT")
+        return self
+
+    @property
+    def roll_offset(self) -> float:
+        return parse_roll_time(self.roll_time_utc)
 
     @model_validator(mode="after")
     def _check_combinations(self) -> Self:
@@ -246,29 +332,16 @@ class Settings(BaseSettings):
             raise ValueError("DATA_DIR must not be TEMP_ROOT or inside it (temp files are swept)")
         if self.temp_root.is_relative_to(self.data_dir):
             raise ValueError("TEMP_ROOT must not be inside DATA_DIR")
-        if self.ocr_unreadable_threshold >= self.ocr_confident_threshold:
-            raise ValueError("OCR_UNREADABLE_THRESHOLD must be lower than OCR_CONFIDENT_THRESHOLD")
+        if self.deepseek_api_key is not None and self.deepseek_api_key.get_secret_value() in (
+            self.bot_token.get_secret_value(),
+            self.pseudonym_key.get_secret_value(),
+        ):
+            raise ValueError("DEEPSEEK_API_KEY must differ from BOT_TOKEN and PSEUDONYM_KEY")
         return self
 
-    def ocr_options(self) -> dict[str, object]:
-        """JSON-primitive options for the OCR pipeline's ``load`` (pipeline/ocr_pipeline.py)."""
-        return {
-            "tesseract_lib": str(self.ocr_tesseract_lib),
-            "tessdata_dir": str(self.ocr_tessdata_dir),
-            "max_side": self.ocr_max_side,
-            "target_line_height": self.ocr_target_line_height,
-            "orientation": self.ocr_orientation,
-            "combine": self.ocr_combine,
-            "check_missed_text": self.ocr_check_missed_text,
-            "tier_confident": float(self.ocr_confident_threshold),
-            "tier_unreadable": float(self.ocr_unreadable_threshold),
-            "n2_separators": self.ocr_norm_separators,
-            "n3_percent": self.ocr_norm_percent,
-            "n4_yeh_kaf": self.ocr_norm_yeh_kaf,
-            "n5_strip_marks": self.ocr_norm_strip_marks,
-            "quality_enabled": self.quality_enabled,
-            "classification_enabled": self.classification_enabled,
-        }
+    def prep_options(self) -> dict[str, object]:
+        """JSON-primitive options for the worker's image preparation (pipeline/vision_prep.py)."""
+        return {"max_side": self.vision_max_side, "jpeg_quality": self.vision_jpeg_quality}
 
     @property
     def max_file_size_bytes(self) -> int:
@@ -299,11 +372,16 @@ class Settings(BaseSettings):
             "rate_limit_per_minute": self.rate_limit_per_minute,
             "worker_max_jobs": self.worker_max_jobs,
             "worker_rss_limit_mb": self.worker_rss_limit_mb,
-            "ocr_enabled": self.ocr_enabled,
-            "quality_enabled": self.quality_enabled and self.ocr_enabled,
-            "classification_enabled": self.classification_enabled and self.ocr_enabled,
-            "ocr_target_line_height": self.ocr_target_line_height,
+            # Whether a key is present, never the key; the model and host are fixed
+            # identifiers from configuration, logged as "is the documented default".
+            "deepseek_api_key_configured": self.deepseek_api_key is not None,
+            "deepseek_model_default": self.deepseek_model == "deepseek-flash",
+            "deepseek_base_url_default": self.deepseek_base_url == "https://api.deepseek.com",
+            "deepseek_timeout_seconds": self.deepseek_timeout_seconds,
+            "vision_max_side": self.vision_max_side,
             # Counts only: raw Telegram IDs are never logged.
+            "storage_enabled": self.storage_enabled,
+            "user_storage_quota_bytes": self.user_storage_quota_bytes,
             "allowed_user_count": len(self.allowed_user_ids),
             "admin_user_count": len(self.admin_user_ids),
             "access_mode": "allow_list" if self.allowed_user_ids else "public",

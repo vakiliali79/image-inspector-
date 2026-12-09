@@ -1,5 +1,9 @@
 # Phase 3 — Persian and English OCR: Implementation Notes
 
+> **RETIRED (2026-12-09).** This document describes the local OCR system, which was removed
+> by the DeepSeek migration ([DEEPSEEK_MIGRATION.md](DEEPSEEK_MIGRATION.md)). It is kept as
+> history only; none of the code, settings or Docker stages it describes exist any more.
+
 Status: implemented on branch `ccr-e53f2e54-nn9xuh`; owner decisions recorded on
 2026-12-08 (§9). One accuracy criterion remains outstanding (exact text, §7). Phase 4
 has **not** been started and needs the owner's explicit approval. Nothing was merged

@@ -13,16 +13,19 @@ import re
 from dataclasses import dataclass
 from typing import Any, Final, Literal
 
-from image_inspector.classify.result import ClassificationResult, ClassificationResultError
 from image_inspector.errors import ErrorCode
-from image_inspector.ocr.result import OcrResult, OcrResultError
-from image_inspector.quality.result import QualityResult, QualityResultError
 
-# Phase 3: a RESULT carries the OCR result (text, boxes, confidences). Its own limits
-# (ocr/result.py: 400 lines, 20000 characters, 400 unreadable regions) keep a legal
-# result under about 1.5 MB of ASCII-escaped JSON; tests/test_protocol.py checks a
-# maximal one fits. The cap bounds what a compromised worker can make the bot read.
-MAX_MESSAGE_BYTES: Final[int] = 4 * 1024 * 1024
+# A RESULT carries image facts only (numbers); the prepared image itself is a file in
+# the job directory (PREPARED_NAME), read by the supervisor with a size cap. The cap
+# bounds what a compromised worker can make the bot read.
+MAX_MESSAGE_BYTES: Final[int] = 64 * 1024
+# The sanitised, re-encoded JPEG the worker writes for the vision API.
+PREPARED_NAME: Final[str] = "prepared.jpg"
+# DeepSeek accepts up to 32 MiB per base64 image; stay well below it.
+MAX_PREPARED_BYTES: Final[int] = 20 * 1024 * 1024
+# The metadata-stripped thumbnail stored with the image (Plan §7.1), made in the worker.
+THUMB_NAME: Final[str] = "thumb.jpg"
+MAX_THUMB_BYTES: Final[int] = 512 * 1024
 _JOB_ID_RE: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{32}")
 _WORKER_ID_RE: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 _MAX_DIMENSION: Final[int] = 1_000_000
@@ -34,7 +37,6 @@ WORKER_ERROR_CODES: Final[frozenset[ErrorCode]] = frozenset(
         ErrorCode.IMAGE_CORRUPT,
         ErrorCode.IMAGE_TOO_LARGE,
         ErrorCode.IMAGE_TOO_SMALL,
-        ErrorCode.OCR_FAILED,
         ErrorCode.INTERNAL,
     }
 )
@@ -46,7 +48,7 @@ class ProtocolError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class ImageMetadata:
-    """Result of the Phase 2 stub pipeline: facts about the image, no content."""
+    """Facts about the decoded image (no content)."""
 
     format: str
     width: int
@@ -108,11 +110,11 @@ class Ready:
 class Result:
     job_id: str
     metadata: ImageMetadata
-    ocr: OcrResult | None = None  # None when OCR is disabled (stub pipeline)
-    # Phase 4: image quality assessment; None when disabled (QUALITY_ENABLED) or stub.
-    quality: QualityResult | None = None
-    # Phase 5: image classification; None when disabled (CLASSIFICATION_ENABLED) or stub.
-    classification: ClassificationResult | None = None
+    # Size in bytes of PREPARED_NAME in the job directory; None when the pipeline wrote
+    # no prepared image (the decode-only stub pipeline used by tests).
+    prepared_bytes: int | None = None
+    # Size in bytes of THUMB_NAME; None when the pipeline wrote no thumbnail.
+    thumb_bytes: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,17 +168,14 @@ def encode_worker_message(msg: WorkerMessage) -> bytes:
     match msg:
         case Ready(worker_id):
             return _dump({"type": "READY", "worker_id": worker_id})
-        case Result(job_id, metadata, ocr, quality, classification):
+        case Result(job_id, metadata, prepared_bytes, thumb_bytes):
             return _dump(
                 {
                     "type": "RESULT",
                     "job_id": job_id,
                     "metadata": metadata.to_json(),
-                    "ocr": None if ocr is None else ocr.to_json(),
-                    "quality": None if quality is None else quality.to_json(),
-                    "classification": (
-                        None if classification is None else classification.to_json()
-                    ),
+                    "prepared_bytes": prepared_bytes,
+                    "thumb_bytes": thumb_bytes,
                 }
             )
         case Error(job_id, code):
@@ -185,7 +184,7 @@ def encode_worker_message(msg: WorkerMessage) -> bytes:
 
 
 _RESULT_KEYS: Final[frozenset[str]] = frozenset(
-    {"type", "job_id", "metadata", "ocr", "quality", "classification"}
+    {"type", "job_id", "metadata", "prepared_bytes", "thumb_bytes"}
 )
 
 
@@ -198,18 +197,14 @@ def decode_worker_message(data: bytes) -> WorkerMessage:
             raise ProtocolError("invalid worker id")
         return Ready(worker_id)
     if kind == "RESULT" and set(obj) == _RESULT_KEYS:
-        ocr = quality = classification = None
-        try:
-            if obj["ocr"] is not None:
-                ocr = OcrResult.from_json(obj["ocr"])
-            if obj["quality"] is not None:
-                quality = QualityResult.from_json(obj["quality"])
-            if obj["classification"] is not None:
-                classification = ClassificationResult.from_json(obj["classification"])
-        except (OcrResultError, QualityResultError, ClassificationResultError):
-            raise ProtocolError("invalid result") from None
+        size = obj["prepared_bytes"]
+        if size is not None and (type(size) is not int or not 1 <= size <= MAX_PREPARED_BYTES):
+            raise ProtocolError("invalid result")
+        thumb = obj["thumb_bytes"]
+        if thumb is not None and (type(thumb) is not int or not 1 <= thumb <= MAX_THUMB_BYTES):
+            raise ProtocolError("invalid result")
         metadata = ImageMetadata.from_json(obj["metadata"])
-        return Result(_job_id(obj["job_id"]), metadata, ocr, quality, classification)
+        return Result(_job_id(obj["job_id"]), metadata, size, thumb)
     if kind == "ERROR" and set(obj) == {"type", "job_id", "code"}:
         code = obj["code"]
         try:

@@ -3,19 +3,19 @@
 * ``python -m image_inspector`` runs the Telegram bot (long polling) until SIGTERM/SIGINT.
 * ``python -m image_inspector --self-check`` validates the configuration, prepares the
   temp root and database, starts the workers, runs one generated test image through the
-  pipeline (with OCR enabled, an image with rendered English text and digits that must
-  be detected), shuts everything down and exits. It never contacts Telegram, so it is
-  used for container smoke tests.
+  image-preparation pipeline (the prepared JPEG must come back), shuts everything down
+  and exits. It never contacts Telegram or DeepSeek, so it is used for container smoke
+  tests. It reports whether a DeepSeek API key is configured, never the key.
 
 Exit codes: 0 = ok, 2 = configuration invalid, 3 = temporary storage error,
-4 = database error, 5 = workers failed to start, 6 = self-check job failed,
-7 = OCR library or model files missing.
+4 = database error, 5 = workers failed to start, 6 = self-check job failed.
 """
 
 import argparse
 import asyncio
 import io
 import logging
+import os
 import sys
 from collections.abc import Sequence
 
@@ -23,7 +23,6 @@ from image_inspector import __version__
 from image_inspector.config import Settings, load_settings
 from image_inspector.errors import (
     ConfigError,
-    OcrUnavailableError,
     StorageError,
     TempStorageError,
     WorkerError,
@@ -48,7 +47,6 @@ EXIT_STORAGE = 3
 EXIT_DATABASE = 4
 EXIT_WORKERS = 5
 EXIT_SELF_CHECK = 6
-EXIT_OCR = 7
 
 # Field schemas mirror the Settings constraints (checked by tests/test_log_schemas.py).
 declare_event(
@@ -70,20 +68,17 @@ declare_event(
     allowed_user_count=IntField(0, 10_000),
     admin_user_count=IntField(0, 10_000),
     access_mode=EnumField({"allow_list", "public"}),
-    ocr_enabled=BoolField(),
-    ocr_target_line_height=IntField(24, 96),
-    quality_enabled=BoolField(),
-    classification_enabled=BoolField(),
+    deepseek_api_key_configured=BoolField(),
+    deepseek_model_default=BoolField(),
+    deepseek_base_url_default=BoolField(),
+    deepseek_timeout_seconds=IntField(10, 600),
+    vision_max_side=IntField(1024, 8192),
+    storage_enabled=BoolField(),
+    user_storage_quota_bytes=IntField(1024**2, 1024**4),
 )
 declare_event("temp_storage_unavailable", error_code=ERROR_CODE_FIELD)
 declare_event("database_unavailable", error_code=ERROR_CODE_FIELD)
 declare_event("workers_unavailable", error_code=ERROR_CODE_FIELD)
-declare_event("ocr_unavailable", error_code=ERROR_CODE_FIELD)
-# Self-check OCR: counts only, never the recognised text.
-declare_event("self_check_ocr", lines=IntField(0, 400), text_detected=BoolField())
-declare_event("self_check_quality", status=EnumField({"ok", "failed"}), issues=IntField(0, 32))
-# Self-check classification: status and decided flag only, never scores or text.
-declare_event("self_check_classification", status=EnumField({"ok", "failed"}), decided=BoolField())
 declare_event("self_check_passed", width=IntField(1, 10_000), height=IntField(1, 10_000))
 declare_event("self_check_failed", error_code=ERROR_CODE_FIELD)
 
@@ -102,7 +97,7 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
 
 async def _self_check(settings: Settings) -> int:
     # Self-check only: the bot process otherwise never decodes images.
-    from PIL import Image, ImageDraw, ImageFont
+    from PIL import Image
 
     from image_inspector.bot.app import start_services, stop_services
     from image_inspector.errors import ErrorCode
@@ -111,14 +106,7 @@ async def _self_check(settings: Settings) -> int:
     try:
         job_dir = services.temp.create_job_dir()
         buffer = io.BytesIO()
-        if settings.ocr_enabled:
-            image = Image.new("RGB", (480, 96), "white")
-            draw = ImageDraw.Draw(image)
-            draw.text(
-                (16, 24), "SELF CHECK 0123456789", fill="black", font=ImageFont.load_default(32)
-            )
-        else:
-            image = Image.new("RGB", (64, 48), (200, 100, 50))
+        image = Image.new("RGB", (64, 48), (200, 100, 50))
         image.save(buffer, format="PNG")
         with services.temp.open_new_file(job_dir, "in.bin") as handle:
             handle.write(buffer.getvalue())
@@ -126,48 +114,11 @@ async def _self_check(settings: Settings) -> int:
     finally:
         await stop_services(services, settings)
     leftovers = [*services.temp.jobs_dir.iterdir(), *services.temp.workers_dir.iterdir()]
-    ocr_missing = settings.ocr_enabled and (outcome.ocr is None or not outcome.ocr.text_detected)
-    quality_wanted = settings.ocr_enabled and settings.quality_enabled
-    quality_missing = quality_wanted and (outcome.quality is None or outcome.quality.status != "ok")
-    classification_wanted = settings.ocr_enabled and settings.classification_enabled
-    classification_missing = classification_wanted and (
-        outcome.classification is None or outcome.classification.status != "ok"
-    )
-    if (
-        outcome.status != "ok"
-        or outcome.metadata is None
-        or leftovers
-        or ocr_missing
-        or quality_missing
-        or classification_missing
-    ):
+    image_ok = outcome.image is not None and outcome.image.startswith(b"\xff\xd8\xff")
+    if outcome.status != "ok" or outcome.metadata is None or leftovers or not image_ok:
         code = outcome.error_code or ErrorCode.INTERNAL
         log_event(logger, logging.ERROR, "self_check_failed", error_code=code.value)
         return EXIT_SELF_CHECK
-    if outcome.ocr is not None:
-        log_event(
-            logger,
-            logging.INFO,
-            "self_check_ocr",
-            lines=outcome.ocr.stats.line_count,
-            text_detected=outcome.ocr.text_detected,
-        )
-    if outcome.quality is not None:
-        log_event(
-            logger,
-            logging.INFO,
-            "self_check_quality",
-            status=outcome.quality.status,
-            issues=len(outcome.quality.issues),
-        )
-    if outcome.classification is not None:
-        log_event(
-            logger,
-            logging.INFO,
-            "self_check_classification",
-            status=outcome.classification.status,
-            decided=outcome.classification.decided,
-        )
     log_event(
         logger,
         logging.INFO,
@@ -183,7 +134,10 @@ async def _run(settings: Settings, self_check: bool) -> int:
 
     if self_check:
         return await _self_check(settings)
-    await run_bot(settings)
+    if await run_bot(settings):
+        # Key recycling (Plan §7.3): a fresh process image drops every cached key.
+        logging.shutdown()
+        os.execv(sys.executable, [sys.executable, "-m", "image_inspector"])  # noqa: S606 - own interpreter, fixed arguments
     return EXIT_OK
 
 
@@ -209,9 +163,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         except StorageError as exc:
             log_event(logger, logging.ERROR, "database_unavailable", error_code=exc.code.value)
             return EXIT_DATABASE
-        except OcrUnavailableError as exc:
-            log_event(logger, logging.ERROR, "ocr_unavailable", error_code=exc.code.value)
-            return EXIT_OCR
         except WorkerError as exc:
             log_event(logger, logging.ERROR, "workers_unavailable", error_code=exc.code.value)
             return EXIT_WORKERS

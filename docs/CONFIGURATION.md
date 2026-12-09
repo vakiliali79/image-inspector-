@@ -1,6 +1,7 @@
 # Image Inspector — Configuration Reference
 
-Status: implemented in Phase 1, extended in Phases 2 and 3 (`image_inspector/config.py`).
+Status: implemented in Phase 1, extended in Phases 2–6; the OCR settings were removed by the
+DeepSeek migration (`image_inspector/config.py`, [`phases/DEEPSEEK_MIGRATION.md`](phases/DEEPSEEK_MIGRATION.md)).
 
 Settings come from **environment variables** (names are case-insensitive, no prefix) and,
 optionally, from a **secrets directory** with one file per setting, named after the setting
@@ -49,12 +50,54 @@ values, and exits with code `2`.
 |---|---|---|---|
 | `DATA_DIR` | absolute path | `<working dir>/var/data` (development and test only) | Directory of the SQLite database `image_inspector.sqlite3`. Same path rules as `TEMP_ROOT`. Must be set explicitly when `APP_ENV=production`. Must not be `TEMP_ROOT` or inside it (temp entries are swept), and `TEMP_ROOT` must not be inside it. Created with mode `0700`; the database file has mode `0600`. The Docker image uses `/app/data` (a named volume in Compose). |
 | `EVENTS_RETENTION_DAYS` | integer, 1–365 | `30` | `events` rows older than this are pruned. |
-| `USAGE_RETENTION_DAYS` | integer, 1–730 | `90` | `user_daily_usage` rows older than this are pruned. |
+| `USAGE_RETENTION_DAYS` | integer, 1–730 | `400` | `user_daily_usage` rows older than this are pruned. 400 days (Plan §9.4): the pseudonymous daily token and cost aggregates outlive the content, so they are kept long enough for a yearly view. They contain no content and no Telegram ID. |
 | `SETTINGS_INACTIVE_DAYS` | integer, 1–3650 | `365` | `user_settings` rows not seen for this long are pruned. |
 | `GLOBAL_STATS_RETENTION_DAYS` | integer, 1–3650 | `365` | `global_daily_stats` rows older than this are pruned. |
 
 Pruning runs at start-up and then every hour. "Delete my data" in `/settings` removes a
 user's settings, daily usage and events at once.
+
+## Secure storage (P7)
+
+Secure private storage of images and results (`docs/phases/PHASE_7.md`). **Off by
+default**; in this phase it can be enabled only in `development` and `test`, because no
+production KMS adapter exists before P15 (production refuses `STORAGE_ENABLED=true`).
+When enabled, the bot needs a running key-holder process (`python -m
+image_inspector.keyholder`) that it reaches over `KEYHOLDER_SOCKET`.
+
+| Variable | Type | Default | Rules |
+|---|---|---|---|
+| `STORAGE_ENABLED` | boolean | `false` | Store each image (original and derivatives, encrypted) with its raw extraction text, per user, with a delete button, Recently Deleted (`/deleted`) and delete-all. Refused with `APP_ENV=production` until P15. Needs `KEYHOLDER_SOCKET` and `BACKUP_DIR`. |
+| `KEYHOLDER_SOCKET` | absolute path | empty | Unix socket of the key holder. The bot never holds an epoch key or the KMS credential; it asks the key holder to wrap and unwrap per-user keys. |
+| `BACKUP_DIR` | absolute path | empty | Local backup volume: encrypted backup sets (one per epoch, deleted at `S_e + 6 days`), the second copy of the deletion ledger and pre-migration database copies. Must be separate from `DATA_DIR` (neither inside the other) and not inside `TEMP_ROOT`. |
+| `OFFSITE_DIR` | absolute path | empty | Development/test stand-in for the off-site backup target: each set is also stored there with its expiry, and the target deletes it at `S_e + 6 days` by itself. Same rules as `BACKUP_DIR`. Empty: local sets only. |
+| `ROLL_TIME_UTC` | `HH:MM` (UTC) | `00:00` | Daily epoch roll time `R` (`S_e = e × 1 day + R`). Must be the same for the bot, the key holder and the restore tool. |
+| `USER_STORAGE_QUOTA_BYTES` | integer, 1 MiB – 1 TiB | `2147483648` (2 GiB) | Per-user storage quota: encrypted sizes of all images not yet purged (Recently Deleted included) plus stored texts. Checked before download and again before storing, so an upload over the quota is refused before any request or cost. |
+| `KMS_CREDENTIAL` | — | — | **Refused by the bot.** The KMS credential is given only to the key holder and the restore tool (below). |
+
+### Key holder and restore tool (`python -m image_inspector.keyholder`, `python -m image_inspector.storage.restore`)
+
+These processes read their own settings (`image_inspector/keyholder/config.py`); the bot's
+settings above do not apply to them.
+
+| Variable | Type | Default | Rules |
+|---|---|---|---|
+| `APP_ENV` | `development` \| `test` \| `production` | `development` | `test` requires test credentials (prefix `test-`); `development` and `production` refuse them. `production` refuses the KMS emulator, so the key holder cannot start in production in this phase. |
+| `DATA_DIR` | absolute path | — (required) | The bot's data directory; the key holder reads `epoch_keys` through a read-only connection. |
+| `KEYHOLDER_SOCKET` | absolute path | — (required) | Socket path (directory created `0750`, socket `0660`). |
+| `KEYHOLDER_ALLOWED_UIDS` | comma-separated user IDs | the key holder's own UID | Peers are checked with `SO_PEERCRED`; others are refused (alert `peer_refused`). |
+| `KMS_BACKEND` | `emulator` | `emulator` | Only the development/test emulator exists before P15. |
+| `KMS_EMULATOR_SOCKET` | absolute path | — (required for the emulator) | Socket of `python -m image_inspector.kms.emulator`. |
+| `KMS_CREDENTIAL` | secret string, ≥ 16 characters | — (required) | KMS credential. Test profile: must start with `test-`. Never logged (registered for redaction). |
+| `KMS_TIMEOUT_SECONDS` | float, 0.5–60 | `5.0` | Per KMS request. |
+| `ROLL_TIME_UTC` | `HH:MM` | `00:00` | As above; must match the bot. |
+| `KEYHOLDER_RECYCLE_SECONDS` | integer, 60–86400 | `86400` | Planned in-memory hand-over to a fresh process (daily). |
+| `KEYHOLDER_HANDOVER_RETRY_SECONDS` | integer, 10–3600 | `3600` | Retry interval after a failed hand-over (with an alert each time). |
+| `BACKUP_DIR`, `OFFSITE_DIR` | absolute paths | — | Restore tool only: where the sets are. |
+| `RESTORE_STAGING_DIR` | absolute path | `BACKUP_DIR/.staging` | Restore tool only: private staging directory (`0700`), removed after each restore. |
+
+`II_TEST_CLOCK_FILE` (a simulated clock for the real-process tests) is honoured only with
+`APP_ENV=test`.
 
 ## Access control
 
@@ -88,28 +131,23 @@ Only private chats are served; messages in groups and channels are ignored.
 | `WORKER_KILL_GRACE_SECONDS` | float, 0.1–30 | `2.0` | Time between SIGTERM and SIGKILL to the worker's process group. |
 | `WORKER_START_TIMEOUT_SECONDS` | integer, 1–600 | `60` | A worker that does not report READY in time is killed and restarted (at most 3 consecutive failures per slot, then the slot is disabled). |
 
-## OCR (Phase 3)
+## DeepSeek vision API
 
-See [`docs/phases/PHASE_3.md`](phases/PHASE_3.md) for the engine, models, measurements and the result schema.
+Every image is prepared in the isolated worker and then sent to **one** DeepSeek model.
+There is no OCR, no classification-based routing and no fallback provider
+([`phases/DEEPSEEK_MIGRATION.md`](phases/DEEPSEEK_MIGRATION.md)). The OCR settings
+(`OCR_*`, `QUALITY_ENABLED`, `CLASSIFICATION_ENABLED`) no longer exist; leftover values in
+an old `.env` are ignored.
 
 | Variable | Type | Default | Rules |
 |---|---|---|---|
-| `OCR_ENABLED` | boolean | `true` | `false` runs the Phase 2 stub pipeline (metadata only, no text). With `true`, startup fails with exit code 7 (`E_OCR_UNAVAILABLE`) if the library or a model file is missing. |
-| `OCR_TESSERACT_LIB` | path | `/opt/tesseract/lib/libtesseract.so.5` | The Tesseract shared library, loaded in each worker through ctypes. |
-| `OCR_TESSDATA_DIR` | path | `/opt/tesseract/tessdata` | Must contain `fas.traineddata`, `eng.traineddata` and `osd.traineddata` (checksums in `models/MANIFEST.json`). |
-| `OCR_MAX_SIDE` | integer, 1024–8192 | `2560` | Larger images are reduced to this longer side before OCR (boxes are reported in original image coordinates). |
-| `OCR_TARGET_LINE_HEIGHT` | integer, 24–96 | `48` | Text is rescaled so that the median line is this many pixels tall (chosen by benchmark). |
-| `OCR_ORIENTATION` | boolean | `true` | Detect and correct 90/180/270° page rotation before recognition. |
-| `OCR_COMBINE` | boolean | `true` | Second Persian-only pass; a low-confidence word of the main pass is replaced only when the Persian pass is clearly more confident. Roughly doubles recognition time. |
-| `OCR_CHECK_MISSED_TEXT` | boolean | `true` | Look for ink no recognised word covers; retry at other scales, then report what remains as `not_recognised` regions. |
-| `OCR_CONFIDENT_THRESHOLD` | float, (0, 1] | `0.85` | Words/lines with confidence ≥ this (after rounding to 4 decimals) are `confident`; exactly 0.85 is confident. A disputed digit word and its line are never `confident`. Also the level below which a word triggers re-reading. Approved provisionally; **Tesseract confidence is not a calibrated probability or verified accuracy** (PHASE_3.md §4.2). |
-| `OCR_UNREADABLE_THRESHOLD` | float, [0, 1) | `0.60` | Words/lines below are `unreadable` (shown as unreadable, never as text); exactly 0.60 is `low`. Must be lower than `OCR_CONFIDENT_THRESHOLD`. Approved provisionally. |
-| `OCR_NORM_SEPARATORS` | boolean | `true` | N2: `٫` (U+066B) → `.` and `٬` (U+066C) → `,` in `text_norm`. Owner-approved default. |
-| `OCR_NORM_PERCENT` | boolean | `true` | N3: `٪` (U+066A) → `%` in `text_norm`. Owner-approved default. |
-| `OCR_NORM_YEH_KAF` | boolean | `false` | N4: `ي` (U+064A) → `ی`, `ك` (U+0643) → `ک` in `text_norm`. Off by owner decision: genuine Arabic text must not be silently converted. |
-| `OCR_NORM_STRIP_MARKS` | boolean | `true` | N5: remove LRM/RLM/ALM marks the engine inserts, in `text_norm` only; `text_raw` is never modified. Owner-approved default. |
-| `QUALITY_ENABLED` | boolean | `true` | Phase 4 image quality analysis (blur, exposure, contrast, resolution, rotation, skew, glare, cropping, JPEG quality) in the OCR worker after recognition. Needs `OCR_ENABLED=true`; with OCR disabled no quality analysis runs. Assessment only: it never blocks, approves or creates anything. Thresholds are code constants (`quality/thresholds.py`), not settings (docs/phases/PHASE_4.md §4). |
-| `CLASSIFICATION_ENABLED` | boolean | `true` | Phase 5 image classification (document, invoice/receipt, screenshot, poster, handwriting, chart/table, natural photo, or unknown) in the OCR worker after the quality analysis. Rule-based, Pillow only, no model files. Needs `OCR_ENABLED=true`. Advisory only: the type and its score are a heuristic estimate, never proof or approval, and never create or approve a transaction. A failure of the classifier does not affect the OCR or quality results. Rule weights and thresholds are code constants (`classify/rules.py`), not settings (docs/phases/PHASE_5.md). |
+| `DEEPSEEK_API_KEY` | secret string | empty (not configured) | DeepSeek platform API key. 16–256 printable ASCII characters; `REPLACE…` placeholders are rejected; must differ from `BOT_TOKEN` and `PSEUDONYM_KEY`. **Optional for startup**: without it the bot runs and answers every image with a Persian "not configured" message (`E_VISION_NOT_CONFIGURED`). Never logged (the startup event logs only `deepseek_api_key_configured`); scrubbed from all log output. Set it only in the server's `.env` or as `/run/secrets/deepseek_api_key`. |
+| `DEEPSEEK_BASE_URL` | https URL | `https://api.deepseek.com` | API base; requests go to `<base>/chat/completions`. Must start with `https://`. |
+| `DEEPSEEK_MODEL` | string | `deepseek-flash` | The vision model. `deepseek-flash` accepts images; `deepseek-v4-pro` does not. |
+| `DEEPSEEK_TIMEOUT_SECONDS` | integer, 10–600 | `180` | Total time for one API request. |
+| `DEEPSEEK_MAX_TOKENS` | integer, 512–16384 | `4096` | Output limit for the text answer. A reply cut at this limit is still shown, marked as possibly incomplete. |
+| `VISION_MAX_SIDE` | integer, 1024–8192 | `4096` | The original resolution is kept up to this longest side; larger images are reduced (DeepSeek accepts at most 8192 px per side). |
+| `VISION_JPEG_QUALITY` | integer, 60–95 | `92` | Quality of the JPEG sent to the API. It is lowered automatically only if the file would exceed 20 MiB. |
 
 ## Invalid combinations (rejected at startup)
 
@@ -120,7 +158,11 @@ See [`docs/phases/PHASE_3.md`](phases/PHASE_3.md) for the engine, models, measur
 - `APP_ENV=production` without an explicit `DATA_DIR`.
 - `DATA_DIR` equal to `TEMP_ROOT`, inside it, or containing it.
 - An invalid entry in `ALLOWED_USER_IDS` / `ADMIN_USER_IDS` (the error names the variable, not the value).
-- `OCR_UNREADABLE_THRESHOLD` greater than or equal to `OCR_CONFIDENT_THRESHOLD`.
+- `DEEPSEEK_API_KEY` equal to `BOT_TOKEN` or `PSEUDONYM_KEY`.
+- `APP_ENV=test` with a `PSEUDONYM_KEY` that does not start with `test-`; any other profile with one that does.
+- `KMS_CREDENTIAL` given to the bot.
+- `STORAGE_ENABLED=true` with `APP_ENV=production` (until P15), or without `KEYHOLDER_SOCKET` and `BACKUP_DIR`.
+- `BACKUP_DIR` or `OFFSITE_DIR` equal to, inside or containing `DATA_DIR`, or inside `TEMP_ROOT`.
 
 ## Compose-only variables (`compose.yaml` interpolation)
 
@@ -145,4 +187,3 @@ sized for the real VPS.
 | `4` | Database (`DATA_DIR`) unusable. |
 | `5` | Workers could not be started. |
 | `6` | `--self-check` failed. |
-| `7` | OCR enabled but the Tesseract library or a model file is missing or unreadable (`E_OCR_UNAVAILABLE`). |

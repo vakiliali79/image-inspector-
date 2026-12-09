@@ -366,7 +366,7 @@ async def test_periodic_sweep_never_removes_live_worker_or_job_dirs(
             os.utime(path, (old, old))
         admission = AdmissionControl(workers=1, queue_max=1, per_minute=1)
         services = Services(storage, None, sup, admission)  # type: ignore[arg-type]
-        ctx = BotContext(None, None, None, sup, storage, services.admission)  # type: ignore[arg-type]
+        ctx = BotContext(None, None, None, sup, storage, services.admission, None)  # type: ignore[arg-type]
         ctx.active_jobs.add(queued_job)
         assert sweep_temp(services, ctx) == 1
         assert not stale.exists()
@@ -381,7 +381,7 @@ async def test_periodic_sweep_never_removes_live_worker_or_job_dirs(
 async def test_pipeline_load_hook_gets_options_before_ready(
     storage: TempStorage, markers: Path
 ) -> None:
-    options = {"tesseract_lib": "/opt/x.so", "target_line_height": 48, "combine": True}
+    options = {"max_side": 2048, "jpeg_quality": 90}
     config = replace(
         BASE, worker_count=1, pipeline="tests.support.load_pipelines:run", pipeline_options=options
     )
@@ -389,7 +389,7 @@ async def test_pipeline_load_hook_gets_options_before_ready(
         assert json.loads((markers / "load.json").read_text()) == options  # before READY
         outcome = await sup.run_job(new_job(storage, "ok"), "in.bin")
         assert outcome.status == "ok"
-        assert outcome.ocr is None
+        assert outcome.image is None
 
 
 async def test_failing_load_hook_is_a_start_failure(storage: TempStorage, markers: Path) -> None:

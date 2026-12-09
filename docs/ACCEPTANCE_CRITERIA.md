@@ -1,5 +1,13 @@
 # Image Inspector — Acceptance Criteria
 
+> **Superseded in part (2026-12-09): DeepSeek migration.** The local OCR system (Tesseract,
+> image-quality analysis, rule-based classification, the OCR report) is **retired** and has been
+> removed from the code. Every image is now analysed by the external DeepSeek vision API
+> (`deepseek-flash`), with no OCR and no fallback. Wherever this document describes local-only
+> processing, "no paid AI APIs", OCR engines, OCR models or OCR settings, that text is
+> history only. The current design is in
+> [phases/DEEPSEEK_MIGRATION.md](phases/DEEPSEEK_MIGRATION.md).
+
 Status: Phase 0 (revision 3).
 
 General criteria for **every** phase (G):
@@ -23,6 +31,15 @@ General criteria for **every** phase (G):
 - **Platform.** These tests run on Linux. On other platforms they report an explicit "not supported" result, which does not count towards phase acceptance. Phase acceptance requires Linux results.
 
 ---
+
+## Phases C and P7–P15 (planned 2026-12-09)
+
+The acceptance criteria for the closure step and Phases P7–P15 are defined **only** in
+[phases/DELIVERY_PLAN.md](phases/DELIVERY_PLAN.md) (gate rules and per-phase exit criteria),
+so they are not duplicated here. The "Phase 7 — Integration and testing" and "Phase 8 —
+Production deployment" sections below are the original plan; their criteria carry over into
+P14 and P15 respectively, extended by DELIVERY_PLAN.md. Phases 3–6 are retired or superseded
+by the DeepSeek migration.
 
 ## Phase 0 — Planning
 
@@ -74,6 +91,7 @@ General criteria for **every** phase (G):
 - [ ] After N success, failure, timeout and crash jobs, the temp root is empty (tested).
 - [ ] **Storage privacy**: a schema test asserts that no table has columns for image data, OCR text, message text, filenames, Telegram file IDs or raw user IDs, and that `events` has no image class.
 - [ ] **Retention**: pruning deletes rows older than the configured retention for each table (tested with a fake clock). The "delete my data" action removes the user's settings, daily usage and events rows (tested).
+  - *Planned change (2026-12-09; effective when Phase 7 is accepted):* the storage-privacy and retention criteria above are extended, not removed, by the P7 exit criteria in [phases/DELIVERY_PLAN.md](phases/DELIVERY_PLAN.md) (encryption, byte-exact raw text, deletion ledger, backup and key lifecycle, quota).
 - [ ] Users never see stack traces. A correlation ID is shown on errors.
 
 ## Phase 3 — OCR

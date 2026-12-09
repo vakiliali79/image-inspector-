@@ -29,7 +29,7 @@ def test_html_escapes_markup_and_entities() -> None:
 def test_heading_is_the_only_markup() -> None:
     assert lo.to_html(lo.Line("عنوان <x>", "heading")) == "<b>عنوان &lt;x&gt;</b>"
     assert lo.to_html(lo.Line("", "heading")) == ""
-    assert lo.to_html(lo.Line("<b>", "ocr")) == "&lt;b&gt;"
+    assert lo.to_html(lo.Line("<b>", "raw")) == "&lt;b&gt;"
 
 
 def test_digits_are_ascii_in_html_and_txt() -> None:
@@ -100,7 +100,7 @@ def test_heading_split_keeps_tags_balanced() -> None:
 
 
 def test_splitting_is_deterministic_and_within_telegram_limit() -> None:
-    lines = [lo.Line(f"خط {i} " + "کلمه " * (i % 40) + "<&>", "ocr") for i in range(600)]
+    lines = [lo.Line(f"خط {i} " + "کلمه " * (i % 40) + "<&>", "raw") for i in range(600)]
     first = lo.split_messages(lines)
     assert first == lo.split_messages(lines)
     assert len(first) > 3
@@ -113,7 +113,7 @@ def test_splitting_is_deterministic_and_within_telegram_limit() -> None:
 
 
 def test_txt_is_utf8_without_bom_or_markup() -> None:
-    lines = [lo.Line("عنوان", "heading"), lo.Line("<b>&</b>", "ocr"), lo.Line(""), lo.Line("")]
+    lines = [lo.Line("عنوان", "heading"), lo.Line("<b>&</b>", "raw"), lo.Line(""), lo.Line("")]
     data = lo.to_txt("گزارش", lines)
     assert not data.startswith(b"\xef\xbb\xbf")
     text = data.decode("utf-8")

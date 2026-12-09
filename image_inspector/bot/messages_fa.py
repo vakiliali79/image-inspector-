@@ -8,14 +8,9 @@
   characters are inserted.
 """
 
-from typing import TYPE_CHECKING, Final
+from typing import Final
 
 from image_inspector.errors import ErrorCode
-
-if TYPE_CHECKING:
-    from image_inspector.classify.result import ClassificationResult
-    from image_inspector.ocr.result import OcrLine, OcrResult
-    from image_inspector.quality.result import QualityResult
 
 Z: Final[str] = chr(0x200C)  # zero-width non-joiner (never literal in source)
 
@@ -26,29 +21,69 @@ def welcome() -> str:
     return (
         "سلام! 👋\n"
         "من «بازرس تصویر» هستم. "
-        f"تصویر سند، رسید یا صفحه{Z}ای را برایم بفرستید تا آن را بررسی کنم.\n\n"
+        f"تصویر رسید بانکی، کارت بانکی یا اسکرین{Z}شات پرداخت را برایم بفرستید "
+        f"تا اطلاعات آن را استخراج کنم.\n\n"
         f"📎 برای بهترین نتیجه، تصویر را «به{Z}صورت فایل» بفرستید، نه به{Z}صورت عکس فشرده.\n\n"
-        f"متن فارسی و انگلیسی تصویر استخراج، کیفیت تصویر بررسی و نوع تصویر "
-        f"(مانند سند، رسید یا اسکرین{Z}شات) به{Z}صورت تقریبی تشخیص داده می{Z}شود.\n\n"
+        f"⚠️ اطلاعات استخراج{Z}شده تأییدنشده است و به معنای تأیید واریز، "
+        f"اصالت رسید یا تسویهٔ پرداخت نیست.\n\n"
         "راهنما: /help   تنظیمات: /settings   آمار: /stats"
     )
 
 
-def help_text(*, max_mb: int, max_megapixels: int, min_side: int, per_minute: int) -> str:
-    return (
+def help_text(
+    *,
+    max_mb: int,
+    max_megapixels: int,
+    min_side: int,
+    per_minute: int,
+    storage_enabled: bool = False,
+    quota_text: str = "",
+) -> str:
+    head = (
         "📖 راهنما\n\n"
         f"• قالب{Z}های پشتیبانی{Z}شده: {FORMATS} (از تصاویر چندصفحه{Z}ای فقط صفحهٔ اول).\n"
         f"• حداکثر حجم فایل: {max_mb} مگابایت.\n"
         f"• حداکثر ابعاد: {max_megapixels} مگاپیکسل؛ حداقل ضلع: {min_side} پیکسل.\n"
         f"• حداکثر {per_minute} تصویر در دقیقه و هر بار فقط یک تصویر در حال پردازش.\n\n"
+        f"• نتیجه فقط اطلاعات تأییدنشده است؛ هیچ واریز، رسید یا پرداختی تأیید نمی{Z}شود.\n\n"
         "💡 نکته برای عکس بهتر: نور کافی، بدون لرزش، کاغذ صاف و کامل در کادر.\n\n"
         "🔒 حریم خصوصی:\n"
-        f"• تصویر فقط موقتاً روی سرور نگه داشته و بلافاصله پس از پردازش حذف می{Z}شود.\n"
-        f"• محتوای تصویر، متن پیام و نام فایل ذخیره نمی{Z}شود.\n"
-        f"• فقط تنظیمات و شمارنده{Z}های آماری با یک شناسهٔ مستعار (نه شناسهٔ تلگرام) "
-        f"نگه داشته می{Z}شود و پس از مدت مشخصی خودکار پاک می{Z}شود.\n"
-        f"• با دکمهٔ «حذف داده{Z}های من» در /settings همه را فوراً پاک کنید."
+        f"• برای تحلیل، تصویر به «پردازشگر تصویر» ارسال می{Z}شود؛ "
+        f"این پردازشگر یک سرویس خارجی و بیرون از سرور این ربات است.\n"
     )
+    if not storage_enabled:
+        return head + (
+            f"• تصویر فقط موقتاً روی سرور ربات نگه داشته و بلافاصله پس از پردازش حذف می{Z}شود.\n"
+            f"• محتوای تصویر، متن پیام و نام فایل ذخیره نمی{Z}شود.\n"
+            f"• فقط تنظیمات و شمارنده{Z}های آماری با یک شناسهٔ مستعار (نه شناسهٔ تلگرام) "
+            f"نگه داشته می{Z}شود و پس از مدت مشخصی خودکار پاک می{Z}شود.\n"
+            f"• با دکمهٔ «حذف داده{Z}های من» در /settings همه را فوراً پاک کنید."
+        )
+    return head + (
+        f"• تصویر اصلی (همراه با فراداده{Z}های آن، مانند موقعیت مکانی)، نسخهٔ آماده{Z}شده، "
+        f"تصویر کوچک و متن استخراج{Z}شده به{Z}صورت رمزگذاری{Z}شده و فقط برای شما ذخیره "
+        f"می{Z}شود. هیچ مدیری به محتوای شما دسترسی ندارد.\n"
+        f"• دکمهٔ «🗑 حذف» زیر هر گزارش، تصویر را به «حذف{Z}شده{Z}ها» (/deleted) می{Z}برد؛ "
+        f"تا 30 روز قابل بازگرداندن است و پس از آن خودکار برای همیشه حذف می{Z}شود.\n"
+        f"• حذف دائمی: تصویر و داده{Z}های آن فوراً از دسترس خارج می{Z}شوند و حداکثر ظرف 7 روز "
+        f"از نسخه{Z}های پشتیبان پاک و به{Z}صورت رمزنگاری غیرقابل بازیابی می{Z}شوند "
+        f"(به شرط آن{Z}که سرویس مدیریت کلید، حذف کلید را طبق زمان{Z}بندی انجام دهد).\n"
+        f"• آمار روزانهٔ شما (تعداد تصاویر، توکن{Z}ها و هزینهٔ تخمینی؛ بدون هیچ محتوایی) "
+        f"پس از حذف تک{Z}تصویرها تا 400 روز باقی می{Z}ماند و با «حذف داده{Z}های من» پاک می{Z}شود.\n"
+        f"• فضای ذخیرهٔ هر کاربر: {quota_text} (شامل حذف{Z}شده{Z}ها). "
+        f"تصاویر قدیمی هرگز خودکار حذف نمی{Z}شوند.\n"
+        f"• نسخه{Z}های بیرون از این ربات، مانند تاریخچهٔ گفت{Z}وگوی تلگرام و داده{Z}هایی که "
+        f"پردازشگر تصویر طبق شرایط خود نگه می{Z}دارد، شامل این حذف نمی{Z}شوند.\n"
+        f"• با دکمهٔ «حذف داده{Z}های من» در /settings همه{Z}چیز فوراً حذف می{Z}شود."
+    )
+
+
+def size_text(num_bytes: int) -> str:
+    """'2 گیگابایت', '150 مگابایت' (ASCII digits)."""
+    gib = 1024**3
+    if num_bytes >= gib and num_bytes % gib == 0:
+        return f"{num_bytes // gib} گیگابایت"
+    return f"{max(1, round(num_bytes / 1024**2))} مگابایت"
 
 
 # ------------------------------------------------------------------ settings
@@ -69,7 +104,7 @@ def btn_attach_txt(on: bool) -> str:
 
 
 def btn_low_conf(on: bool) -> str:
-    return f"فهرست متن{Z}های کم{Z}اطمینان: {ON if on else OFF}"
+    return f"فهرست موارد نامطمئن: {ON if on else OFF}"
 
 
 BTN_DELETE: Final[str] = f"🗑 حذف داده{Z}های من"
@@ -86,6 +121,17 @@ DELETED_WAL_PENDING: Final[str] = (
     f"و به{Z}طور خودکار دوباره تلاش می{Z}شود."
 )
 DELETE_CANCELLED: Final[str] = "حذف لغو شد."
+# With secure storage enabled (Plan §8.1 delete-all, §8.8 disclosure).
+DELETE_CONFIRM_STORAGE: Final[str] = (
+    f"آیا مطمئن هستید؟ همهٔ داده{Z}های شما فوراً و برای همیشه حذف می{Z}شود: همهٔ تصاویر "
+    f"(از جمله حذف{Z}شده{Z}ها)، متن{Z}های استخراج{Z}شده، سوابق مصرف، آمار روزانه، تنظیمات "
+    f"و رویدادها. این کار برگشت{Z}پذیر نیست. نسخه{Z}های پشتیبان حداکثر ظرف 7 روز پاک و "
+    f"غیرقابل بازیابی می{Z}شوند."
+)
+DELETED_STORAGE: Final[str] = (
+    f"✅ همهٔ داده{Z}های شما حذف شد و دیگر در دسترس نیست. نسخه{Z}های پشتیبان حداکثر ظرف "
+    f"7 روز پاک و غیرقابل بازیابی می{Z}شوند."
+)
 SAVED: Final[str] = "ذخیره شد"
 
 
@@ -119,6 +165,7 @@ def global_stats(
 
 RECEIVING: Final[str] = "📥 در حال دریافت تصویر…"
 PROCESSING: Final[str] = "⏳ در حال پردازش…"
+ANALYSING: Final[str] = "🔎 در حال تحلیل تصویر با پردازشگر تصویر… (ممکن است کمی طول بکشد)"
 PHOTO_HINT: Final[str] = (
     f"💡 این تصویر به{Z}صورت عکس فشرده ارسال شد. برای نتیجهٔ بهتر، آن را به{Z}صورت فایل بفرستید."
 )
@@ -153,112 +200,6 @@ def image_facts(
     return lines
 
 
-def result(facts: list[str]) -> str:
-    """Reply when OCR is disabled (``OCR_ENABLED=false``): image facts only."""
-    lines = ["✅ تصویر دریافت و بررسی اولیه شد.", *facts, ""]
-    lines.append(f"ℹ️ استخراج متن غیرفعال است و تحلیل کیفیت و تشخیص نوع تصویر هم اجرا نمی{Z}شود.")
-    return "\n".join(lines)
-
-
-# ------------------------------------------------------------------ Phase 3 OCR text
-#
-# An interim plain-text display of the OCR result (no parse_mode, so nothing in the
-# text is interpreted). The full report is Phase 6. Recognised text is shown as
-# ``text_norm`` in reading order; it is never corrected or translated. Words below the
-# confident tier are marked, unreadable words and lines are replaced by a marker, never
-# by a guess.
-
-UNREADABLE_MARK: Final[str] = "[ناخوانا]"
-LOW_CONFIDENCE_MARK: Final[str] = "(?)"
-# Telegram's limit is 4096 UTF-16 units per message; leave room for the header.
-MESSAGE_LIMIT: Final[int] = 3800
-# Bidi embedding/override/isolate controls: removed from displayed OCR text so that a
-# recognised string can never reorder the surrounding message.
-_BIDI_CONTROLS: Final[dict[int, None]] = dict.fromkeys(
-    [*range(0x202A, 0x202F), *range(0x2066, 0x206A)]
-)
-
-
-def _display_line(line: "OcrLine") -> str:
-    if line.tier == "unreadable":
-        return UNREADABLE_MARK
-    parts: list[str] = []
-    for word in line.words:
-        if word.tier == "unreadable":
-            if not parts or parts[-1] != UNREADABLE_MARK:
-                parts.append(UNREADABLE_MARK)
-            continue
-        text = word.text_norm.translate(_BIDI_CONTROLS)
-        parts.append(text + LOW_CONFIDENCE_MARK if word.tier == "low" else text)
-    return " ".join(parts)
-
-
-def ocr_result(
-    ocr: "OcrResult",
-    facts: list[str],
-    quality: "QualityResult | None" = None,
-    classification: "ClassificationResult | None" = None,
-) -> list[str]:
-    """The OCR reply with the quality report and the image type, split into messages of
-    at most ``MESSAGE_LIMIT`` characters. The quality report comes first: it tells the
-    user whether to retake the photo before they read the text."""
-    from image_inspector.bot.classify_fa import classification_section
-    from image_inspector.bot.quality_fa import quality_section
-
-    head: list[str] = []
-    not_recognised = sum(1 for u in ocr.unreadable if u.reason == "not_recognised")
-    if ocr.text_detected:
-        head.append("✅ متن تصویر استخراج شد.")
-        head.append(f"• تعداد خطوط: {ocr.stats.line_count}")
-        head.append(f"• میانگین اطمینان: {round(ocr.stats.mean_confidence * 100)}%")
-    else:
-        head.append("🔍 متنی در این تصویر شناسایی نشد.")
-    head.extend(facts)
-    if ocr.orientation_degrees:
-        head.append(
-            f"• تصویر چرخیده بود و پیش از خواندن {ocr.orientation_degrees} درجه چرخانده شد."
-        )
-    words = [w for line in ocr.lines for w in line.words]
-    if any(w.tier == "low" for w in words):
-        head.append(f"• کلمات با اطمینان کم با {LOW_CONFIDENCE_MARK} مشخص شده{Z}اند.")
-    if any(line.tier == "unreadable" for line in ocr.lines) or any(
-        w.tier == "unreadable" for w in words
-    ):
-        head.append(
-            f"• بخش{Z}های ناخوانا با {UNREADABLE_MARK} مشخص شده{Z}اند و حدس زده نشده{Z}اند."
-        )
-    if not_recognised:
-        head.append(f"• در {not_recognised} ناحیه از تصویر نشانهٔ متن دیده شد که خوانده نشد.")
-    if ocr.truncated:
-        head.append(f"• متن بیش از حد طولانی بود و فقط بخشی از آن نمایش داده می{Z}شود.")
-    head.append("")
-    head.extend(quality_section(quality))
-    head.append("")
-    head.extend(classification_section(classification))
-    if not ocr.text_detected:
-        return ["\n".join(head)]
-
-    body: list[str] = ["", "📝 متن:"]
-    previous_block = None
-    for line in ocr.lines:
-        if previous_block is not None and line.block != previous_block:
-            body.append("")
-        previous_block = line.block
-        body.append(_display_line(line))
-
-    messages: list[str] = []
-    current = "\n".join(head)
-    for row in body:
-        candidate = f"{current}\n{row}" if current else row
-        if len(candidate) > MESSAGE_LIMIT and current:
-            messages.append(current)
-            current = row
-        else:
-            current = candidate
-    messages.append(current)
-    return [m[:MESSAGE_LIMIT] for m in messages]
-
-
 NOT_IMAGE_MESSAGE: Final[str] = (
     f"🙏 فقط تصویر پذیرفته می{Z}شود (به{Z}صورت عکس یا فایل تصویری). "
     f"قالب{Z}های مجاز: {FORMATS}. راهنما: /help"
@@ -284,6 +225,37 @@ ERRORS: Final[dict[ErrorCode, str]] = {
     ErrorCode.JOB_TIMEOUT: "⌛️ پردازش تصویر بیش از حد طول کشید و متوقف شد.",
     ErrorCode.WORKER_CRASHED: "❌ پردازش این تصویر با خطا متوقف شد. لطفاً دوباره تلاش کنید.",
     ErrorCode.WORKER_MEMORY: "⚠️ پردازش این تصویر به حافظهٔ بیش از حد نیاز داشت و متوقف شد.",
+    ErrorCode.VISION_NOT_CONFIGURED: (
+        "🔧 سرویس تحلیل تصویر هنوز پیکربندی نشده است. لطفاً به مدیر ربات اطلاع دهید."
+    ),
+    ErrorCode.VISION_AUTH: (
+        "🔧 احراز هویت با پردازشگر تصویر ناموفق بود. لطفاً به مدیر ربات اطلاع دهید."
+    ),
+    ErrorCode.VISION_BALANCE: (
+        "🔧 اعتبار حساب پردازشگر تصویر کافی نیست. لطفاً به مدیر ربات اطلاع دهید."
+    ),
+    ErrorCode.VISION_RATE_LIMITED: (
+        f"⏱ سرویس تحلیل تصویر در حال حاضر درخواست{Z}های زیادی دارد. لطفاً کمی بعد دوباره تلاش کنید."
+    ),
+    ErrorCode.VISION_TIMEOUT: (
+        "⌛️ پاسخ سرویس تحلیل تصویر بیش از حد طول کشید. لطفاً دوباره تلاش کنید."
+    ),
+    ErrorCode.VISION_NETWORK: (
+        "🌐 ارتباط با سرویس تحلیل تصویر برقرار نشد. لطفاً کمی بعد دوباره تلاش کنید."
+    ),
+    ErrorCode.VISION_UNAVAILABLE: (
+        "🚧 پردازشگر تصویر در حال حاضر در دسترس نیست. لطفاً کمی بعد دوباره تلاش کنید."
+    ),
+    ErrorCode.VISION_REJECTED: (
+        "⚠️ سرویس تحلیل تصویر این درخواست را نپذیرفت. لطفاً تصویر دیگری بفرستید."
+    ),
+    ErrorCode.VISION_IMAGE_TOO_LARGE: (
+        f"⚠️ تصویر برای سرویس تحلیل بیش از حد بزرگ است. لطفاً تصویر کوچک{Z}تری بفرستید."
+    ),
+    ErrorCode.VISION_REFUSED: ("⚠️ سرویس تحلیل تصویر از پردازش این تصویر خودداری کرد."),
+    ErrorCode.VISION_BAD_RESPONSE: (
+        "⚠️ سرویس تحلیل تصویر پاسخی برنگرداند یا پاسخ آن قابل دریافت نبود. لطفاً دوباره تلاش کنید."
+    ),
 }
 _INTERNAL: Final[str] = "❌ خطای داخلی رخ داد. لطفاً دوباره تلاش کنید."
 # Errors that show the correlation ID so that the user can report the problem.
@@ -297,8 +269,100 @@ SHOW_REFERENCE: Final[frozenset[ErrorCode]] = frozenset(
         ErrorCode.JOB_TIMEOUT,
         ErrorCode.WORKER_MEMORY,
         ErrorCode.DOWNLOAD_FAILED,
+        ErrorCode.VISION_BAD_RESPONSE,
+        ErrorCode.VISION_UNAVAILABLE,
     }
 )
+
+
+# ------------------------------------------------------------------ secure storage (P7)
+
+MAINTENANCE: Final[str] = (
+    f"🔧 ربات موقتاً در حالت نگه{Z}داری است و تصویر جدیدی نمی{Z}پذیرد و داده{Z}های ذخیره{Z}شده "
+    f"را نمایش نمی{Z}دهد. لطفاً کمی بعد دوباره تلاش کنید."
+)
+STORAGE_FAILED: Final[str] = (
+    f"❌ ذخیرهٔ امن تصویر ممکن نشد؛ تصویر پردازش نشد و هزینه{Z}ای ثبت نشد. "
+    f"لطفاً کمی بعد دوباره تلاش کنید."
+)
+
+
+def quota_exceeded(quota_text: str) -> str:
+    return (
+        f"📦 فضای ذخیرهٔ شما ({quota_text}) پر است؛ این تصویر پردازش نشد و هزینه{Z}ای ندارد. "
+        f"با حذف دائمی تصاویر یا خالی کردن «حذف{Z}شده{Z}ها» (/deleted) فضا آزاد کنید. "
+        f"تصاویر قدیمی هرگز خودکار حذف نمی{Z}شوند."
+    )
+
+
+UNKNOWN: Final[str] = "نامشخص"
+PASS1_LABEL: Final[str] = "استخراج اولیه"
+USAGE_NOTE: Final[str] = f"هزینه{Z}ها تخمینی است و ممکن است با صورت{Z}حساب واقعی متفاوت باشد."
+
+
+def usage_line(
+    *,
+    attempt: int,
+    attempts: int,
+    input_tokens: int | None,
+    output_tokens: int | None,
+    total_tokens: int | None,
+    cost_usd: str | None,
+) -> str:
+    """One request (Plan §9.4); unknown values are «نامشخص», never 0."""
+
+    def n(value: int | None) -> str:
+        return UNKNOWN if value is None else str(value)
+
+    label = PASS1_LABEL if attempts == 1 else f"{PASS1_LABEL} (تلاش {attempt})"
+    cost = UNKNOWN if cost_usd is None else f"{cost_usd} دلار"
+    return (
+        f"{label}: ورودی {n(input_tokens)}، خروجی {n(output_tokens)}، "
+        f"مجموع {n(total_tokens)} توکن — هزینهٔ تخمینی {cost}"
+    )
+
+
+BTN_IMAGE_DELETE: Final[str] = "🗑 حذف"
+IMAGE_SOFT_DELETED: Final[str] = (
+    f"🗑 تصویر به «حذف{Z}شده{Z}ها» منتقل شد و تا 30 روز قابل بازگرداندن است: /deleted"
+)
+IMAGE_NOT_FOUND: Final[str] = "این مورد پیدا نشد یا قبلاً حذف شده است."
+BTN_RESTORE: Final[str] = "♻️ بازگرداندن"
+BTN_PURGE: Final[str] = "❌ حذف دائمی"
+BTN_EMPTY_TRASH: Final[str] = f"🧹 خالی کردن حذف{Z}شده{Z}ها"
+RESTORED: Final[str] = "♻️ تصویر بازگردانده شد."
+PURGE_CONFIRM: Final[str] = (
+    f"این تصویر و همهٔ داده{Z}های آن برای همیشه حذف می{Z}شود و قابل بازگرداندن نیست. "
+    f"آمار روزانهٔ شما (بدون محتوا) باقی می{Z}ماند. ادامه می{Z}دهید؟"
+)
+EMPTY_CONFIRM: Final[str] = (
+    f"همهٔ موارد «حذف{Z}شده{Z}ها» برای همیشه حذف می{Z}شوند و قابل بازگرداندن نیستند. "
+    f"آمار روزانهٔ شما (بدون محتوا) باقی می{Z}ماند. ادامه می{Z}دهید؟"
+)
+PURGED: Final[str] = (
+    f"✅ برای همیشه حذف شد و دیگر در دسترس نیست. نسخه{Z}های پشتیبان حداکثر ظرف 7 روز "
+    f"پاک و غیرقابل بازیابی می{Z}شوند."
+)
+# Short toasts (Telegram limits callback answers to 200 characters).
+PURGED_SHORT: Final[str] = "✅ برای همیشه حذف شد."
+DELETED_SHORT: Final[str] = f"✅ همهٔ داده{Z}های شما حذف شد."
+MAINTENANCE_SHORT: Final[str] = f"🔧 ربات موقتاً در حالت نگه{Z}داری است."
+TRASH_EMPTY: Final[str] = f"🗑 «حذف{Z}شده{Z}ها» خالی است."
+STORAGE_OFF: Final[str] = f"ذخیره{Z}سازی تصاویر در این ربات فعال نیست."
+
+
+def trash_title(count: int, shown: int) -> str:
+    more = f" ({shown} مورد اخیر نمایش داده می{Z}شود)" if shown < count else ""
+    return (
+        f"🗑 حذف{Z}شده{Z}ها: {count} مورد{more}\n"
+        f"هر مورد پس از 30 روز خودکار برای همیشه حذف می{Z}شود."
+    )
+
+
+def trash_item(*, index: int, deleted_day: str, days_left: int, size_kb: int) -> str:
+    return (
+        f"{index}. حذف{Z}شده در {deleted_day} — {days_left} روز تا حذف دائمی — {size_kb} کیلوبایت"
+    )
 
 
 def error(code: ErrorCode, correlation_id: str | None) -> str:

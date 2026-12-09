@@ -1,5 +1,13 @@
 # Image Inspector — Requirements
 
+> **Superseded in part (2026-12-09): DeepSeek migration.** The local OCR system (Tesseract,
+> image-quality analysis, rule-based classification, the OCR report) is **retired** and has been
+> removed from the code. Every image is now analysed by the external DeepSeek vision API
+> (`deepseek-flash`), with no OCR and no fallback. Wherever this document describes local-only
+> processing, "no paid AI APIs", OCR engines, OCR models or OCR settings, that text is
+> history only. The current design is in
+> [phases/DEEPSEEK_MIGRATION.md](phases/DEEPSEEK_MIGRATION.md).
+
 Status: Phase 0 (revision 3). IDs are referenced by `ACCEPTANCE_CRITERIA.md` and `ROADMAP.md`.
 Priority: **M** = must, **S** = should, **C** = could (v1 if time and resources allow).
 
@@ -128,6 +136,40 @@ Each check produces: `name`, `severity` (none/low/medium/high), `region` (whole 
 
 ---
 
+### 1.8 Approved capabilities for P7–P15 (2026-12-09; not yet implemented)
+
+> **P7 status (2026-12-09):** FR-STO-01, FR-STO-02, FR-STO-03 and the pass-1 part of
+> FR-COST-02 are implemented on the development branch and tested
+> ([phases/PHASE_7.md](phases/PHASE_7.md)); **not accepted and not deployed**. Storage is
+> off by default and refused in production until P15. The owner's manual acceptance and
+> closure step C are still open.
+
+Short statements only. The authoritative definitions are in the architecture plan ("CP") and
+the phases in [phases/DELIVERY_PLAN.md](phases/DELIVERY_PLAN.md).
+
+| ID | Requirement | Definition | Phase |
+|---|---|---|---|
+| FR-STO-01 | Encrypted, per-user storage of exact original images, byte-exact raw extraction, corrected text, structured records and user edits, kept separate. | [CP §3.3, §7](phases/CATEGORIZATION_PLAN.md) | P7 |
+| FR-STO-02 | Recently Deleted for 30 days, permanent purge, immediate delete-all, backups deleted at 6 days and cryptographic erasure completed within 7 days of any permanent deletion (including the KMS destruction delay), restores that cannot resurrect deleted data, and failure handling that never extends this deadline; plaintext epoch keys only in a key-holder process with hard lifetime limits, offline operation only while it runs; a daily roll that re-wraps every surviving key atomically and retires the previous epoch key only after commit, so stored history stays readable (CP §7.3, §8.9). | [CP §8](phases/CATEGORIZATION_PLAN.md) | P7 |
+| FR-STO-03 | Per-user storage quota (default 2 GB); uploads refused when full; nothing auto-deleted. | [CP §7.5](phases/CATEGORIZATION_PLAN.md) | P7 |
+| FR-PROC-01 | Persistent, configurable processing queue with global and per-user concurrency and capacity limits and fair scheduling. | [CP §19.1–§19.2](phases/CATEGORIZATION_PLAN.md) | P8 |
+| FR-PROC-02 | Independent status per image across the stages upload, validation, queue, pass 1, pass 2, persistence, completion; cancellation of queued jobs; defined behaviour for in-flight jobs. | [CP §19.1, §19.4](phases/CATEGORIZATION_PLAN.md) | P8 |
+| FR-PROC-03 | Bounded retries with backoff for transient failures only; never for validation or authorization failures. | [CP §19.3](phases/CATEGORIZATION_PLAN.md) | P8 |
+| FR-PROC-04 | Idempotency for repeated updates and upload retries; safe concurrent duplicates; duplicate-image policy that avoids accidental duplicate charges. | [CP §19.5](phases/CATEGORIZATION_PLAN.md) | P8 |
+| FR-PROC-05 | Crash recovery without loss or corruption of completed results. | [CP §19.7](phases/CATEGORIZATION_PLAN.md) | P8 |
+| FR-COST-01 | Per-user daily/monthly limits, optional per-user cost ceilings, global cost and request limits, warnings before limits, safe refusal or queueing. | [CP §20](phases/CATEGORIZATION_PLAN.md) | P8 |
+| FR-COST-02 | Every provider request recorded per pass and attempt; missing usage unknown, never zero; versioned USD pricing; estimates labelled. | [CP §9](phases/CATEGORIZATION_PLAN.md) | P7–P9 |
+| FR-AI-01 | Second pass for correction, structuring and categorization, never overwriting pass 1 or silently changing financial values. | [CP §3–§5](phases/CATEGORIZATION_PLAN.md) | P9 |
+| FR-AI-02 | Provider replaceable through an internal adapter interface. | [CP §23](phases/CATEGORIZATION_PLAN.md) | P9 |
+| FR-EDIT-01 | Field-level editing with the AI value kept permanently as version 1, versioned user changes with actor and time, undo/restore, review marks, audit trail, user isolation. | [CP §21](phases/CATEGORIZATION_PLAN.md) | P10 |
+| FR-API-01 | Mini App API with `initData` validation, sessions, per-user authorization. | [CP §11](phases/CATEGORIZATION_PLAN.md) | P11 |
+| FR-EXP-01 | User-controlled export (JSON and UTF-8 CSV) of selected parts, single records or filtered groups, AI and user values distinguished, raw extraction unchanged. | [CP §22.1](phases/CATEGORIZATION_PLAN.md) | P12 |
+| FR-EXP-02 | Exports authorized and user-isolated, temporary private files, expiring download access, no public permanent URLs, sensitive-data protection, "outside our control after download" notice. | [CP §22.2](phases/CATEGORIZATION_PLAN.md) | P12 |
+| FR-UI-01 | Complete functional Mini App with the screens, design and performance budget defined in the plan. | [CP §12](phases/CATEGORIZATION_PLAN.md) | P13 |
+| FR-SAFE-01 | Extraction, categorization, review and export are never financial authorization; no route or service creates, posts, confirms or settles a transaction. | [CP §13](phases/CATEGORIZATION_PLAN.md) | all |
+
+---
+
 ## 2. Non-functional requirements
 
 ### 2.1 Cost and licensing (NFR-LIC)
@@ -169,6 +211,16 @@ Targets are provisional. They will be confirmed against the real VPS specs and m
 | NFR-SEC-09 | Internal exceptions are logged with a correlation ID. The user sees only a generic message and that ID. |
 | NFR-SEC-10 | `PSEUDONYM_KEY` is a secret (env/Docker secret), never stored in the database, logs or image. |
 
+> **Planned changes (2026-12-09; not yet in force).** NFR-SEC-01, FR-BOT-03 and FR-ADM-04 will
+> be replaced when Phase 7 is accepted (encrypted per-user storage, 30-day Recently Deleted,
+> delete-all extended to all content and keys, byte-exact raw text, exact original images,
+> backups that expire within 7 days and cannot restore deleted content; decision D2 and
+> Q1–Q12 approved). NFR-SEC-07 will change
+> only in P15 (one authorised HTTPS port behind a reverse proxy for the Mini App API).
+> FR-BOT-08 and FR-BOT-13 are extended in P8 (configurable per-user concurrency, default 1;
+> fair queue; per-image status). The approved new capabilities are listed in §1.8 and §2.7.
+> Until then the current requirements apply. Exact text: [phases/CATEGORIZATION_PLAN.md](phases/CATEGORIZATION_PLAN.md) §16.
+
 ### 2.4 Reliability and operability (NFR-OPS)
 
 | ID | Requirement |
@@ -196,6 +248,28 @@ Targets are provisional. They will be confirmed against the real VPS specs and m
 | NFR-L10N-01 | All user-facing strings are Persian and kept in one message catalogue module. |
 | NFR-L10N-02 | ASCII digits everywhere in output (see FR-REP-08). |
 | NFR-L10N-03 | Mixed RTL/LTR fragments (numbers, English words, percentages) render correctly in Telegram clients. Directional marks are presentation-only (FR-REP-14). Rendering is verified manually on several Telegram clients, and logical-order preservation is verified by automated tests. No bidi library is introduced without verified licence and compatibility. |
+
+### 2.7 Engineering requirements for P7–P15 (2026-12-09)
+
+Assigned to phases in [phases/DELIVERY_PLAN.md](phases/DELIVERY_PLAN.md) ("Engineering
+requirements by phase").
+
+| ID | Requirement |
+|---|---|
+| NFR-ENG-01 | Threat model maintained per phase; consolidated security review before deployment. |
+| NFR-ENG-02 | File content validation, MIME verification against content, size limits, decompression-bomb and malformed-image protection. |
+| NFR-ENG-03 | Rate limiting and abuse prevention for the bot, the API and exports. |
+| NFR-ENG-04 | API authorization and IDOR test suite covering every route. |
+| NFR-ENG-05 | Forward-only database migrations with automatic pre-migration backup; rollback by restore; documented recovery. |
+| NFR-ENG-06 | Automated security tests and dependency audit in the gate. |
+| NFR-ENG-07 | Performance and load tests; queue and worker failure tests. |
+| NFR-ENG-08 | Backup and restore drills; deletion-ledger and backup-expiry verification. |
+| NFR-ENG-09 | Health checks and monitoring; structured, privacy-safe technical logging (declared events only). |
+| NFR-ENG-10 | Disaster-recovery documentation, including external-KMS key management (CP §7.3). |
+| NFR-ENG-11 | Separate development, test and production configurations; production refuses test keys and vice versa. |
+| NFR-ENG-12 | Dependency pinning with hashes, licence review of every new dependency, a documented security-update process. |
+| NFR-ENG-13 | Accessibility, responsive layout, Telegram Android/iOS compatibility and Persian RTL verified. |
+| NFR-ENG-14 | Mini App performance budget on a typical Android phone in Telegram's in-app browser ([CP §12.1](phases/CATEGORIZATION_PLAN.md)). |
 
 ---
 

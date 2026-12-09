@@ -1,11 +1,12 @@
-"""Report layout for Telegram (TD-14, ARCHITECTURE §10; PHASE_6.md §3).
+"""Report layout for Telegram (TD-14, ARCHITECTURE §10).
 
 A rendered report is a list of :class:`Line` objects (plain text plus a style). From
 the same lines this module builds:
 
-* Telegram HTML messages: every line's text is digit-normalised (rule N1, the final
-  pass of TD-12) and escaped (``&``, ``<``, ``>``); only ``<b>`` is generated, and only
-  around a whole heading line, so a message never contains a broken tag or entity.
+* Telegram HTML messages: every line's text is escaped (``&``, ``<``, ``>``); only
+  ``<b>`` is generated, and only around a whole heading line, so a message never
+  contains a broken tag or entity. Lines are digit-normalised (rule N1, TD-12) except
+  ``raw`` lines, which show values exactly as printed on the image.
 * A UTF-8 ``.txt`` attachment (no BOM, ``\\n`` line ends): the same lines, no markup.
 
 Splitting is deterministic: messages are filled line by line up to ``MESSAGE_LIMIT``
@@ -22,7 +23,7 @@ from typing import Final, Literal
 
 from image_inspector.report.digits import normalize_digits
 
-Style = Literal["heading", "text", "ocr"]
+Style = Literal["heading", "text", "raw"]
 MESSAGE_LIMIT: Final[int] = 4000  # UTF-16 code units of HTML source per message
 TELEGRAM_LIMIT: Final[int] = 4096
 
@@ -43,7 +44,8 @@ def _final(text: str) -> str:
 
 
 def to_html(line: Line) -> str:
-    body = html.escape(_final(line.text), quote=False)
+    text = line.text if line.style == "raw" else _final(line.text)
+    body = html.escape(text, quote=False)
     return f"<b>{body}</b>" if line.style == "heading" and body else body
 
 
@@ -101,9 +103,15 @@ def to_txt(title: str, lines: list[Line], verbatim: Sequence[str] = ()) -> bytes
     """UTF-8 text without BOM or markup; digits normalised like the messages.
 
     ``verbatim`` lines are appended after the report **exactly as given**: no digit
-    pass, no stripping, no escaping (the OCR text sections, PHASE_6.md §3). Encoding is
+    pass, no stripping, no escaping. Encoding is
     strict UTF-8, so every character is kept or the call fails; nothing is replaced."""
-    body = "\n".join([_final(title), "", *(_final(line.text) for line in lines)]).rstrip("\n")
+    body = "\n".join(
+        [
+            _final(title),
+            "",
+            *(line.text if line.style == "raw" else _final(line.text) for line in lines),
+        ]
+    ).rstrip("\n")
     if verbatim:
         body += "\n" + "\n".join(verbatim)
     return (body + "\n").encode("utf-8")

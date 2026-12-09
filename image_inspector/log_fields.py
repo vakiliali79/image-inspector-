@@ -15,7 +15,7 @@ the field's validation, is omitted. Only these kinds of field exist:
   :data:`SOURCE_LOCATION_FIELD`.
 
 There is deliberately **no free-text string field**. Shortness is not a safety
-property, and a "safe string" schema would admit OCR text, filenames and IDs.
+property, and a "safe string" schema would admit extracted text, filenames and IDs.
 """
 
 import builtins

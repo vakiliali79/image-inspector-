@@ -45,7 +45,6 @@ from image_inspector.logging_setup import (
 )
 from image_inspector.security.pseudonym import Pseudonymizer
 from tests.conftest import FAKE_BOT_TOKEN, FAKE_PSEUDONYM_KEY
-from tests.ocr_engine import ENGINE
 
 # Private stand-ins. Several are plain ASCII, so that only the schema and event rules
 # (not secret scrubbing) can stop them.
@@ -619,9 +618,7 @@ def test_application_entrypoint_events(emit: Emit) -> None:
         fields = out.fields()
         assert fields[0]["version"] == image_inspector.__version__
         assert fields[0]["app_env"] == "development"
-        # With the OCR engine installed the self-check image carries rendered text.
-        size = {"width": 480, "height": 96} if ENGINE is not None else {"width": 64, "height": 48}
-        assert fields[-1] == size
+        assert fields[-1] == {"width": 64, "height": 48}
 
 
 def test_tempfiles_events_use_their_schema() -> None:

@@ -1,0 +1,411 @@
+{
+ "date": "2026-12-09",
+ "cases": [
+  {
+   "case": "full_1194x1536",
+   "size": [
+    1194,
+    1536
+   ],
+   "ocr": {
+    "lines": 12,
+    "words": 34,
+    "mean_confidence": 0.765,
+    "low_or_unreadable_lines": 7,
+    "unreadable_regions": 4,
+    "similarity_to_reference": 0.854,
+    "numeric_tokens_exact": "2/7",
+    "ms": 1563
+   },
+   "quality_issues": [],
+   "quality_score": 100,
+   "readability_score": 64,
+   "classification": "invoice_receipt",
+   "class_scores_top": [
+    [
+     "invoice_receipt",
+     0.8
+    ],
+    [
+     "screenshot",
+     0.55
+    ],
+    [
+     "poster",
+     0.3
+    ]
+   ],
+   "class_reasons": [
+    "invoice_keywords",
+    "amounts",
+    "many_text_lines"
+   ]
+  },
+  {
+   "case": "small_394x507",
+   "size": [
+    394,
+    507
+   ],
+   "ocr": {
+    "lines": 12,
+    "words": 34,
+    "mean_confidence": 0.771,
+    "low_or_unreadable_lines": 4,
+    "unreadable_regions": 2,
+    "similarity_to_reference": 0.841,
+    "numeric_tokens_exact": "3/7",
+    "ms": 863
+   },
+   "quality_issues": [
+    "low_resolution:detected:medium"
+   ],
+   "quality_score": 85,
+   "readability_score": 68,
+   "classification": "invoice_receipt",
+   "class_scores_top": [
+    [
+     "invoice_receipt",
+     0.8
+    ],
+    [
+     "screenshot",
+     0.55
+    ],
+    [
+     "poster",
+     0.45
+    ]
+   ],
+   "class_reasons": [
+    "invoice_keywords",
+    "amounts",
+    "many_text_lines"
+   ]
+  },
+  {
+   "case": "full_blur",
+   "size": [
+    1194,
+    1536
+   ],
+   "ocr": {
+    "lines": 12,
+    "words": 34,
+    "mean_confidence": 0.792,
+    "low_or_unreadable_lines": 5,
+    "unreadable_regions": 2,
+    "similarity_to_reference": 0.835,
+    "numeric_tokens_exact": "4/7",
+    "ms": 1264
+   },
+   "quality_issues": [],
+   "quality_score": 100,
+   "readability_score": 74,
+   "classification": "invoice_receipt",
+   "class_scores_top": [
+    [
+     "invoice_receipt",
+     0.8
+    ],
+    [
+     "screenshot",
+     0.55
+    ],
+    [
+     "poster",
+     0.45
+    ]
+   ],
+   "class_reasons": [
+    "invoice_keywords",
+    "amounts",
+    "many_text_lines"
+   ]
+  },
+  {
+   "case": "small_blur",
+   "size": [
+    394,
+    507
+   ],
+   "ocr": {
+    "lines": 12,
+    "words": 33,
+    "mean_confidence": 0.77,
+    "low_or_unreadable_lines": 5,
+    "unreadable_regions": 3,
+    "similarity_to_reference": 0.835,
+    "numeric_tokens_exact": "4/7",
+    "ms": 723
+   },
+   "quality_issues": [
+    "low_resolution:detected:medium"
+   ],
+   "quality_score": 85,
+   "readability_score": 64,
+   "classification": "invoice_receipt",
+   "class_scores_top": [
+    [
+     "invoice_receipt",
+     0.8
+    ],
+    [
+     "screenshot",
+     0.55
+    ],
+    [
+     "poster",
+     0.45
+    ]
+   ],
+   "class_reasons": [
+    "invoice_keywords",
+    "amounts",
+    "many_text_lines"
+   ]
+  },
+  {
+   "case": "photo_on_table_full",
+   "size": [
+    1194,
+    1536
+   ],
+   "ocr": {
+    "lines": 1,
+    "words": 1,
+    "mean_confidence": 0.669,
+    "low_or_unreadable_lines": 1,
+    "unreadable_regions": 0,
+    "similarity_to_reference": 0.009,
+    "numeric_tokens_exact": "0/7",
+    "ms": 354
+   },
+   "quality_issues": [],
+   "quality_score": 100,
+   "readability_score": 53,
+   "classification": "unknown",
+   "class_scores_top": [
+    [
+     "chart_table",
+     0.35
+    ],
+    [
+     "handwriting",
+     0.3
+    ],
+    [
+     "screenshot",
+     0.15
+    ]
+   ],
+   "class_reasons": [
+    "low_evidence"
+   ]
+  },
+  {
+   "case": "photo_on_table_small",
+   "size": [
+    394,
+    507
+   ],
+   "ocr": {
+    "lines": 12,
+    "words": 36,
+    "mean_confidence": 0.762,
+    "low_or_unreadable_lines": 4,
+    "unreadable_regions": 3,
+    "similarity_to_reference": 0.835,
+    "numeric_tokens_exact": "4/7",
+    "ms": 1067
+   },
+   "quality_issues": [
+    "low_resolution:detected:medium"
+   ],
+   "quality_score": 85,
+   "readability_score": 66,
+   "classification": "invoice_receipt",
+   "class_scores_top": [
+    [
+     "invoice_receipt",
+     0.8
+    ],
+    [
+     "screenshot",
+     0.55
+    ],
+    [
+     "chart_table",
+     0.55
+    ]
+   ],
+   "class_reasons": [
+    "invoice_keywords",
+    "amounts",
+    "many_text_lines"
+   ]
+  },
+  {
+   "case": "small_upscaled_x3",
+   "size": [
+    1194,
+    1536
+   ],
+   "ocr": {
+    "lines": 12,
+    "words": 33,
+    "mean_confidence": 0.741,
+    "low_or_unreadable_lines": 6,
+    "unreadable_regions": 3,
+    "similarity_to_reference": 0.789,
+    "numeric_tokens_exact": "2/7",
+    "ms": 1105
+   },
+   "quality_issues": [],
+   "quality_score": 100,
+   "readability_score": 67,
+   "classification": "unknown",
+   "class_scores_top": [
+    [
+     "invoice_receipt",
+     0.6
+    ],
+    [
+     "screenshot",
+     0.55
+    ],
+    [
+     "poster",
+     0.45
+    ]
+   ],
+   "class_reasons": [
+    "close_candidates"
+   ]
+  },
+  {
+   "case": "small_gray_autocontrast",
+   "size": [
+    394,
+    507
+   ],
+   "ocr": {
+    "lines": 12,
+    "words": 34,
+    "mean_confidence": 0.741,
+    "low_or_unreadable_lines": 5,
+    "unreadable_regions": 3,
+    "similarity_to_reference": 0.794,
+    "numeric_tokens_exact": "3/7",
+    "ms": 882
+   },
+   "quality_issues": [
+    "low_resolution:detected:medium"
+   ],
+   "quality_score": 85,
+   "readability_score": 62,
+   "classification": "unknown",
+   "class_scores_top": [
+    [
+     "invoice_receipt",
+     0.6
+    ],
+    [
+     "screenshot",
+     0.55
+    ],
+    [
+     "poster",
+     0.45
+    ]
+   ],
+   "class_reasons": [
+    "close_candidates"
+   ]
+  },
+  {
+   "case": "small_sharpened",
+   "size": [
+    394,
+    507
+   ],
+   "ocr": {
+    "lines": 12,
+    "words": 33,
+    "mean_confidence": 0.789,
+    "low_or_unreadable_lines": 6,
+    "unreadable_regions": 2,
+    "similarity_to_reference": 0.866,
+    "numeric_tokens_exact": "3/7",
+    "ms": 910
+   },
+   "quality_issues": [
+    "low_resolution:detected:medium"
+   ],
+   "quality_score": 85,
+   "readability_score": 64,
+   "classification": "invoice_receipt",
+   "class_scores_top": [
+    [
+     "invoice_receipt",
+     0.8
+    ],
+    [
+     "screenshot",
+     0.55
+    ],
+    [
+     "poster",
+     0.3
+    ]
+   ],
+   "class_reasons": [
+    "invoice_keywords",
+    "amounts",
+    "many_text_lines"
+   ]
+  },
+  {
+   "case": "small_blur_sharpened",
+   "size": [
+    394,
+    507
+   ],
+   "ocr": {
+    "lines": 12,
+    "words": 34,
+    "mean_confidence": 0.751,
+    "low_or_unreadable_lines": 5,
+    "unreadable_regions": 2,
+    "similarity_to_reference": 0.833,
+    "numeric_tokens_exact": "3/7",
+    "ms": 844
+   },
+   "quality_issues": [
+    "low_resolution:detected:medium"
+   ],
+   "quality_score": 85,
+   "readability_score": 64,
+   "classification": "invoice_receipt",
+   "class_scores_top": [
+    [
+     "invoice_receipt",
+     0.8
+    ],
+    [
+     "screenshot",
+     0.55
+    ],
+    [
+     "poster",
+     0.45
+    ]
+   ],
+   "class_reasons": [
+    "invoice_keywords",
+    "amounts",
+    "many_text_lines"
+   ]
+  }
+ ]
+}

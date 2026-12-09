@@ -7,9 +7,11 @@ to derive the pseudonymous ``user_key``; it is never passed further.
 
 import contextlib
 import logging
+import math
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final, Literal, Protocol
 
@@ -29,12 +31,12 @@ from aiogram.types import (
 )
 
 from image_inspector.bot import messages_fa as fa
-from image_inspector.bot import report_fa
+from image_inspector.bot import vision_fa
 from image_inspector.bot.intake import INPUT_NAME, download_to_job, precheck
 from image_inspector.bot.limits import AdmissionControl
-from image_inspector.classify.result import ClassificationResult
+from image_inspector.bot.storage_bridge import PricedAttempt, StorageBridge, price_only, totals
 from image_inspector.config import Settings
-from image_inspector.errors import ErrorCode, ImageRejectedError, StorageError
+from image_inspector.errors import ErrorCode, ImageRejectedError, StorageError, VisionError
 from image_inspector.log_fields import (
     ERROR_CODE_FIELD,
     EXCEPTION_TYPE_FIELD,
@@ -48,12 +50,13 @@ from image_inspector.logging_setup import (
     get_correlation_id,
     log_event,
 )
-from image_inspector.ocr.result import OcrResult
-from image_inspector.quality.result import QualityResult
-from image_inspector.report.model import build_report
+from image_inspector.pricing import format_usd
 from image_inspector.security.pseudonym import Pseudonymizer
 from image_inspector.security.tempfiles import TempStorage
 from image_inspector.storage.db import AsyncDatabase, EventStatus, UserSettings
+from image_inspector.storage.keys import KeysUnavailableError
+from image_inspector.storage.vault import QuotaExceededError
+from image_inspector.vision.client import AttemptUsage, VisionResult
 from image_inspector.workers.supervisor import JobOutcome
 
 logger = logging.getLogger(__name__)
@@ -79,7 +82,9 @@ _AIOGRAM_ERRORS: Final[frozenset[str]] = frozenset(
 )
 BOT_ERROR_TYPE_FIELD: Final[EnumField] = EnumField(EXCEPTION_TYPE_FIELD.values | _AIOGRAM_ERRORS)
 ImageKind = Literal["photo", "document"]
-_STAGES: Final[frozenset[str]] = frozenset({"precheck", "admission", "download", "worker"})
+_STAGES: Final[frozenset[str]] = frozenset(
+    {"precheck", "admission", "download", "worker", "vision", "maintenance", "quota", "storage"}
+)
 
 declare_event("update_failed", error_type=BOT_ERROR_TYPE_FIELD)
 declare_event("telegram_call_failed", error_type=BOT_ERROR_TYPE_FIELD)
@@ -89,38 +94,8 @@ declare_event("image_rejected", stage=EnumField(_STAGES), error_code=ERROR_CODE_
 declare_event("storage_failed", error_code=ERROR_CODE_FIELD)
 declare_event("user_data_deleted", wal_cleared=BoolField())
 declare_event("db_wal_checkpoint_pending")
-# Phase 3: OCR counts and timing only (ocr/result.py limits bound every count).
-declare_event(
-    "ocr_finished",
-    lines=IntField(0, 400),
-    words=IntField(0, 60_000),
-    low_confidence_lines=IntField(0, 400),
-    unreadable_regions=IntField(0, 400),
-    orientation=IntField(0, 270),
-    text_detected=BoolField(),
-    truncated=BoolField(),
-    ocr_ms=IntField(0, 3_600_000),
-)
-# Phase 4: quality counts, the highest severity and timing (quality/result.py limits).
-declare_event(
-    "quality_finished",
-    status=EnumField({"ok", "failed"}),
-    issues=IntField(0, 32),
-    detected=IntField(0, 32),
-    possible=IntField(0, 32),
-    max_severity=EnumField({"none", "low", "medium", "high", "critical"}),
-    quality_ms=IntField(0, 3_600_000),
-)
-# Phase 5: classification status, whether a class was decided, and timing. The label is
-# deliberately not logged: it describes what the image shows (PHASE_5.md §7).
-declare_event(
-    "classification_finished",
-    status=EnumField({"ok", "failed"}),
-    decided=BoolField(),
-    classify_ms=IntField(0, 3_600_000),
-)
-# Phase 6: report shape only (detail level, message count, why a TXT was attached).
-# Never the report, its text, scores or the label.
+# Report shape only (detail level, message count, why attachments were sent). Never
+# the report, its text or any extracted value.
 declare_event(
     "report_built",
     detail=EnumField({"short", "full"}),
@@ -138,6 +113,12 @@ class JobRunner(Protocol):
     async def run_job(self, job_dir: Path, input_name: str) -> JobOutcome: ...
 
 
+class VisionAnalyser(Protocol):
+    """The DeepSeek client (vision/client.py); raises VisionError on any failure."""
+
+    async def analyse(self, image_jpeg: bytes) -> VisionResult: ...
+
+
 @dataclass
 class BotContext:
     settings: Settings
@@ -146,8 +127,11 @@ class BotContext:
     runner: JobRunner
     temp: TempStorage
     admission: AdmissionControl
+    vision: VisionAnalyser
     # Job dirs created by handlers and not yet finished (skipped by the stale sweep).
     active_jobs: set[Path] = field(default_factory=set)
+    # Secure storage (P7); None when STORAGE_ENABLED is false (earlier behaviour).
+    storage: StorageBridge | None = None
 
 
 # ------------------------------------------------------------------ safe Telegram calls
@@ -242,6 +226,16 @@ CB_LOW: Final[str] = "s:low"
 CB_DELETE: Final[str] = "s:del"
 CB_DELETE_YES: Final[str] = "s:del:yes"
 CB_DELETE_NO: Final[str] = "s:del:no"
+# Per-image and Recently Deleted actions; the image ID (32 hex) follows the prefix. Every
+# action is scoped by the caller's own user_key, so another user's ID matches nothing.
+CB_IMG_DELETE: Final[str] = "img:del:"
+CB_TR_RESTORE: Final[str] = "tr:res:"
+CB_TR_PURGE: Final[str] = "tr:pur:"
+CB_TR_PURGE_YES: Final[str] = "tr:purc:"
+CB_TR_EMPTY: Final[str] = "tr:emp"
+CB_TR_EMPTY_YES: Final[str] = "tr:empc"
+CB_TR_NO: Final[str] = "tr:no"
+TRASH_LIST_MAX: Final[int] = 10
 SETTINGS_CALLBACKS: Final[frozenset[str]] = frozenset(
     {CB_DETAIL, CB_TXT, CB_LOW, CB_DELETE, CB_DELETE_YES, CB_DELETE_NO}
 )
@@ -272,6 +266,63 @@ def delete_keyboard() -> InlineKeyboardMarkup:
     )
 
 
+def image_keyboard(image_id: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text=fa.BTN_IMAGE_DELETE, callback_data=CB_IMG_DELETE + image_id)]
+        ]
+    )
+
+
+def trash_keyboard(items: list[str]) -> InlineKeyboardMarkup:
+    rows = [
+        [
+            InlineKeyboardButton(text=f"{n}. {fa.BTN_RESTORE}", callback_data=CB_TR_RESTORE + i),
+            InlineKeyboardButton(text=f"{n}. {fa.BTN_PURGE}", callback_data=CB_TR_PURGE + i),
+        ]
+        for n, i in enumerate(items, 1)
+    ]
+    rows.append([InlineKeyboardButton(text=fa.BTN_EMPTY_TRASH, callback_data=CB_TR_EMPTY)])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def confirm_keyboard(yes: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text=fa.BTN_DELETE_YES, callback_data=yes),
+                InlineKeyboardButton(text=fa.BTN_DELETE_NO, callback_data=CB_TR_NO),
+            ]
+        ]
+    )
+
+
+def _image_id(data: str, prefix: str) -> str | None:
+    value = data.removeprefix(prefix)
+    if len(value) == 32 and all(c in "0123456789abcdef" for c in value):
+        return value
+    return None
+
+
+async def _trash_view(ctx: BotContext, user_key: str) -> tuple[str, InlineKeyboardMarkup | None]:
+    if ctx.storage is None:
+        return fa.STORAGE_OFF, None
+    items = await ctx.storage.list_deleted(user_key)
+    if not items:
+        return fa.TRASH_EMPTY, None
+    now = await ctx.storage.now()
+    shown = items[:TRASH_LIST_MAX]
+    lines = [fa.trash_title(len(items), len(shown)), ""]
+    for n, item in enumerate(shown, 1):
+        deleted = datetime.fromtimestamp(item.deleted_at or 0, UTC).date().isoformat()
+        left = max(0, math.ceil(((item.purge_after or now) - now) / 86_400))
+        lines.append(
+            fa.trash_item(index=n, deleted_day=deleted, days_left=left,
+                          size_kb=max(1, item.stored_bytes // 1024))
+        )  # fmt: skip
+    return "\n".join(lines), trash_keyboard([i.id for i in shown])
+
+
 # ------------------------------------------------------------------ routers
 
 
@@ -292,6 +343,8 @@ def build_router() -> Router:
                 max_megapixels=s.max_image_pixels // 1_000_000,
                 min_side=s.min_image_side,
                 per_minute=s.rate_limit_per_minute,
+                storage_enabled=ctx.storage is not None,
+                quota_text=fa.size_text(s.user_storage_quota_bytes),
             ),
         )
 
@@ -310,8 +363,19 @@ def build_router() -> Router:
         data = query.data
         if data == CB_DELETE:
             await _safe(query.answer())
+            text = fa.DELETE_CONFIRM if ctx.storage is None else fa.DELETE_CONFIRM_STORAGE
             if message is not None:
-                await _safe(message.edit_text(fa.DELETE_CONFIRM, reply_markup=delete_keyboard()))
+                await _safe(message.edit_text(text, reply_markup=delete_keyboard()))
+            return
+        if data == CB_DELETE_YES and ctx.storage is not None:
+            # Every piece of the user's data, at once (Plan §8.1, §8.3); returns only after
+            # the deletion committed and the blobs were unlinked.
+            await ctx.storage.delete_all(user_key)
+            deleted = await ctx.db.delete_user(user_key)
+            log_event(logger, logging.INFO, "user_data_deleted", wal_cleared=deleted.wal_cleared)
+            await _safe(query.answer(fa.DELETED_SHORT))
+            if message is not None:
+                await _safe(message.edit_text(fa.DELETED_STORAGE))
             return
         if data == CB_DELETE_YES:
             deleted = await ctx.db.delete_user(user_key)
@@ -365,6 +429,72 @@ def build_router() -> Router:
             )
         await _reply(message, text)
 
+    @router.message(Command("deleted"))
+    async def on_deleted(message: Message, ctx: BotContext, event_from_user: User) -> None:
+        user_key = ctx.pseudonymizer.user_key(event_from_user.id)
+        try:
+            text, markup = await _trash_view(ctx, user_key)
+        except KeysUnavailableError:
+            text, markup = fa.MAINTENANCE, None
+        await _reply(message, text, reply_markup=markup)
+
+    @router.callback_query(F.data.startswith("img:") | F.data.startswith("tr:"))
+    async def on_item_button(query: CallbackQuery, ctx: BotContext, event_from_user: User) -> None:
+        user_key = ctx.pseudonymizer.user_key(event_from_user.id)
+        message = query.message if isinstance(query.message, Message) else None
+        data = query.data or ""
+        bridge = ctx.storage
+        if bridge is None:
+            await _safe(query.answer(fa.STORAGE_OFF))
+            return
+        try:
+            if data.startswith(CB_IMG_DELETE):
+                image_id = _image_id(data, CB_IMG_DELETE)
+                done = image_id is not None and await bridge.soft_delete(user_key, image_id)
+                await _safe(query.answer(fa.IMAGE_SOFT_DELETED if done else fa.IMAGE_NOT_FOUND))
+                if done and message is not None:
+                    await _safe(message.edit_reply_markup(reply_markup=None))
+                return
+            if data.startswith(CB_TR_RESTORE):
+                image_id = _image_id(data, CB_TR_RESTORE)
+                done = image_id is not None and await bridge.restore(user_key, image_id)
+                await _safe(query.answer(fa.RESTORED if done else fa.IMAGE_NOT_FOUND))
+            elif data.startswith(CB_TR_PURGE_YES):
+                image_id = _image_id(data, CB_TR_PURGE_YES)
+                done = image_id is not None and await bridge.purge(user_key, image_id)
+                await _safe(query.answer(fa.PURGED_SHORT if done else fa.IMAGE_NOT_FOUND))
+            elif data.startswith(CB_TR_PURGE):
+                image_id = _image_id(data, CB_TR_PURGE)
+                await _safe(query.answer())
+                if image_id is not None and message is not None:
+                    await _safe(
+                        message.edit_text(
+                            fa.PURGE_CONFIRM,
+                            reply_markup=confirm_keyboard(CB_TR_PURGE_YES + image_id),
+                        )
+                    )
+                return
+            elif data == CB_TR_EMPTY_YES:
+                await bridge.empty_trash(user_key)
+                await _safe(query.answer(fa.PURGED_SHORT))
+            elif data == CB_TR_EMPTY:
+                await _safe(query.answer())
+                if message is not None:
+                    await _safe(
+                        message.edit_text(
+                            fa.EMPTY_CONFIRM, reply_markup=confirm_keyboard(CB_TR_EMPTY_YES)
+                        )
+                    )
+                return
+            else:  # CB_TR_NO or unknown
+                await _safe(query.answer(fa.DELETE_CANCELLED))
+            text, markup = await _trash_view(ctx, user_key)
+        except KeysUnavailableError:
+            await _safe(query.answer(fa.MAINTENANCE_SHORT))
+            return
+        if message is not None:
+            await _safe(message.edit_text(text, reply_markup=markup))
+
     @router.message(F.photo)
     async def on_photo(message: Message, ctx: BotContext, bot: Bot, event_from_user: User) -> None:
         photo = message.photo[-1] if message.photo else None
@@ -406,73 +536,78 @@ async def _record(
     status: EventStatus,
     code: ErrorCode | None,
     duration_ms: int,
+    priced: list[PricedAttempt] | None = None,
 ) -> None:
+    t = totals(priced or [])
     try:
-        await ctx.db.record_job(user_key, status=status, error_code=code, duration_ms=duration_ms)
+        await ctx.db.record_job(
+            user_key, status=status, error_code=code, duration_ms=duration_ms,
+            input_tokens=t.input_tokens, output_tokens=t.output_tokens,
+            cost_micro=t.cost_micro, cost_unknown=t.cost_unknown,
+        )  # fmt: skip
     except StorageError as exc:
         log_event(logger, logging.ERROR, "storage_failed", error_code=exc.code.value)
 
 
 @dataclass(frozen=True, slots=True)
 class ReplyPlan:
-    """What to send for a successful job (Phase 6): messages, their parse mode, and an
-    optional ``.txt`` attachment. Built in memory only; never stored."""
+    """What to send for a successful analysis: HTML messages and optional attachments.
+    Built in memory only; never stored."""
 
     messages: list[str]
     parse_mode: str | None = None
-    txt: bytes | None = None
+    attachments: list[tuple[str, bytes]] = field(default_factory=list)
 
 
-def _facts(outcome: JobOutcome) -> list[str]:
-    meta = outcome.metadata
-    assert meta is not None  # noqa: S101 - "ok" always carries metadata
-    return fa.image_facts(
-        fmt=meta.format,
-        width=meta.width,
-        height=meta.height,
-        original_width=meta.original_width,
-        original_height=meta.original_height,
-        rotated=(meta.width, meta.height) != (meta.original_width, meta.original_height),
-        had_metadata=meta.had_metadata,
-        frame_count=meta.frame_count,
-    )
-
-
-def _result_plan(outcome: JobOutcome, prefs: UserSettings) -> ReplyPlan:
-    """The Phase 6 report when OCR ran (HTML, maybe a TXT), else the image facts.
-
-    If building or rendering the report fails, the accepted Phase 5 plain-text reply is
-    sent instead: the report reads the stage results and never modifies them, so the
-    OCR, quality and classification results are still intact (PHASE_6.md §4)."""
-    if outcome.metadata is None:  # pragma: no cover - "ok" always carries metadata
-        return ReplyPlan([fa.error(ErrorCode.INTERNAL, get_correlation_id())])
-    facts = _facts(outcome)
-    if outcome.ocr is None:
-        return ReplyPlan([fa.result(facts)])
-    try:
-        report = build_report(
-            metadata=outcome.metadata,
-            ocr=outcome.ocr,
-            quality=outcome.quality,
-            classification=outcome.classification,
-            facts=facts,
-            detail=prefs.detail,
-            list_uncertain=prefs.low_conf_list,
+def usage_lines(priced: list[PricedAttempt]) -> list[str]:
+    """The per-request usage block (Plan §9.4); unknown values never shown as 0."""
+    if not priced:
+        return []
+    lines = [
+        fa.usage_line(
+            attempt=a.usage.attempt, attempts=len(priced),
+            input_tokens=a.usage.prompt_tokens if a.usage.usage_available else None,
+            output_tokens=a.usage.completion_tokens if a.usage.usage_available else None,
+            total_tokens=_total(a.usage), cost_usd=format_usd(a.cost_micro),
         )
-        rendered = report_fa.render(report, attach_txt=prefs.attach_txt)
+        for a in priced
+    ]  # fmt: skip
+    return [*lines, fa.USAGE_NOTE]
+
+
+def _total(usage: AttemptUsage) -> int | None:
+    if not usage.usage_available:
+        return None
+    if usage.total_tokens is not None:
+        return usage.total_tokens
+    return (usage.prompt_tokens or 0) + (usage.completion_tokens or 0)
+
+
+def _result_plan(
+    result: VisionResult, prefs: UserSettings, usage: list[str] | None = None
+) -> ReplyPlan:
+    try:
+        rendered = vision_fa.render(result, attach_txt=prefs.attach_txt, usage=usage)
     except Exception as exc:
         log_event(logger, logging.ERROR, "report_failed", error_type=_error_type(exc))
-        fallback = fa.ocr_result(outcome.ocr, facts, outcome.quality, outcome.classification)
-        return ReplyPlan(fallback)
+        return ReplyPlan([fa.error(ErrorCode.INTERNAL, get_correlation_id())])
     log_event(
         logger,
         logging.INFO,
         "report_built",
         detail=prefs.detail,
-        messages=len(rendered.messages),
+        messages=min(len(rendered.messages), 50),
         txt=rendered.txt_reason,
     )
-    return ReplyPlan(rendered.messages, "HTML", rendered.txt)
+    return ReplyPlan(rendered.messages, "HTML", rendered.attachments)
+
+
+_VISION_STATUS: Final[dict[ErrorCode, EventStatus]] = {
+    ErrorCode.VISION_TIMEOUT: "timeout",
+    ErrorCode.VISION_REJECTED: "rejected",
+    ErrorCode.VISION_IMAGE_TOO_LARGE: "rejected",
+    ErrorCode.VISION_REFUSED: "rejected",
+}
 
 
 async def _prefs(ctx: BotContext, user_key: str) -> UserSettings:
@@ -521,7 +656,23 @@ async def process_image(
     job_dir: Path | None = None
     handed_over = False
     status: Message | None = None
+    bridge = ctx.storage
     try:
+        if bridge is not None:
+            # Secure storage: no new image unless the current key is held (Plan §7.2),
+            # and no upload past the quota (Plan §7.5); both before any download or cost.
+            if not await bridge.available():
+                log_event(logger, logging.INFO, "image_rejected", stage="maintenance",
+                          error_code=ErrorCode.STORAGE.value)  # fmt: skip
+                await _reply(message, fa.MAINTENANCE)
+                return
+            try:
+                await bridge.check_quota(user_key, file_size or settings.max_file_size_bytes)
+            except QuotaExceededError:
+                log_event(logger, logging.INFO, "image_rejected", stage="quota",
+                          error_code=ErrorCode.STORAGE.value)  # fmt: skip
+                await _reply(message, fa.quota_exceeded(fa.size_text(bridge.quota_bytes)))
+                return
         if kind == "photo":
             await _reply(message, fa.PHOTO_HINT)
         status = await _reply(message, fa.RECEIVING)
@@ -547,28 +698,77 @@ async def process_image(
             await _record(ctx, user_key, stage_status, exc.code, _ms(started))
             await _edit(status, message, fa.error(exc.code, correlation_id))
             return
+        # The exact bytes as received (Plan §7.1), read before the supervisor owns the dir.
+        original = (job_dir / INPUT_NAME).read_bytes() if bridge is not None else b""
         waiting = admission.position
         await _edit(status, message, fa.queued(waiting) if waiting > 0 else fa.PROCESSING)
         handed_over = True  # from here on the supervisor owns and deletes job_dir
         outcome = await ctx.runner.run_job(job_dir, INPUT_NAME)
         if outcome.status == "ok":
-            await _record(ctx, user_key, "ok", None, outcome.duration_ms or _ms(started))
-            if outcome.ocr is not None:
-                _log_ocr(outcome.ocr)
-            if outcome.quality is not None:
-                _log_quality(outcome.quality)
-            if outcome.classification is not None:
-                _log_classification(outcome.classification)
-            plan = _result_plan(outcome, await _prefs(ctx, user_key))
+            if outcome.image is None:
+                raise VisionError(ErrorCode.INTERNAL)  # pragma: no cover - pipeline bug
+            stored: tuple[str, str] | None = None
+            if bridge is not None:
+                meta = outcome.metadata
+                try:
+                    stored = await bridge.store_image(
+                        user_key, source=kind, fmt=meta.format if meta else None,
+                        width=meta.original_width if meta else None,
+                        height=meta.original_height if meta else None,
+                        original=original, prepared=outcome.image,
+                        thumb=outcome.thumbnail or b"",
+                    )  # fmt: skip
+                except QuotaExceededError:
+                    log_event(logger, logging.INFO, "image_rejected", stage="quota",
+                              error_code=ErrorCode.STORAGE.value)  # fmt: skip
+                    await _edit(status, message,
+                                fa.quota_exceeded(fa.size_text(bridge.quota_bytes)))  # fmt: skip
+                    return
+                except StorageError as exc:
+                    maintenance = isinstance(exc, KeysUnavailableError)
+                    log_event(logger, logging.ERROR, "image_rejected",
+                              stage="maintenance" if maintenance else "storage",
+                              error_code=ErrorCode.STORAGE.value)  # fmt: skip
+                    await _edit(status, message,
+                                fa.MAINTENANCE if maintenance else fa.STORAGE_FAILED)  # fmt: skip
+                    return
+                finally:
+                    original = b""
+            await _edit(status, message, fa.ANALYSING)
+            try:
+                result = await ctx.vision.analyse(outcome.image)
+            except VisionError as exc:
+                log_event(
+                    logger,
+                    logging.INFO,
+                    "image_rejected",
+                    stage="vision",
+                    error_code=exc.code.value,
+                )
+                priced = await _store_failure(ctx, user_key, stored, exc)
+                await _record(
+                    ctx, user_key, _VISION_STATUS.get(exc.code, "unavailable"), exc.code,
+                    _ms(started), priced,
+                )  # fmt: skip
+                await _edit(status, message, fa.error(exc.code, correlation_id))
+                return
+            priced = await _store_result(ctx, user_key, stored, result)
+            await _record(ctx, user_key, "ok", None, _ms(started), priced)
+            plan = _result_plan(result, await _prefs(ctx, user_key), usage_lines(priced))
             first, *rest = plan.messages
-            await _edit(status, message, first, parse_mode=plan.parse_mode)
-            for text in rest:
-                await _reply(message, text, parse_mode=plan.parse_mode)
-            if plan.txt is not None:
+            markup = image_keyboard(stored[0]) if stored is not None else None
+            if rest:
+                await _edit(status, message, first, parse_mode=plan.parse_mode)
+                for text in rest[:-1]:
+                    await _reply(message, text, parse_mode=plan.parse_mode)
+                await _reply(message, rest[-1], parse_mode=plan.parse_mode, reply_markup=markup)
+            else:
+                await _edit(status, message, first, parse_mode=plan.parse_mode,
+                            reply_markup=markup)  # fmt: skip
+            for name, data in plan.attachments:
                 await _safe(
                     message.answer_document(
-                        BufferedInputFile(plan.txt, filename=report_fa.TXT_NAME),
-                        caption=report_fa.TXT_CAPTION,
+                        BufferedInputFile(data, filename=name), caption=vision_fa.TXT_CAPTION
                     )
                 )
             return
@@ -588,48 +788,54 @@ async def process_image(
         ctx.admission.release(user_key)
 
 
-def _log_ocr(ocr: OcrResult) -> None:
-    """Counts and timings only: never text, boxes or anything derived from content."""
-    log_event(
-        logger,
-        logging.INFO,
-        "ocr_finished",
-        lines=ocr.stats.line_count,
-        words=ocr.stats.word_count,
-        low_confidence_lines=ocr.stats.low_confidence_lines,
-        unreadable_regions=ocr.stats.unreadable_regions,
-        orientation=ocr.orientation_degrees,
-        text_detected=ocr.text_detected,
-        truncated=ocr.truncated,
-        ocr_ms=ocr.duration_ms,
-    )
+async def _store_result(
+    ctx: BotContext, user_key: str, stored: tuple[str, str] | None, result: VisionResult
+) -> list[PricedAttempt]:
+    """Persist the pass-1 text exactly as received, the usage rows and the job state.
+    Without storage, only price the attempts for the usage line."""
+    if ctx.storage is None:
+        return await _price_only(ctx, result.attempts)
+    job_id = stored[1] if stored is not None else None
+    try:
+        priced = await ctx.storage.record_usage(user_key, job_id, result.attempts)
+        if job_id is not None:
+            await ctx.storage.record_extraction(user_key, job_id, result.text)
+            await ctx.storage.finish_job(user_key, job_id, "ok", None)
+    except StorageError as exc:
+        log_event(logger, logging.ERROR, "storage_failed", error_code=exc.code.value)
+        return []
+    return priced
 
 
-def _log_quality(quality: QualityResult) -> None:
-    """Counts, the highest severity and timing only: no boxes, metrics or content."""
-    log_event(
-        logger,
-        logging.INFO,
-        "quality_finished",
-        status=quality.status,
-        issues=len(quality.issues),
-        detected=sum(1 for i in quality.issues if i.status == "detected"),
-        possible=sum(1 for i in quality.issues if i.status == "possible"),
-        max_severity=quality.max_severity or "none",
-        quality_ms=quality.duration_ms,
-    )
+async def _store_failure(
+    ctx: BotContext, user_key: str, stored: tuple[str, str] | None, exc: VisionError
+) -> list[PricedAttempt]:
+    """Failed requests that report usage are recorded too (Plan §9.1)."""
+    attempts = tuple(a for a in exc.attempts if isinstance(a, AttemptUsage))
+    if ctx.storage is None:
+        return await _price_only(ctx, attempts)
+    job_id = stored[1] if stored is not None else None
+    try:
+        priced = await ctx.storage.record_usage(user_key, job_id, attempts)
+        if job_id is not None:
+            await ctx.storage.finish_job(user_key, job_id, "failed", exc.code.value)
+    except StorageError as err:
+        log_event(logger, logging.ERROR, "storage_failed", error_code=err.code.value)
+        return []
+    return priced
 
 
-def _log_classification(result: ClassificationResult) -> None:
-    """Status, decided flag and timing only: no label, scores, features or content."""
-    log_event(
-        logger,
-        logging.INFO,
-        "classification_finished",
-        status=result.status,
-        decided=result.decided,
-        classify_ms=result.duration_ms,
-    )
+async def _price_only(ctx: BotContext, attempts: tuple[AttemptUsage, ...]) -> list[PricedAttempt]:
+    if not attempts:
+        return []
+    try:
+        conn = ctx.db.sync.connection
+        return await ctx.db.run(
+            price_only, conn, ctx.settings.deepseek_model, time.time(), attempts
+        )
+    except StorageError as exc:
+        log_event(logger, logging.ERROR, "storage_failed", error_code=exc.code.value)
+        return [PricedAttempt(a, None) for a in attempts]
 
 
 def _ms(started: float) -> int:

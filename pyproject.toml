@@ -8,6 +8,10 @@ requires-python = ">=3.12,<3.13"
 # and requirements.lock (generated; see Makefile target `lock`).
 dependencies = [
     "aiogram==3.34.0",
+    # HTTP client for the DeepSeek API (already required by aiogram; pinned directly).
+    "aiohttp==3.14.5",
+    # AES-256-GCM and HMAC for encrypted storage (P7). Apache-2.0 OR BSD-3-Clause.
+    "cryptography==51.0.1",
     "pillow==13.0.0",
     "pydantic==2.14.4",
     "pydantic-settings==2.16.4",
@@ -21,6 +25,8 @@ dev = [
     "hypothesis==6.170.32",
     "ruff==0.17.6",
     "mypy==2.4.1",
+    # Dependency vulnerability audit (P7 engineering requirement). Apache-2.0, dev only.
+    "pip-audit==2.10.1",
 ]
 
 [tool.uv]
@@ -43,28 +49,12 @@ ignore = []
 "tests/test_digits.py" = ["RUF001"]
 # Persian user texts and the tests that check them legitimately contain Arabic-script letters.
 "image_inspector/bot/messages_fa.py" = ["RUF001"]
-"image_inspector/bot/quality_fa.py" = ["RUF001"]
-"image_inspector/bot/classify_fa.py" = ["RUF001"]
-"image_inspector/bot/report_fa.py" = ["RUF001"]
+"image_inspector/bot/vision_fa.py" = ["RUF001"]
+# The DeepSeek prompt example and the mask characters are Persian/Unicode by design.
+"image_inspector/vision/*.py" = ["RUF001"]
 "tests/test_report*.py" = ["RUF001", "RUF003"]
-# pytest fixture imported from test_bot and requested by name.
-"tests/test_bot_report.py" = ["RUF001", "F811"]
-"tests/test_quality*.py" = ["RUF001", "S311"]
-# Synthetic quality fixtures: a seeded RNG for reproducible images, not for security.
-"tests/support/quality_images.py" = ["S311"]
-"tests/support/class_images.py" = ["S311"]
-"tests/test_classif*.py" = ["RUF001", "S311"]
 "tests/test_bot*.py" = ["RUF001"]
-# Phase 3 OCR: Persian/Arabic characters are the subject of the OCR code and its tests.
-"image_inspector/ocr/*.py" = ["RUF001", "RUF003"]
-"tests/test_ocr*.py" = ["RUF001", "RUF003"]
-# Offline OCR benchmark tooling (not shipped): Persian corpus text, a seeded RNG for
-# reproducible degradations, subprocess calls to the benchmarked CLI, sys.path setup.
-"tools/ocr_bench/**" = ["RUF001", "RUF003", "S311", "S603", "S607", "E402"]
-# Offline quality benchmark tooling (not shipped): seeded RNG, sys.path setup.
-"tools/quality_bench/**" = ["RUF001", "S311", "E402"]
-# Offline classification benchmark tooling (not shipped): Persian keywords, seeded RNG.
-"tools/class_bench/**" = ["RUF001", "S311", "E402"]
+"tests/test_vision*.py" = ["RUF001", "RUF003"]
 
 [tool.mypy]
 python_version = "3.12"

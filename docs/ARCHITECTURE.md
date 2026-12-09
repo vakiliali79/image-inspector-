@@ -1,5 +1,13 @@
 # Image Inspector — Architecture
 
+> **Superseded in part (2026-12-09): DeepSeek migration.** The local OCR system (Tesseract,
+> image-quality analysis, rule-based classification, the OCR report) is **retired** and has been
+> removed from the code. Every image is now analysed by the external DeepSeek vision API
+> (`deepseek-flash`), with no OCR and no fallback. Wherever this document describes local-only
+> processing, "no paid AI APIs", OCR engines, OCR models or OCR settings, that text is
+> history only. The current design is in
+> [phases/DEEPSEEK_MIGRATION.md](phases/DEEPSEEK_MIGRATION.md).
+
 Status: Phase 0 proposal (revision 3). Module names and the layout are proposals that Phase 1 will fix in code.
 
 ## 1. Architectural principles
@@ -155,6 +163,41 @@ InspectionResult : image_meta(w,h,format,orig_w,orig_h), orientation, issues[], 
 ```
 
 ### 5.2 Persistent storage (SQLite): pseudonymous, non-content
+
+> **Planned change (decision D2 approved 2026-12-09; effective only when Phase 7 is accepted).**
+> Original images, extracted and corrected text and structured financial records will be
+> stored **encrypted at rest** (AES-256-GCM, envelope keys), isolated per user, served only
+> through authorised backend endpoints, kept until the user deletes them, held in Recently
+> Deleted for 30 days and then purged; delete-all stays immediate. The exact original upload
+> (with embedded metadata, never shown) is kept; only metadata-stripped derivatives are
+> displayed. Pass-1 text is stored byte-exact; display transforms are presentation-only.
+> Deletion relies on **cryptographic erasure** (destroying keys), not on physical overwriting:
+> purged items are inaccessible to every application and admin path at once, backup sets
+> containing them are deleted at 6 days, and residual bytes become undecryptable within 7
+> days through provider-enforced destruction of daily epoch-key versions in an external KMS
+> (24-hour destruction delay included; independent of the 30-day master-key rotation and of
+> this service's availability; plaintext epoch keys exist only in a key-holder process with
+> hard lifetime limits, so a restart during a KMS outage means maintenance, not a longer deadline); a MAC-chained deletion ledger is applied on every restore and
+> start, so a backup cannot restore deleted content. The authoritative definition is
+> [CATEGORIZATION_PLAN.md](phases/CATEGORIZATION_PLAN.md) §8; it is not restated here. Per-user daily counts: 400 days (removed by delete-all); global
+> statistics: 365 days; quota 2 GB per user. Until Phase 7 is accepted,
+> everything in this section, including the "Never stored" list and `tests/test_storage.py`,
+> remains in force unchanged. Exact replacement text: [CATEGORIZATION_PLAN.md](phases/CATEGORIZATION_PLAN.md) §16.
+>
+> **P7 implementation status (2026-12-09, development branch, not accepted, not deployed).**
+> The design above is implemented behind `STORAGE_ENABLED` (default `false`; refused in
+> production until a production KMS adapter exists in P15). With storage off, the bot and
+> this section behave exactly as before. Components: `crypto/aead.py` (AES-256-GCM, AAD),
+> `kms/` (`KeyManager` adapter and the development/test emulator), `keyholder/` (separate
+> process, sole holder of epoch keys and the KMS credential), `storage/migrate.py` and
+> `storage/migrations/` (schema v2, forward-only, pre-migration copy kept 6 days),
+> `storage/keys.py` (key service, four-phase daily roll, invariant and repair check),
+> `storage/vault.py` and `storage/blobs.py` (per-user repository, Recently Deleted, purge,
+> delete-all, quota), `storage/ledger.py` (deletion ledger), `storage/backup.py`,
+> `storage/offsite.py` and `storage/restore.py` (backups, verifier, restore tool),
+> `storage/secure.py` (start-up, maintenance, alerts), `pricing.py` (pricing versions and
+> cost estimates). Evidence: [PHASE_7.md](phases/PHASE_7.md); threats:
+> [THREAT_MODEL.md](THREAT_MODEL.md); procedures: [OPERATIONS.md](OPERATIONS.md).
 
 **User key.** `user_key = HMAC-SHA256(PSEUDONYM_KEY, telegram_user_id)`. The secret key comes from an environment variable or Docker secret and is never stored in the database or logs.
 

@@ -12,7 +12,7 @@ converted to U+06CC and U+06A9), the Arabic decimal and thousands separators
 No Unicode normalisation (NFC/NFKC) is applied. The function is idempotent.
 
 This function builds the normalised text view and post-processes generated
-report text. It must never be applied to raw OCR output (`text_raw`).
+report text. It must never be applied to a value shown as printed on the image (`raw`).
 """
 
 from typing import Final

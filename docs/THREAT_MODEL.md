@@ -1,0 +1,105 @@
+# Threat Model
+
+Version 1, written in Phase P7 (2026-12-09). Updated in every later phase
+([phases/DELIVERY_PLAN.md](phases/DELIVERY_PLAN.md), rule 7). The authoritative design is
+[phases/CATEGORIZATION_PLAN.md](phases/CATEGORIZATION_PLAN.md) §7–§8; this document lists
+what is protected, from whom, where the trust boundaries are, and which control and which
+test cover each abuse case. Status of P7: implemented on the development branch, **not
+accepted, not deployed**; production refuses to enable storage until a production KMS
+adapter exists (P15).
+
+## 1. Assets
+
+| # | Asset | Where it lives | Protection |
+|---|---|---|---|
+| A1 | Exact original images (with EXIF, GPS, device tags) | encrypted blobs in the data volume | AES-256-GCM per image key; never displayed; never in columns, logs or output |
+| A2 | Pass-1 raw extraction text (byte-exact) | encrypted column | per-image key, immutability trigger, AAD binding |
+| A3 | Prepared image and thumbnail (metadata stripped) | encrypted blobs | per-image key |
+| A4 | Per-image keys `K_i` | wrapped by the user's generation key | never stored unwrapped |
+| A5 | Per-user generation keys | derived inside the key holder from the epoch key | bot caches with TTL and a hard lifetime limit |
+| A6 | Epoch keys `E_e` | plaintext only in the key-holder process; wrapped by KMS version `v_e` in `epoch_keys` | non-dumpable process, no export operation, hard lifetime limit, KMS destruction |
+| A7 | KMS credential | key-holder and restore-tool settings only | the bot refuses `KMS_CREDENTIAL`; test and production credentials are mutually refused |
+| A8 | Deletion ledger and its MAC key | two ledger copies plus one in every backup set; MAC key wrapped in `ledger_head` | HMAC chain; fail-closed on missing, broken, truncated or forged ledgers |
+| A9 | Backup sets | local backup volume and the off-site target | encrypted stream, set key wrapped by `E_e`, expiry from the epoch (never from the header) |
+| A10 | Pseudonymous identifiers, usage and cost rows | database | HMAC pseudonyms; no content; aggregates removed by delete-all |
+| A11 | Telegram bot token, `PSEUDONYM_KEY`, provider API key | bot settings | unchanged from earlier phases |
+
+## 2. Actors
+
+| Actor | Capability assumed | Goal |
+|---|---|---|
+| T1 Other Telegram user | sends any update, guesses IDs | read, count, delete, restore or purge another user's items |
+| T2 Former user / user who deleted data | — | (the user's interest) deleted data must not come back |
+| T3 Attacker with a copy of the data volume or a backup (stolen disk, leaked backup, old snapshot) | offline, unlimited time, no running process | recover content, especially deleted content |
+| T4 Local unprivileged process on the host | runs as another Unix user | read keys from the key holder's memory or socket |
+| T5 Attacker with root on the host, *after* the fact | dumps memory, reads disks | recover content deleted more than 7 days earlier |
+| T6 Operator error | restores an old backup, runs the wrong profile | resurrect deleted data or use test keys in production |
+| T7 KMS provider fault | does not destroy on time, outage | extend the life of key material |
+
+Out of scope (documented, not defended): a root attacker on the live host *while* data is
+still live (they can read what the service can read); compromise of the KMS provider itself;
+the external image processor's own retention (stated to users, Plan §16).
+
+## 3. Trust boundaries
+
+```text
+Telegram ──(HTTPS)── bot process ──(Unix socket, SO_PEERCRED)── key holder ──(KMS API)── KMS
+                       │                                           │
+                       │ read/write                                │ read-only connection
+                       ▼                                           ▼
+                 SQLite + blobs (data volume) ◄────────────────────┘
+                       │
+                       └── backup sets ──► local backup volume ──► off-site target
+```
+
+- **B1 Telegram → bot:** every update is untrusted; every storage call is scoped by the
+  sender's pseudonym (`account_id` derived server-side), never by an ID from the update.
+- **B2 bot → key holder:** the socket is 0600 and peers are checked by user ID; the bot can
+  only ask for wrap/unwrap under live epochs and roll operations; no operation returns an
+  epoch key.
+- **B3 key holder → KMS:** only the key holder and the short-lived restore tool hold the
+  credential; the master key never leaves the KMS.
+- **B4 data at rest:** everything sensitive on disk is sealed with AES-256-GCM and an AAD
+  that names table, column, row and owner, so moving ciphertext between rows or users fails.
+- **B5 backups:** a set is useful only while its KMS version exists (≤ `S_e + 7 days`).
+
+## 4. Abuse cases, controls and evidence
+
+| # | Abuse case | Control | Test evidence |
+|---|---|---|---|
+| X1 | T1 lists, reads, deletes, restores or purges another user's image by ID | all vault queries are filtered by the caller's account; composite foreign keys; cross-user references rejected | `test_secure_storage.py` isolation tests and random-ID property test; `test_bot_storage.py` foreign-ID callbacks |
+| X2 | T3 reads content from a copied volume, WAL, backup or KMS state | everything sealed; plaintext scans | `test_secure_storage.py` plaintext scans (data, WAL, backup, off-site, KMS state, logs) |
+| X3 | T3 swaps ciphertext between rows/users | AAD binding | tamper and swap-AAD tests |
+| X4 | T2/T6 restores a backup taken before a deletion | ledger applied before re-key; restore refused without a live ledger | restore-does-not-resurrect tests; AC-K10 |
+| X5 | T3 recovers purged content from residue (free pages, WAL, old backup) | keys deleted in the purge transaction, `secure_delete`, checkpoint; epoch roll re-wraps survivors; KMS destroys `v_e` by `S_e + 7 days` | G1 tests (no wrapped key in DB/WAL); AC-K5; KMS schedule tests |
+| X6 | Crash mid-purge leaves data readable or the ledger behind | ledger append first; start-up replay completes purges | crash-at-each-step tests |
+| X7 | Forged or truncated ledger hides a deletion | HMAC chain, head in DB, two copies, fail-closed | ledger fail-closed tests; one-copy repair |
+| X8 | T4 reads keys from key-holder memory | `RLIMIT_CORE=0`, `PR_SET_DUMPABLE=0`, `MADV_DONTDUMP`, `mlock` best effort | AC-K6 (no core on SIGABRT; non-root ptrace gets EPERM) |
+| X9 | T5 dumps memory long after deletion | hard lifetime limits on key holder and bot caches, daily recycling, old epochs refused even if the KMS still unwraps | AC-K4, AC-K5 (memory dumps contain no older keys) |
+| X10 | KMS outage used to keep old keys alive (T7) | deadlines fixed at version creation; key holder exits at the hard limit; restart during outage = maintenance | AC-K1, AC-K3, AC-K11 |
+| X11 | KMS does not destroy (T7) | verifier checks destruction state, alerts and repeats the request | `test_failure_cases.py` fail-destroy test |
+| X12 | Interrupted roll leaves keys under a retired epoch | rewrap in one transaction; confirmation reads committed state | AC-K7, AC-K8, AC-K9 |
+| X13 | T6 runs test keys in production or the emulator in production | profile checks in bot, key holder, emulator | `test_profiles.py` |
+| X14 | Keys or content in logs | declared content-free log events only | log scans, `test_log_schemas.py` |
+| X15 | Storage exhaustion by one user | per-user quota, refusal, nothing auto-deleted | quota tests |
+
+## 5. Residual risks (P7)
+
+- Copies of key bytes made inside the `cryptography` library cannot be wiped from Python;
+  they are removed only at process exit (hence daily recycling and hard lifetime limits).
+- `mlock` may fail without `CAP_IPC_LOCK`; this is reported, not assumed.
+- The off-site target is a local directory stand-in; the real target and its lifecycle
+  rules are chosen in P15.
+- Container separation (own Unix user, read-only database mount for the key holder) is a
+  P15 deployment task; in P7 the separation is by process and socket peer check.
+- A root attacker on the live host can read live data; this is outside the model.
+
+## 6. Security checklist (P7)
+
+- [x] No secrets, keys or `.env` files committed; `.env.example` holds placeholders only.
+- [x] Key material never logged; plaintext and key scans over files and logs.
+- [x] Production refuses the emulator, test credentials and enabling storage.
+- [x] New dependency (`cryptography`, with `cffi`, `pycparser`) licence-reviewed and hash-pinned.
+- [x] Deletion deadlines never extended by any failure path (AC-K1, AC-K3, AC-K11).
+- [x] `pip-audit`: no known vulnerabilities (runtime and dev locks; `PHASE_7.md` §4.1).
+- [ ] Owner manual acceptance (test bot) — pending.

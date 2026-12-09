@@ -219,7 +219,37 @@ def test_only_helpers_module_imports_subprocess() -> None:
                 and node.attr in FORBIDDEN_CALL_NAMES
             ):
                 offenders.append(path.relative_to(PACKAGE))
-    assert offenders == [Path("workers/helpers.py")]
+    # keyholder/server.py starts only its own successor for the in-memory hand-over
+    # (Plan §7.3): a fixed argument list of this interpreter, the key passed over an
+    # inherited socketpair. It never runs a worker or a shell.
+    # cli.py re-executes the bot itself after a key roll (Plan §7.3 recycling), pinned by
+    # test_cli_reexec_is_fixed below.
+    assert sorted(set(offenders)) == [
+        Path("cli.py"), Path("keyholder/server.py"), Path("workers/helpers.py"),
+    ]  # fmt: skip
+
+
+def test_cli_reexec_is_fixed() -> None:
+    source = (PACKAGE / "cli.py").read_text(encoding="utf-8")
+    assert source.count("os.exec") == 1
+    assert 'os.execv(sys.executable, [sys.executable, "-m", "image_inspector"])' in source
+
+
+def test_keyholder_spawns_only_its_successor() -> None:
+    source = (PACKAGE / "keyholder" / "server.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    calls = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "subprocess"
+    ]
+    assert [c.func.attr for c in calls] == ["Popen"]  # type: ignore[attr-defined]
+    keywords = {k.arg for k in calls[0].keywords}
+    assert "shell" not in keywords
+    assert '"-m", "image_inspector.keyholder", "--successor-fd"' in source
 
 
 def test_helpers_module_never_detaches_children() -> None:

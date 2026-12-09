@@ -1,5 +1,13 @@
 # Image Inspector — Project Vision
 
+> **Superseded in part (2026-12-09): DeepSeek migration.** The local OCR system (Tesseract,
+> image-quality analysis, rule-based classification, the OCR report) is **retired** and has been
+> removed from the code. Every image is now analysed by the external DeepSeek vision API
+> (`deepseek-flash`), with no OCR and no fallback. Wherever this document describes local-only
+> processing, "no paid AI APIs", OCR engines, OCR models or OCR settings, that text is
+> history only. The current design is in
+> [phases/DEEPSEEK_MIGRATION.md](phases/DEEPSEEK_MIGRATION.md).
+
 Status: Phase 0 (planning, revision 1). No application code exists yet.
 Date: 2026-12-06
 
@@ -30,6 +38,14 @@ Existing OCR bots mostly dump text. They do not:
 | **Persian-first** | Persian UI, RTL-aware reading order, Persian + English OCR, ASCII digits (0-9) in every number shown. |
 | **Private** | Images and extracted text are processed in temporary storage and deleted. Nothing is sent to third-party AI services. Only pseudonymous, non-content usage counters are kept, for limited periods, and users can delete them. |
 | **Free to run** | No paid APIs. CPU-only inference on the owner's VPS. |
+
+> **Planned change (2026-12-09).** The "Private" and "Free to run" principles above are already
+> superseded in part by the DeepSeek migration (an external, paid image processor). When
+> Phase 7 is accepted, "Private" becomes: encrypted, per-user, user-deletable storage of
+> images and results, 30-day Recently Deleted, immediate delete-all, no public URLs. See
+> [phases/CATEGORIZATION_PLAN.md](phases/CATEGORIZATION_PLAN.md) §7, §8 and §16.
+> The storage is implemented in P7 on the development branch (off by default, refused in
+> production until P15) and awaits acceptance: [phases/PHASE_7.md](phases/PHASE_7.md).
 
 ## 4. Target users
 

@@ -1,5 +1,13 @@
 # Image Inspector — Roadmap
 
+> **Superseded in part (2026-12-09): DeepSeek migration.** The local OCR system (Tesseract,
+> image-quality analysis, rule-based classification, the OCR report) is **retired** and has been
+> removed from the code. Every image is now analysed by the external DeepSeek vision API
+> (`deepseek-flash`), with no OCR and no fallback. Wherever this document describes local-only
+> processing, "no paid AI APIs", OCR engines, OCR models or OCR settings, that text is
+> history only. The current design is in
+> [phases/DEEPSEEK_MIGRATION.md](phases/DEEPSEEK_MIGRATION.md).
+
 ## Governance (applies to every phase)
 
 1. Phases run strictly in order. None is skipped or started early.
@@ -9,6 +17,8 @@
 5. **The next phase starts only after explicit approval from the owner.**
 6. No deployment and no change to the VPS without explicit authorisation. Unrelated VPS services are never touched.
 7. No paid AI APIs. Persian OCR requirements are never compromised. ASCII digits in all numeric output.
+8. Since the DeepSeek migration, item 7's "No paid AI APIs" is superseded: the configured external image processor is a paid API, and its usage and estimated cost are tracked and shown to users (CATEGORIZATION_PLAN.md §9). ASCII digits in all numeric output still applies.
+9. No phase is marked complete without recorded evidence (real test output and the owner's acceptance).
 
 Effort estimates are rough working-session sizes, not calendar promises.
 
@@ -85,7 +95,7 @@ Scope:
 - Fusion logic, uncertainty threshold, fallback when the model is missing.
 - Evaluation on a labelled category set: confusion matrix, latency, RAM. Decision on the default mode per VPS tier.
 
-## Phase 6 — Intelligent report engine (size: M) — implemented, awaiting the owner's review
+## Phase 6 — Intelligent report engine (size: M) — superseded by the DeepSeek migration (owner decision Q12, 2026-12-09)
 
 Implementation, scores, layout, splitting, TXT, tests and open items: `docs/phases/PHASE_6.md`. A typed report (`report/`) built from the unchanged OCR, quality and classification results, with a quality score and a readability score (heuristic estimates with factors, built from the accepted Phase 4 severities), Persian short and full templates, ASCII digits, Telegram HTML escaping, deterministic splitting, and a UTF-8 `.txt` when the report needs more than 3 messages or the user asks for it. If report generation fails, the bot falls back to the Phase 5 reply. Open: the manual Telegram rendering test on real clients (so no directional marks are inserted yet); the score weights are not calibrated on real images (Phase 7); the TXT ends with verbatim `text_norm` and `text_raw` sections (owner decision, 2026-12-09). Phase 7 starts only on the owner's explicit authorisation.
 
@@ -98,7 +108,38 @@ Scope:
 - Uncertain-text marking and the "OCR confidence ≠ accuracy" wording.
 - Snapshot tests of rendered reports.
 
-## Phase 7 — Integration and testing (size: L)
+> **Status (2026-12-09, owner decision Q12):** Phase 6 is superseded by the DeepSeek migration; its
+> OCR report code no longer exists. Final acceptance of the migration depends on the owner's
+> documented real Telegram test ([phases/DEEPSEEK_MIGRATION.md](phases/DEEPSEEK_MIGRATION.md) §8).
+
+## Inserted phases P7–P15 (plan revision 4, 2026-12-09; nothing has started)
+
+- Architecture and every policy: [phases/CATEGORIZATION_PLAN.md](phases/CATEGORIZATION_PLAN.md).
+- **Authoritative phase definitions** (scope, exclusions, dependencies, security and privacy,
+  database/API/UI changes, automated, manual and failure tests, documentation, exit
+  criteria): [phases/DELIVERY_PLAN.md](phases/DELIVERY_PLAN.md). This roadmap only lists the
+  phases.
+
+Approved: D2 (architecture), D5 (hosting deferred), D6, Q1–Q12, and the capabilities added on
+2026-12-09 (export, concurrent processing, manual editing, cost and usage controls, duplicate
+prevention and reliability, the engineering and Mini App quality requirements), the phase
+order D8 and decisions D9–D16 (CATEGORIZATION_PLAN §24). D1, D3, D4 and D7 are the design
+baseline. Pending: the closure step and the owner's approval to start P7.
+
+| Phase | Name | Size |
+|---|---|---|
+| C | Closure: owner's real Telegram test of the DeepSeek migration (Phase 6 already recorded as superseded) | S |
+| P7 | Secure storage, encryption and the deletion lifecycle; threat model; migrations; environment separation | L |
+| P8 | Processing queue, concurrency, reliability, idempotency, duplicates, cost and usage controls | L |
+| P9 | Pass 2: contextual correction, structured extraction, categorization; provider abstraction | L |
+| P10 | Manual editing, review and audit trail | M |
+| P11 | Mini App backend API and authentication | L |
+| P12 | Data export | M |
+| P13 | Mini App frontend | L |
+| P14 | Integration, hardening, performance, security review, disaster-recovery drills (former Phase 7) | L |
+| P15 | Production deployment, separate authorisation (former Phase 8) | M |
+
+## Phase 7 — Integration and testing (size: L) → now P14 (history; see DELIVERY_PLAN.md)
 
 Scope:
 - Replace the stub with the full pipeline. End-to-end tests through mocked Telegram.
@@ -107,7 +148,7 @@ Scope:
 - Memory optimisation (working resolution, thread counts, worker recycling, model choice per tier).
 - Threshold recalibration, bug fixing, privacy audit (logs contain no content; temp dir empty after N jobs, including failure paths).
 
-## Phase 8 — Production deployment (size: M), requires explicit authorisation
+## Phase 8 — Production deployment (size: M), requires explicit authorisation → now P15 (history; see DELIVERY_PLAN.md)
 
 Scope:
 - `compose.prod.yaml`: resource limits, read-only rootfs, tmpfs, health check, restart policy, log rotation.
@@ -119,6 +160,14 @@ Scope:
 ---
 
 ## Dependency map
+
+Current plan (approved 2026-12-09; P3–P6 retired or superseded by the DeepSeek migration):
+
+```
+C closure ─► P7 storage ─► P8 queue+limits ─► P9 pass 2 ─► P10 editing ─► P11 API ─► P12 export ─► P13 Mini App UI ─► P14 hardening ─► P15 deploy
+```
+
+Original plan (history):
 
 ```
 P1 foundation ─► P2 bot core ─► P3 OCR ─► P4 quality ─► P5 classify ─► P6 report ─► P7 integration ─► P8 deploy
