@@ -1,14 +1,42 @@
-# Financial Categorization, Contextual Correction, Secure History and Mini App — Architecture Plan
+# Image Inspector — Architecture Plan: Secure History, Two-Pass Correction, Categorization, Review, Export and Mini App
 
-Status: **planning document, revision 3 (2026-12-09).**
+Status: **planning document, revision 4 (2026-12-09).**
 
 - Branch: `ccr-e53f2e54-nn9xuh`.
 - Revision 1 was commit `74f3aa8`; revision 2 was `6f1ecdb`. Revision 3 records the owner's
   answers to Q1–Q12 (§18) and the mandatory clarifications on raw-text immutability, the
   deletion, backup and key lifecycle, original image bytes and correction safety.
+- Revision 4 adds the newly approved capabilities (export, concurrent processing, manual
+  editing, cost and usage controls, duplicate prevention and reliability), the engineering
+  requirements, the Mini App quality requirements, and a **security correction** of the
+  deletion lifecycle (§8.0: cryptographic erasure is the guarantee; physical overwriting is
+  not). Contradictions found with revision 3 are listed in §25, not silently changed.
+
+**Where each policy is defined (one authoritative place each):**
+
+| Policy | Authoritative section |
+|---|---|
+| Raw extraction immutability and presentation-only display | §3.3 |
+| Correction safety (pass 2) | §4 |
+| Categories | §5 |
+| Encryption and keys | §7.2–§7.3 |
+| Deletion, backup, key lifecycle, ledger, restore | §8 |
+| Token usage, pricing, cost display | §9 |
+| Data model | §10 |
+| Authentication and authorization | §11 |
+| Mini App | §12 |
+| Financial safety | §13 |
+| Queue, concurrency, retries, idempotency, duplicates, crash recovery | §19 |
+| Cost and usage limits | §20 |
+| Manual editing and review | §21 (with §6) |
+| Export | §22 |
+| Provider abstraction | §23 |
+| Phases, scope, tests and exit criteria | [`DELIVERY_PLAN.md`](DELIVERY_PLAN.md) |
+| Requirement IDs | `REQUIREMENTS.md` §1.8 and §2.7 (short statements linking here) |
+| Risks | `RISK_REGISTER.md` |
 - **No implementation has started.**
 - Approving a decision approves the architecture only. It does not authorise implementation, a production change or a deployment.
-- Each phase in §15 needs the owner's explicit approval before it starts.
+- Each phase in `DELIVERY_PLAN.md` needs the owner's explicit approval before it starts.
 
 Every category, direction, role and correction described here is a **descriptive, unverified
 extraction label** (§13).
@@ -29,10 +57,17 @@ Contents:
 12. Mini App specification (D3)
 13. Financial safety
 14. Technology choices (D7) and hosting prerequisites (D5)
-15. Phase plan and acceptance criteria (D8)
+15. Phase plan (moved to `DELIVERY_PLAN.md`)
 16. Conflicts with existing requirements and the exact changes needed
 17. Risks
-18. Open questions for the owner
+18. Owner decisions Q1–Q12
+19. Processing queue, concurrency and reliability
+20. Cost and usage controls
+21. Manual editing and review
+22. Data export
+23. Image-processor abstraction
+24. Owner decisions added in revision 4
+25. Contradictions found in revision 3 and how they are resolved
 
 ---
 
@@ -45,11 +80,13 @@ Contents:
 | Storage | SQLite with a pseudonymous `user_key` (HMAC-SHA256 of the Telegram ID). Stored: settings, counters, events, global statistics. **No content.** Enforced by NFR-SEC-01 and `tests/test_storage.py`. | Reversed by D2 (approved). The exact changes are in §16. |
 | Images | Kept only in a temporary job directory and in memory, and deleted after each request. Decoded only inside an isolated, killable worker process. | Originals will be stored encrypted (D2). Decoding of untrusted images, including thumbnail creation, stays in the worker. |
 | Token usage | Logged per request in the `vision_request` event (input and output units only). Not stored, not priced. | Must be persisted per pass, with cost estimates (§9). |
-| Deletion | "Delete my data" deletes immediately. Deletion uses `secure_delete` plus a WAL `TRUNCATE` checkpoint. | Kept for delete-all. Extended to files and keys (§8). |
+| Deletion | "Delete my data" deletes immediately, with `secure_delete` and a WAL `TRUNCATE` checkpoint. | Kept for delete-all as hygiene only; the guarantee for stored content becomes cryptographic erasure (§8.0). |
+| Concurrency | `WORKER_COUNT` (default 1), `QUEUE_MAX_SIZE` (default 10), `RATE_LIMIT_PER_MINUTE` (default 5), one active job per user (FR-BOT-13), bounded retries in the vision client. In-memory queue. | Replaced in P8 by a persistent, fair queue with separate limits (§19). |
+| Intake validation | Size precheck, MIME check, decoding in the isolated worker with `MAX_IMAGE_PIXELS` (default 40 MP) and `MIN_IMAGE_SIDE`; temp job files on tmpfs. | Kept; re-verified and extended in P8 (§19.1). |
 | Mini App, web server, frontend, Recently Deleted | **None exist** on any branch, `main` included. | Defined from scratch here (D3). |
 | Network | Long polling; no inbound port. The container is read-only and `compose.yaml` publishes no ports (tested). | A Mini App needs public HTTPS. This is deferred to the deployment phase (D5). |
-| Roadmap | Phase 6 was "implemented, awaiting the owner's review", but its OCR report code was removed by the DeepSeek migration. | Recorded as **superseded by the DeepSeek migration** (Q12). Final acceptance of the migration depends on the owner's documented real Telegram test (§15.0). |
-| Pass-1 text handling | The current parser returns the answer with leading and trailing whitespace removed (`VisionResult(text.strip(), …)` in `image_inspector/vision/client.py`), and the renderer removes bidi control characters. Neither is stored today. | **Not byte-exact.** Phase 7 must persist the `content` string exactly as decoded from the API response and move every trimming, escaping and bidi handling into the presentation layer (§3.3, §15.8 criterion 7). No code is changed in this planning task. |
+| Roadmap | Phase 6 was "implemented, awaiting the owner's review", but its OCR report code was removed by the DeepSeek migration. | Recorded as **superseded by the DeepSeek migration** (Q12). Final acceptance of the migration depends on the owner's documented real Telegram test (`DELIVERY_PLAN.md`, closure step). |
+| Pass-1 text handling | The current parser returns the answer with leading and trailing whitespace removed (`VisionResult(text.strip(), …)` in `image_inspector/vision/client.py`), and the renderer removes bidi control characters. Neither is stored today. | **Not byte-exact.** Phase 7 must persist the `content` string exactly as decoded from the API response and move every trimming, escaping and bidi handling into the presentation layer (§3.3, `DELIVERY_PLAN.md` P7). No code is changed in this planning task. |
 
 ## 2. Decision table
 
@@ -59,10 +96,10 @@ Contents:
 | D2 | Encrypted, private, per-user storage of original images, raw text, corrected text and structured records. Access only through authorised backend endpoints. | **APPROVED (architecture only)**, with Q2, Q5 and Q6 approved. Implementation design §7–§8: proposed, pending phase approval. |
 | D3 | The Mini App is defined from scratch: iOS-style glassmorphism, Persian RTL, mobile first. | **Specification §12: proposed, pending approval.** |
 | D4 | Authentication with Telegram WebApp `initData`, validated on the backend, mapped to the existing `user_key`, with per-user authorization on every endpoint. | **Proposed, pending approval** (§11). Session limits (Q10) and admin scope (Q11) approved. |
-| D5 | Public HTTPS hosting is required for the Mini App, but **no VPS, port, DNS or TLS change now**. | **Approved as deferred to Phase 13.** Hosting design: proposed (§14.3). |
+| D5 | Public HTTPS hosting is required for the Mini App, but **no VPS, port, DNS or TLS change now**. | **Approved as deferred to the deployment phase (now P15).** Hosting design: proposed (§14.3). |
 | D6 | Active history is kept until deleted; Recently Deleted for 30 days, then permanent purge; delete-all stays immediate. | **Approved by the owner**, with Q5 (7-day backup window) and Q8 (aggregates) approved. Exact lifecycle §8. |
 | D7 | Lightweight stack: `aiohttp.web` (already present), hand-written SQL migrations, the `cryptography` library, a vanilla ES-module frontend without a build step. | **Proposed, pending approval** (§14). The pinned Telegram script copy (Q7) is approved with documentation conditions. |
-| D8 | Phase order: closure, 7 storage, 8 pass 2 and categories, 9 review, 10 API, 11 frontend, 12 integration, 13 deployment. | **Proposed, pending approval.** The numbers become final only after the reconciliation in §15.0. |
+| D8 | Phase order (revised in revision 4): closure, P7 storage, P8 queue and cost controls, P9 pass 2 and categories, P10 editing and review, P11 API, P12 export, P13 frontend, P14 integration and hardening, P15 deployment. | **Proposed, pending approval** (see `DELIVERY_PLAN.md`). The numbers become final only after the reconciliation in §15.0. |
 
 ## 3. Processing pipeline and the two-section report (D1)
 
@@ -74,9 +111,9 @@ Contents:
    - decode and validate the image;
    - apply the EXIF rotation and strip metadata;
    - fit the image and write `prepared.jpg`;
-   - **new (Phase 7):** write a small thumbnail (`thumb.jpg`, for example 320 px on the longest side).
+   - **new (P7):** write a small thumbnail (`thumb.jpg`, for example 320 px on the longest side).
    - The supervisor reads both files, bounded as today.
-3. **Persist (new, Phase 7).** The bot encrypts and stores:
+3. **Persist (new, P7).** The bot encrypts and stores:
    - the original upload bytes, exactly as received (Q2);
    - the prepared image and the thumbnail;
    - a `processing_jobs` row.
@@ -91,7 +128,7 @@ Contents:
    - Its usage is stored separately (§9).
 5. **Section 1 is sent immediately (Q3, approved).**
    - The user receives the original extraction as soon as pass 1 completes, followed by a status line «در حال بازبینی و اصلاح هوشمند…».
-6. **Pass 2, contextual correction and structuring (new, Phase 8).**
+6. **Pass 2, contextual correction and structuring (new, P9).**
    - One request to the **same configured processor and model**, with thinking disabled.
    - Its result is written to separate tables; it **never overwrites** the pass-1 text.
    - It sends the **same prepared image** and the **complete pass-1 text**, marked as untrusted input to be checked against the image.
@@ -105,7 +142,7 @@ Contents:
      - (g) account and IBAN identification and role;
      - (h) readability and quality assessment;
      - (i) ambiguous and suspicious fields.
-7. **Deterministic validation (new, Phase 8).**
+7. **Deterministic validation (new, P9).**
    - Local checks on the pass-2 output (§4.2): digit preservation, Luhn, IBAN mod-97, digit counts, masks, and cross-checks against pass 1.
    - They add findings and **never change a value**.
 8. **Section 2 is sent separately at the end, when ready.**
@@ -312,10 +349,10 @@ Three separate concepts, so technical failures are never reported as image probl
   - Stored only when the processor provides a meaningful, **validated** measure.
   - A model's self-reported number is **not** a calibrated confidence and is not stored as one.
   - Default: `confidence = NULL`, `confidence_kind = unavailable`, displayed as «نامشخص».
-  - Token `logprobs` may be evaluated in a Phase 8 spike: availability for image requests, and correlation with real errors on owner-supplied images. They are adopted only with evidence, as `confidence_kind = logprob_validated`.
+  - Token `logprobs` may be evaluated in a P9 spike: availability for image requests, and correlation with real errors on owner-supplied images. They are adopted only with evidence, as `confidence_kind = logprob_validated`.
 - **Uncertainty** is marked per field: field status (`readable`, `partial`, `masked`, `unreadable`, `absent`), the uncertain list from pass 2, and validation findings.
 - **Original results are preserved.** Pass-1 text, pass-2 output and AI classifications are immutable. User actions are **append-only audit events** that create new current classifications; nothing is overwritten.
-- **User actions** (Phase 9):
+- **User actions** (P10; the full editing model, including field values and versions, is §21):
   - correct the receipt category or transaction type;
   - correct a card or account role (and kind or visibility);
   - mark fields or records as reviewed;
@@ -348,18 +385,20 @@ EXIF. It exists only inside the encrypted original blob.
 ### 7.2 Encryption design
 
 - **Algorithm.** AES-256-GCM from the `cryptography` package (Apache-2.0 or BSD-3-Clause, widely audited). There is no home-made cryptography.
-- **Key hierarchy** (lifecycle in §8.4):
+- **Key hierarchy — which key protects which data** (lifecycle in §8.4; this table is the authoritative definition):
 
-  | Key | Created | Stored | Wrapped by | Destroyed |
+  | Key | Protects | Stored | Wrapped by | Destroyed |
   |---|---|---|---|---|
-  | Master key (KEK), `DATA_ENCRYPTION_KEY`, with a `key_id` | provisioned by the owner | secret (env or Docker secret); offline copy kept by the owner | — | after rotation, once no live key or unexpired backup depends on it |
-  | Per-user key | at the user's first stored image | `key_store` table | KEK | delete-all (immediately) |
-  | Per-image key | at intake | `key_store` table | per-user key | permanent purge of the image (immediately) |
-  | Per-backup key | at each backup run | backup-key directory, separate from backup files | KEK | when that backup expires (at most 7 days) |
+  | **Master key (KEK)**, `DATA_ENCRYPTION_KEY`, with a `key_id` (epoch) | every per-user key, the ledger MAC key, every backup-set key | secret file on the host, **outside the data volume and outside every backup set**; one offline copy held by the owner | — | at master-key retirement (§8.4): removed from the host, offline copy destroyed, attested |
+  | **Per-user key** | that user's per-image keys and per-export keys | `key_store` table | master key | at delete-all; replaced by a new key at every master-key rotation |
+  | **Per-image key** | that image's blobs (original, prepared, thumbnail), pass-1 and pass-2 texts, structured fields and field versions, content-bearing audit values | `key_store` table | per-user key | at the image's permanent purge |
+  | **Per-export key** | one temporary export file while it waits for download | `exports` table | per-user key | when the export expires, is downloaded the allowed number of times, or its data is deleted |
+  | **Backup-set key** | one backup set (database copy, blobs, ledger copy) | in the backup set's header | master key in force when the backup was made | when the backup set is deleted (≤ 7 days); unrecoverable for stray copies at master-key retirement |
+  | **Ledger MAC key** | integrity of the deletion ledger (§8.2) | ledger header | master key | never while the ledger exists; re-wrapped at rotation |
 
-  The per-image key encrypts that image's blobs, texts, field values and content-bearing audit values.
-- **Associated data (AAD)** binds each ciphertext to the internal user ID, `image_id`, table, column and row ID. A ciphertext copied to another row or another user fails to decrypt.
+- **Associated data (AAD)** binds each ciphertext to the internal account ID, `image_id`, table, column and row ID. A ciphertext copied to another row or another user fails to decrypt.
 - **Nonces** are 96-bit random; a fresh one is used for every encryption.
+- **Plaintext never reaches persistent storage.** Image bytes and texts are decrypted only in memory or in the job and export working directories, which are on `tmpfs` (RAM) as today (`compose.yaml`). Production pre-flight (Phase 15) checks that host swap is disabled or encrypted, since tmpfs pages could otherwise be swapped to disk.
 - **Files:**
   - live under `DATA_DIR/blobs/` in two-level fan-out directories named by random IDs (never user input or `user_key`);
   - mode `0600`, directories `0700`;
@@ -374,13 +413,19 @@ EXIF. It exists only inside the encrypted original blob.
 ### 7.3 Key management
 
 - **Secrets.** `DATA_ENCRYPTION_KEY` is separate from `BOT_TOKEN`, `PSEUDONYM_KEY` and `DEEPSEEK_API_KEY`; equality is rejected at startup. It is never logged; it is registered with the log scrubber.
-- **Rotation.**
-  - A new KEK gets a new `key_id`.
-  - An offline command re-wraps all per-user keys and live per-backup keys; data does not need re-encryption.
-  - The old KEK is destroyed after the re-wrap and after every backup that depends on it has expired (at most 7 days).
-- **Loss.** Losing the KEK makes all stored images and records **permanently unreadable**. The owner must keep an offline copy of the key **separate from data backups**.
+- **Key backups.**
+  - Per-user, per-image and per-export keys are never exported or backed up individually. They exist only wrapped, inside the database and inside database backups.
+  - The master key is never placed in a backup set. Its only copies are the host secret file and **one offline copy** kept by the owner (for disaster recovery). During a rotation the previous master key is also kept until it is retired.
+  - Every master-key copy is listed in a key-custody record in `OPERATIONS.md` (location, created, retired, destroyed, by whom). The record contains no key material.
+- **Rotation** (scheduled, interval decision D9; and immediately on suspected compromise):
+  1. A new master key with a new `key_id` is provisioned by the owner; the offline copy is replaced.
+  2. An offline tool generates **new per-user keys**, re-wraps every surviving per-image and per-export key under them, wraps the new per-user keys under the new master key, re-wraps the ledger MAC key, and deletes the old per-user key rows, in one transaction.
+  3. New backups use the new master key. Backup sets made under the old master key keep it until they expire (≤ 7 days).
+  4. **Retirement:** when the last backup set under the old master key has been deleted, the old key is removed from the host and its offline copy is destroyed; the custody record is updated and the owner attests the destruction.
+  - Re-keying the per-user keys matters: without it, a surviving user's key could unwrap leftover copies of that user's deleted image keys.
+- **Loss.** Losing every copy of the current master key makes all stored images and records **permanently unreadable**. That is why one offline copy exists.
 - **`PSEUDONYM_KEY`.** Rotating it would unlink users from their stored history, so rotation becomes an emergency-only operation with a documented re-keying procedure.
-- **Honest limit.** Someone with root on the VPS **and** the KEK can read live (not deleted) data. The design protects deleted data, copies of the disk or backups without the KEK, and every application and admin path; it is not a defence against a fully compromised host.
+- **Honest limit.** Someone with root on the VPS **and** the current master key can read live (not deleted) data. The design protects every application and admin path, copies of the data volume or backups without the master key, and — after retirement — residual bytes of deleted data (§8.4). It is not a defence against a fully compromised host.
 
 ### 7.4 Access
 
@@ -394,90 +439,194 @@ EXIF. It exists only inside the encrypted original blob.
 
 ### 7.5 Storage quota (Q6, approved)
 
-- Default **2 GB per user**, configurable (`USER_STORAGE_QUOTA_BYTES`, documented in Phase 7; no env file is changed now).
+- Default **2 GB per user**, configurable (`USER_STORAGE_QUOTA_BYTES`, documented in P7; no env file is changed now).
 - Counted: the encrypted sizes of the original, prepared and thumbnail blobs of every image that is not yet purged, **including items in Recently Deleted**. Text and records are small and counted too.
 - When an upload would exceed the quota, it is **rejected before processing** (no request to «پردازشگر تصویر», no cost) with a Persian message explaining the limit and that emptying Recently Deleted or deleting images frees space.
 - Older images are **never deleted automatically** to make room.
 - The dashboard shows used and available space.
 
-## 8. Retention, Recently Deleted, deletion, backups and the key lifecycle (D6 and Q5 — approved)
+## 8. Retention, Recently Deleted, deletion, backups and the key lifecycle (D6, Q5 — approved; revision 4 security correction)
+
+This section is the **single authoritative definition** of the deletion, backup and key
+lifecycle. Other documents link here and do not restate it.
+
+### 8.0 What deletion guarantees, and what it does not
+
+**Primary mechanism: cryptographic erasure.** Deleted content becomes unreadable because the
+key that decrypts it is destroyed. Logical database deletion, journal and checkpoint
+management, file unlinking and backup expiry support this mechanism; they are not the
+guarantee.
+
+**Not a guarantee: physical overwriting.** SQLite `secure_delete`, WAL `TRUNCATE`
+checkpoints and file unlinking do **not** guarantee that old bytes are physically gone. SSD
+wear-levelling and over-provisioning, filesystem journals, copy-on-write filesystems, VPS
+snapshots and provider-level copies can all keep old blocks. These steps remain as
+**hygiene** (they shrink what is left behind and keep the database compact), and no document
+claims more than that. Because content is only ever written encrypted (§7.2), what may
+survive physically is ciphertext and wrapped keys, never plaintext.
+
+Guarantee tiers for a permanent deletion at time **T** (single delete, empty Recently
+Deleted, 30-day expiry, or delete-all):
+
+| Tier | When | Guarantee | How it is verified |
+|---|---|---|---|
+| G1 — inaccessible | at **T** (before the request returns, or before the purge job reports success) | No application path (bot, Mini App, API, export) and no normal administrative path can read the content. Its key row, rows and blobs are deleted; the ledger entry exists. | Tests (§8.7); content-free `purge` event. |
+| G2 — out of backups | **≤ T + 7 days** (approved Q5) | Every backup set that contained the content is deleted from every backup location, together with the backup-set key in its header. | Daily backup-inventory verifier (§8.5); tests. |
+| G3 — cryptographically unrecoverable residue | at the **retirement of the master key** in force at T (§8.4), ≤ T + rotation interval (D9) + 7 days | Any residual bytes (free pages, SSD blocks, snapshots, a stray backup copy) are undecryptable, because every key that could unwrap them has been destroyed. | Retirement checks and owner attestation (§8.4). |
+
+**Residual risk (documented, not hidden).** G3 assumes the retired master key's own copies are
+gone. The on-host copy is a file on the same kind of storage, so its destruction cannot be
+proven physically either. A stronger G3 needs key custody outside the VPS storage (an
+external KMS or HSM, or a key entered at start-up and held only in memory); that is owner
+decision D10. The approved user-facing promise is unchanged: inaccessible immediately,
+removed from backups within 7 days.
 
 ### 8.1 States
 
 | State | Rule |
 |---|---|
 | Active | An image and all associated data stay until the user deletes them. |
-| Recently Deleted | Deleting an image (or a selection) sets `deleted_at` and `purge_after = deleted_at + 30 days`. The items disappear from active views, counts and search; only the Recently Deleted view and the restore action can reach them. The user can restore one or several during the 30 days. The view shows the deletion date and the days remaining. Keys are unchanged in this state. |
+| Recently Deleted | Deleting an image (or a selection) sets `deleted_at` and `purge_after = deleted_at + 30 days` (approved, unchanged). The items disappear from active views, counts, search and exports; only the Recently Deleted view and the restore action can reach them. The user can restore one or several during the 30 days. The view shows the deletion date and the days remaining. Keys are unchanged in this state. Any pending export containing the item is cancelled and its file deleted. |
 | Permanent delete (single) or Empty Recently Deleted | Immediate purge (§8.3). |
-| Automatic purge | The backend maintenance loop (at startup, then hourly; not a frontend timer) purges everything whose `purge_after` has passed. It is idempotent and resumable. Each step is logged as an event without content. |
-| Delete all my data (bot `/settings`, and the Mini App) | **Immediate permanent deletion**, as today, of everything for the user: active items, Recently Deleted items, records, aggregates, settings, events and the user's key (§8.3). |
+| Automatic purge | The backend maintenance loop (at startup, then hourly; not a frontend timer) purges everything whose `purge_after` has passed. It is idempotent and resumable. |
+| Delete all my data (bot `/settings`, and the Mini App) | **Immediate permanent deletion** of everything for the user: active and Recently Deleted items, records, field versions, audit events, exports, aggregates, settings, events, queued jobs and the per-user key (§8.3). |
 
-### 8.2 Deletion ledger (prevents restoration of deleted content)
+### 8.2 Deletion ledger (deletion records that survive failures)
 
-A **deletion ledger** records every permanent deletion so that no backup can bring purged
-content back.
+The ledger records every permanent deletion so that no crash, restore or backup can bring
+purged content back.
 
-- **Content.** Only: sequence number, scope (`image` or `user`), the random target ID (`image_id`, or the random internal account ID; never `user_key` or a Telegram ID), and the purge time. No content, no category, no amount.
-- **Location.** A small append-only file `ledger.db`, kept **outside** the main database, written with fsync to the data volume **and** to a second ledger location (a separate volume or directory, configured in Phase 13). A copy is also added to every backup run as a separate file.
-- **Retention.** Each entry is kept for **14 days**, longer than the 7-day backup window, then pruned.
-- **Startup rule (fail closed).** On every start, before serving anything, the bot applies the newest available ledger to the database and blob store (idempotently purging every listed item that still exists). If the database contains user content but no ledger copy is readable, the bot and the API **refuse to start**.
-- **Restore rule.** The restore tool restores into an offline staging directory, applies the newest ledger found among the live copies and all backup sets, verifies that no listed ID remains, and only then swaps the staging data in. If no ledger copy exists, it **refuses to restore user content**: losing backed-up data is preferred to resurrecting deleted data.
+- **Content.** Only: sequence number, scope (`image` or `user`), the random target ID
+  (`image_id`, or the random internal account ID; never `user_key` or a Telegram ID), the
+  purge time, and a chained MAC. No content, category or amount.
+- **Integrity.** Each entry carries `HMAC(ledger MAC key, previous MAC ‖ entry)`. Removing,
+  reordering or editing an entry breaks the chain. Adding a forged entry is impossible
+  without the key (and could only delete more, never less).
+- **Head recorded in the database.** Every purge transaction stores the new ledger head
+  (sequence and MAC) in the database. A ledger that is *behind* the head recorded in a
+  database it is applied to has been truncated or rolled back.
+- **Locations.** Append-only file `ledger.db`, kept **outside** the main database, written
+  with fsync to the data volume **and** to a second location on separate storage (D11);
+  a copy is added to every backup set.
+- **Retention.** Entries are kept for **14 days** (longer than the 7-day backup window); a
+  pruned prefix is replaced by a checkpoint entry that keeps the chain verifiable.
+- **Missing ledger.** If no valid copy is readable and the database contains user content,
+  the bot and the API **refuse to start**, and the restore tool refuses to restore user
+  content. An alert (content-free) is raised.
+- **Compromised ledger.** Every copy is verified. Copies with a broken chain are ignored and
+  reported. Valid copies are merged (the union of their entries is applied; deleting more is
+  the safe direction). If no valid copy reaches the head recorded in the database, the
+  system fails closed as for a missing ledger.
+- **Recovery from fail-closed.** Only by the owner, by a documented procedure: either supply
+  a valid ledger copy, or discard all user content and keys (re-initialise). Serving content
+  that might have been deleted is never an option.
 
 ### 8.3 Exact purge sequence
 
-For one image (single permanent delete, empty Recently Deleted, or 30-day expiry):
+For one image:
 
-1. Append a tombstone for the image to the ledger (both copies, fsync). From here on the purge is guaranteed to complete, even across a crash, because startup re-applies the ledger.
-2. Delete the image's wrapped key from `key_store`. **From this moment the content is cryptographically inaccessible** to the application and to normal administrative access.
-3. Delete the image's rows: texts, corrections, records, fields, classifications, quality, review state, audit events, jobs and per-image usage.
-4. Unlink the original, prepared and thumbnail blobs.
-5. Commit with `secure_delete` and run a WAL `TRUNCATE` checkpoint, as today.
-6. Log a content-free `purge` event.
+1. Append the tombstone to the ledger (both copies, fsync).
+2. In one database transaction (`synchronous=FULL`): delete the image's wrapped key from
+   `key_store`, delete all of its rows (texts, corrections, records, fields, field versions,
+   classifications, quality, review state, audit events, jobs, per-image usage, pending
+   exports), and record the new ledger head. **G1 holds once this commits.**
+3. Unlink the original, prepared and thumbnail blobs and any pending export file.
+4. Hygiene: `secure_delete` is on and a WAL `TRUNCATE` checkpoint is attempted; neither is
+   treated as erasure (§8.0).
+5. Log a content-free `purge` event.
 
-For **delete-all**: the same steps with a `user` tombstone, deleting the per-user key in step 2 (which makes every image key of that user unusable at once), then all of the user's rows, blobs, aggregates, settings and events, and the `users` row. The request returns only after step 5.
+A crash at any point is completed at the next start: the ledger replay (§8.6) re-applies
+step 2 and 3 for every tombstone whose rows, key or blobs still exist.
 
-Per-user daily aggregates survive single-image purges (§8.6) and are removed by delete-all.
+For **delete-all**: the same steps with a `user` tombstone; step 2 deletes the per-user key
+(which makes every image and export key of that user unusable at once) and all of the user's
+rows, aggregates, settings, events and queued jobs, and the `users` row. The request returns
+only after step 2 has committed and step 3 has run.
+
+Per-user daily aggregates survive single-image purges (§8.8) and are removed by delete-all.
 
 ### 8.4 Key lifecycle
 
 | Key | Event | Effect |
 |---|---|---|
-| Per-image key | Image soft-deleted | No change; the image is hidden but restorable. |
-| Per-image key | Restored within 30 days | No change. |
-| Per-image key | Permanently purged | Destroyed in step 2 of §8.3; tombstone written first. |
-| Per-user key | Delete-all | Destroyed in step 2; every image key under it becomes unusable. |
-| Per-backup key | Backup created | Generated randomly, wrapped by the KEK, stored apart from the backup file. |
-| Per-backup key | Backup older than 7 days | Backup file deleted **and** its backup key destroyed. A stray copy of the file is then undecryptable. |
-| KEK | Rotated | Old KEK destroyed once nothing live or in an unexpired backup depends on it (at most 7 days after the re-wrap). |
+| Per-image key | Soft delete; restore within 30 days | No change. |
+| Per-image key | Permanent purge | Ledger entry first, then the key row is deleted (G1). Residue unrecoverable at G3. |
+| Per-user key | Delete-all | Ledger entry first, then deleted with all user rows (G1). |
+| Per-user key | Master-key rotation | Replaced by a new key; surviving image and export keys re-wrapped; old row deleted. |
+| Per-export key | Export expires, is downloaded the allowed number of times, or its data is deleted | Key row and file deleted. |
+| Backup-set key | Backup set deleted at expiry (≤ 7 days) | Deleted with the set (G2). Stray copies become unreadable at the retirement of the master key that wraps it (G3). |
+| Master key | Rotation (interval D9) | New key provisioned; re-wrap as in §7.3. |
+| Master key | Retirement (when no backup set under it remains, ≤ 7 days after rotation) | Removed from the host; offline copy destroyed; custody record updated; owner attests. A start-up check refuses to run if a retired `key_id` is still configured. |
 
-Keys retained inside backups cannot defeat the deletion policy:
+### 8.5 Backups and their expiry
 
-- an old backup can only be read with its per-backup key, which is destroyed after 7 days;
-- before 7 days, the only path to read a backup is the restore tool, which applies the ledger first (§8.2), and the application applies it again at startup;
-- no administrative command or API route can open a backup.
+- **What is backed up.** A compact database copy made with `VACUUM INTO` (which leaves out
+  free pages, so purged rows are not carried along), the live `blobs/` files and a ledger
+  copy. The set is encrypted with its backup-set key, whose wrapped copy is in the set header
+  (so a set can be restored after the loss of the server with the offline master key).
+- **Rotation.** Daily; 7 sets kept; a set older than 7 days is deleted from **every** backup
+  location (location decision D11).
+- **Inventory and verification.** Each set is recorded in a backup inventory (ID, created,
+  master `key_id`, location, expires). A daily verifier lists every backup location and
+  compares it with the inventory:
+  - a set older than 7 days that still exists is deleted and a content-free alert is raised;
+  - a set present but missing from the inventory is treated as a stray copy and reported;
+  - the verifier also confirms that no retired master `key_id` is still configured.
+- **Restore** happens only through the restore tool and its staging area (§8.6).
+- **No access outside restore.** No bot command, API route or admin tool opens a backup.
 
-### 8.5 Backups and the exact timeline
+Timeline for a deletion at time **T**:
 
-- **What is backed up.** The SQLite database (online backup API), the `blobs/` directory and a copy of the ledger. The backup set is encrypted with its per-backup key.
-- **Rotation.** Daily; 7 backups kept.
+| Time | Live application | Backups | Residue |
+|---|---|---|---|
+| T | Content, its key and rows are gone (G1). | Sets made before T still hold the ciphertext and wrapped keys; readable only through the restore tool, which purges the item again first. | Possible ciphertext residue on disk. |
+| ≤ T + 7 days | — | Last set containing the item deleted with its backup-set key (G2). | — |
+| T + 14 days | Ledger entry pruned (replaced by a checkpoint). | — | — |
+| next master-key rotation + ≤ 7 days | — | — | Master key in force at T retired and destroyed: residue undecryptable (G3). |
 
-Timeline for a permanent deletion at time **T**:
+### 8.6 Restore staging and start-up replay
 
-| Time | Live application | Backups |
-|---|---|---|
-| T | Content and its key are gone; nothing reachable through the bot, the Mini App or admin tools. | Backups taken before T still contain the ciphertext and the wrapped key. |
-| T … T + 7 days | Unchanged. | Readable only through the restore tool, which purges the item again from the ledger before anything is served. |
-| ≤ T + 7 days | — | The last backup containing the item expires; the file is deleted and its per-backup key destroyed. **Final backup expiry.** |
-| T + 14 days | The ledger entry is pruned. | — |
+Restore (by the owner, documented in `OPERATIONS.md`):
 
-This residual backup window is disclosed in `/help`, the Mini App help and the privacy docs.
+1. The bot and API are stopped or in maintenance mode (they answer only with a Persian
+   maintenance message; no user data is served).
+2. The tool verifies the set's integrity (GCM tags) and decrypts it into a **staging
+   directory** on tmpfs or an encrypted staging volume, never into the live data path.
+3. It loads every available ledger copy (live, second location, all backup sets), verifies
+   the chains and merges the valid entries (§8.2). Missing or unusable ledger → stop.
+4. It applies every tombstone to the staging data: keys first, then rows, then blobs.
+5. It verifies that no tombstoned ID remains, that the database's recorded ledger head is
+   not ahead of the merged ledger, and runs `PRAGMA integrity_check`.
+6. Only then does it swap the staging data into place and allow the services to start.
 
-### 8.6 Aggregate statistics (Q8, approved)
+On **every** start, before serving anything, the bot repeats steps 3–5 against the live data
+(start-up replay). This also covers a backup copied over the live data by hand.
+
+### 8.7 Deletion tests (assigned to Phase 7; listed once here)
+
+- G1 at T for single delete, empty Recently Deleted, 30-day expiry (fake clock) and
+  delete-all: no key row, rows or blobs remain; no application or admin route returns the
+  item.
+- A crash injected after each purge step is completed at the next start.
+- Restore of a set made before a deletion does not bring the content back (all four cases);
+  a set copied manually over live data is purged by start-up replay.
+- Missing ledger → restore refused and start-up refused; a ledger with a broken chain is
+  ignored; a truncated ledger (behind the recorded head) → fail closed; a forged entry is
+  rejected.
+- A set older than 7 days is deleted by rotation and reported by the verifier if it
+  reappears; a set kept aside cannot be decrypted once its master key is removed from the
+  configuration (simulated retirement).
+- Rotation: per-user keys are replaced; a leftover wrapped image key of a deleted image can
+  no longer be unwrapped with any current key; start-up refuses a retired `key_id`.
+- Content markers are never found in plaintext in the database, WAL, blobs, backups,
+  exports at rest, or logs (plaintext is never written; this does not depend on overwriting).
+
+### 8.8 Aggregate statistics (Q8, approved)
 
 - `global_daily_stats` has no user identifier. It keeps counts of images, errors and categories, and token and cost totals per day. It is **not** reduced by user deletions, which keeps cost accounting complete. Retention: **365 days**.
 - Per-user daily aggregates (`user_daily_usage`, extended with token and cost totals) are personal data:
   - they contain counts and totals only, never content;
-  - they **survive single-image purges for up to 400 days**, so the dashboard's charts stay correct;
+  - they **survive single-image purges for up to 400 days**, so the dashboard's charts and usage limits stay correct;
   - they are deleted on **delete-all**;
   - this is **disclosed explicitly** in `/help`, the Mini App help, the delete confirmation dialogs and the privacy docs.
 - Nothing in any aggregate can identify an image, a receipt or an amount.
@@ -488,7 +637,7 @@ This residual backup window is disclosed in `/help`, the Mini App help and the p
 
 The row records:
 
-- `pass` (`extraction` or `correction`), `model`, `prompt_version`, `outcome` (`ok` or a technical code), `duration_ms`;
+- `pass` (`extraction` or `correction`), `attempt` (each retry is its own row), `model`, `prompt_version`, `outcome` (`ok` or a technical code), `duration_ms`;
 - `input_tokens`, `output_tokens`, `total_tokens`;
 - `cache_hit_tokens` and `cache_miss_tokens`, when the API reports them;
 - `reasoning_tokens`, when reported;
@@ -531,10 +680,15 @@ The row records:
 | Table | Key columns and purpose |
 |---|---|
 | `users` | `user_key` PK, `account_id` (random, used in AAD and in the deletion ledger), `created_at`, `deletion_state`. The raw Telegram ID is never stored. |
-| `key_store` | `scope` (`user` or `image`), `owner_id`, `wrapped_key`, `wrapping_key_id`, `created_at`. Deleted rows are the crypto-shredding mechanism (§8.3–§8.4). |
-| `backup_keys` (separate directory, not in the database) | One wrapped key per backup run; destroyed when the backup expires (§8.4). |
+| `key_store` | `scope` (`user` or `image`), `owner_id`, `wrapped_key`, `wrapping_key_id`, `created_at`. Deleting a row gives G1; cryptographic erasure of residue follows at master-key retirement (§8.0, §8.4). |
+| `field_versions` | `field_id`, `version`, encrypted `value`, `source` (`ai_pass2`, `validation`, `user`), `actor`, `created_at`, `supersedes_version`, `restores_version`. Append-only (§21). |
+| `exports` | `id`, `user_key`, `created_at`, `filters_json` (no content), `parts`, `status`, `item_count`, `size`, wrapped per-export key, file ID, `expires_at`, `downloads_left`. File and key deleted at expiry (§22). |
+| `queue_state` | Persisted scheduler state: last processed Telegram `update_id`, circuit-breaker state (§19). |
+| `job_sources` | Unique keyed hash of (chat ID, message ID) per job, for idempotency (§19.5). |
+| `ledger_head` | Last applied deletion-ledger sequence and MAC (§8.2). |
+| Backup inventory (outside the database, beside the backups) | Set ID, created, master `key_id`, location, expiry (§8.5). |
 | `images` | `id`, `user_key`, `received_at`, `source` (photo or document), format, width, height, byte sizes, `content_hmac` (keyed, for duplicate hints), `wrapped_image_key`, blob IDs (original, prepared, thumb), `deleted_at`, `purge_after`. |
-| `processing_jobs` | `id`, `image_id`, `started_at`, `finished_at`, `status` (§5.5), `technical_reason`, pass-1 and pass-2 states. One image may have several jobs (re-analysis). |
+| `processing_jobs` | `id`, `image_id`, `stage` (§19.1), `queued_at`, `started_at`, `finished_at`, `status` (§5.5), `technical_reason`, pass-1 and pass-2 states, `cancel_requested`. One image may have several jobs (re-analysis). |
 | `extraction_texts` | `job_id` PK, encrypted `raw_text` (pass 1, byte-exact), `received_at`. An immutability trigger rejects `UPDATE`. |
 | `correction_results` | `job_id` PK, encrypted `corrected_text`, `corrections_json`, `uncertain_json`, `suspicious_json`, `prompt_version`, `status` (`ok`, `failed`, `unusable`). Immutable. |
 | `records` | Super-type: `id`, `user_key`, `image_id`, `job_id`, `kind` (`receipt`, `transaction`, `card`, `account`), `ordinal`, `deleted_at`. |
@@ -579,6 +733,13 @@ The existing tables (`user_settings`, `user_daily_usage` extended, `events`, `gl
 - **Real UI only.** HTML/CSS components; no static screenshots as interface.
 - **Telegram integration.** The Telegram BackButton, haptic feedback on actions, and the native confirmation popup before destructive actions.
 - **Accessibility.** Contrast checked in both themes, focus outlines, labelled controls, and touch targets of at least 44 px.
+- **A complete functional product, not a static prototype:** every screen in §12.3 works against the real API with real data, loading, empty and error states.
+- **Performance budget** (verified in P13 and P14 on a typical mid-range Android phone inside Telegram's in-app browser):
+  - initial transfer ≤ 150 KB compressed excluding the font, and ≤ 60 KB for a subset Vazirmatn `woff2`;
+  - first meaningful screen ≤ 2.5 s on a mid-range Android device over a 4G-class connection;
+  - smooth scrolling of long lists (virtualised beyond 100 items);
+  - blur layers limited to a few fixed surfaces; reduced or disabled blur on devices that report low performance or lack `backdrop-filter`;
+  - no runtime dependency beyond the vendored Telegram script and an optional vendored Preact (§14.2).
 
 ### 12.2 Navigation
 
@@ -588,7 +749,7 @@ A bottom tab bar (iOS style), right to left:
 - **تاریخچه** (history);
 - **سوابق مالی** (financial records): segmented control for receipts, transactions, cards, and accounts and IBANs;
 - **بازبینی** (review queue, with a badge count);
-- **بیشتر** (more): Recently Deleted, information and help, delete all my data.
+- **بیشتر** (more): processing queue, usage and cost, export center, storage and account settings, Recently Deleted, privacy and deletion controls, information and help, delete all my data.
 
 ### 12.3 Screens
 
@@ -646,6 +807,11 @@ A bottom tab bar (iOS style), right to left:
    - privacy: encrypted storage; the exact original image is kept encrypted with its embedded metadata, which is never shown; the external «پردازشگر تصویر»; the backup window of at most 7 days after permanent deletion; per-user daily counts kept up to 400 days after an image is deleted and removed by delete-all; global non-identifying statistics kept 365 days; admins see only global statistics;
    - **financial-safety limitations** (§13).
 7. **Delete all my data.** A double confirmation, then an immediate permanent deletion (§8).
+8. **Processing queue.** Every image with its own stage (§19.1), queue position and progress; cancel for queued jobs (and «توقف پس از مرحلهٔ جاری» for in-flight jobs, §19.4); interrupted jobs with an explicit «تلاش دوباره» that states it may cost again.
+9. **Usage and cost.** Per request, per image, per day and per month: input, output and total tokens and estimated USD cost, pass 1 and pass 2 separately, unknown shown as «نامشخص»; remaining limits and warnings (§20).
+10. **Export center.** Build an export (§22) from filters or the current selection, choose parts and formats, see the sensitive-data warning and the "outside our control after download" notice; export history with status, expiry countdown and download.
+11. **Storage and account settings.** Quota used and available; report preferences; limits in force; links to privacy, retention and deletion controls (Recently Deleted, delete-all) with the backup and aggregate-retention disclosures.
+12. **Record details and manual review** are part of screens 3 and 4: field-level editing with version history, AI and user values side by side, undo and restore (§21).
 
 Every user-facing reference to the provider is «پردازشگر تصویر». The brand name never appears in the Mini App: an automated scan of the frontend files and API responses enforces this, as in the bot.
 
@@ -665,10 +831,21 @@ Every user-facing reference to the provider is «پردازشگر تصویر». 
 | `POST images/{id}/delete`, `POST images/restore` (batch), `POST images/{id}/purge`, `POST trash/empty` | Deletion lifecycle. |
 | `POST me/delete-all` | Delete all my data. |
 | `GET help` | Help content (static). |
+| `PATCH fields/{id}` (new version), `GET fields/{id}/versions`, `POST fields/{id}/restore` | Field editing (§21). |
+| `POST {subject}/marks` | Review marks: reviewed, incorrect, uncertain, unreadable. |
+| `GET jobs?state`, `POST jobs/{id}/cancel`, `POST jobs/{id}/retry` | Processing queue (§19). |
+| `GET usage?range`, `GET limits` | Usage, cost and limits (§9, §20). |
+| `POST exports`, `GET exports`, `GET exports/{id}`, `POST exports/{id}/cancel`, `GET exports/download/{token}` | Export (§22); the download route is the only one authenticated by a short-lived token instead of the session. |
+| `GET me/storage`, `GET/POST me/settings` | Quota and settings. |
 
 There is no endpoint that creates, posts, settles, confirms or approves any financial operation. A test enumerates all routes against this allow-list.
 
 ## 13. Financial safety (all existing rules remain mandatory)
+
+Manual review, field edits, review marks and exports are also **not** authorization: a
+record marked «بررسی‌شده» or corrected by the user is still an unverified extraction, and
+no edit, review, queue or export action creates, posts, confirms or settles a transaction or
+changes a balance. AI-generated and human-entered values are always labelled separately.
 
 All information is unverified extraction. The system **never**:
 
@@ -697,7 +874,7 @@ UI wording is descriptive («درج‌شده در تصویر», «تأییدنش
   - `image_inspector/webapi/` holds the HTTP API, run as its own process, `python -m image_inspector.webapi`, in a **separate container** from the same image.
   - The bot process holds the bot token, the processor key, the workers and the maintenance and purge jobs.
   - The API process holds only the WebApp secret, `PSEUDONYM_KEY` and the KEK (§11). A compromised API process cannot send Telegram messages or call the processor.
-- **Shared storage.** Both processes share the data volume. SQLite runs in WAL mode with `busy_timeout`. The bot owns migrations and purge; the API writes user actions in short transactions.
+- **Shared storage.** Both processes share the data volume. SQLite runs in WAL mode with `busy_timeout`. The bot owns migrations, the queue and scheduled purges; the API writes user actions in short transactions. User-initiated purges from the API go through the same purge module (§8.3), serialised by a lock, so both processes write the ledger identically.
   - The WAL `TRUNCATE` checkpoint can be momentarily blocked by the API's readers; the existing retry loop handles this.
   - If measured contention is a problem, PostgreSQL is the documented upgrade path. It is not proposed now (another service to run on the VPS).
 - **Migrations.** Hand-written numbered SQL files plus a small runner, with no ORM and no Alembic or SQLAlchemy dependency: the schema is explicit and reviewable, and its tests are what enforces isolation.
@@ -708,7 +885,7 @@ UI wording is descriptive («درج‌شده در تصویر», «تأییدنش
 - Plain HTML, CSS and JavaScript ES modules, typed with JSDoc and served as static files by the API process, with a strict CSP and no runtime CDN, analytics or third-party font.
 - **Why:** no Node toolchain in a Python repository, no framework lock-in, a small and auditable footprint.
 - If component complexity grows, **Preact (MIT, about 4 KB)** is the fallback, vendored with a pinned hash.
-- **Telegram WebApp script (Q7, approved): a pinned, reviewed copy** is vendored and served by the API process; nothing is loaded from `telegram.org` at runtime. Conditions, documented in `docs/THIRD_PARTY.md` (created in Phase 11):
+- **Telegram WebApp script (Q7, approved): a pinned, reviewed copy** is vendored and served by the API process; nothing is loaded from `telegram.org` at runtime. Conditions, documented in `docs/THIRD_PARTY.md` (created in P13):
   - **version** and the exact **source URL** it was downloaded from, with the download date;
   - the **SHA-256** of the file, checked by a test;
   - its **licence**, verified from the source at vendoring time. If no licence permitting redistribution can be confirmed, the file is not vendored and the owner decides again (loading it from `telegram.org` would then need a new approval);
@@ -716,207 +893,22 @@ UI wording is descriptive («درج‌شده در تصویر», «تأییدنش
   - an **update procedure**: check upstream at least monthly and when Telegram announces WebApp changes; diff against the pinned copy; re-review; update the hash and the record in one commit.
 - **Tests:** the Python Playwright package (Apache-2.0, dev only) with the preinstalled Chromium drives the real UI against a mocked API. It checks RTL, both themes, safe areas, accessibility and the scan for the provider name.
 
-### 14.3 Deployment prerequisites (Phase 13 only; nothing changes now)
+### 14.3 Deployment prerequisites (P15 only; nothing changes now)
 
 - A domain name and DNS record, a TLS certificate (for example ACME), and a reverse proxy (Caddy, Apache-2.0, or nginx, BSD-2-Clause) terminating HTTPS and forwarding only `/api/v1` and the static app to the API container.
 - One inbound HTTPS port opened on the VPS firewall.
 - The Mini App URL registered with BotFather (menu button or `web_app` button).
 - `DATA_ENCRYPTION_KEY` and the backup key provisioned, and the offline key copy made.
-- The backup job and restore test, monitoring, disk capacity for images (estimate in Phase 12), per-user quotas (Q6), the second deletion-ledger location (§8.2) and the separate per-backup key directory (§8.4).
+- The backup job and restore test, monitoring, disk capacity for images (estimate in P14), per-user quotas (Q6), the backup locations and second deletion-ledger location (D11), the key-custody record (§7.3), host swap disabled or encrypted (§7.2), and separate development, test and production configurations (different bot tokens, keys and data directories; production refuses test keys).
 - **Every VPS change needs separate, explicit authorisation from the owner.** Unrelated services (including the separate Pacman VPS) are never touched.
 
-## 15. Phase plan and acceptance criteria (D8)
+## 15. Phase plan (moved)
 
-Governance (unchanged):
-
-- strict order, one phase at a time;
-- each phase tested, documented in `docs/phases/PHASE_N.md` with real test output, and committed separately;
-- explicit owner approval before the next phase;
-- no merge to `main` and no deployment without authorisation.
-
-**No earlier phase is marked complete without evidence.**
-
-### 15.0 Closure of the existing work (before Phase 7)
-
-Recorded decisions (Q12, approved):
-
-- **Phase 6 is superseded by the DeepSeek migration** (recorded in `ROADMAP.md` and `PHASE_6.md`). Its OCR report code no longer exists.
-- Phases 3–5 were retired by the same migration.
-- **Final acceptance** of the migration (`2f4720c`, `ee67e29`, `1a921ef`, `28ed515`) depends on the owner's **documented real Telegram test**. The checklist is in `DEEPSEEK_MIGRATION.md` §8. Until the owner records that test, the migration is *implemented, not accepted*. This session has not deployed it and has recorded no real image test.
-
-Phase 7 starts only after the owner records the migration test result (or explicitly waives it) and approves Phase 7. With that, the phase numbers below are final.
-
-### 15.1 Phase 7 — Secure storage, encryption and the deletion lifecycle
-
-Scope:
-
-- the schema and migrations for §10 (all tables, even those first filled in later phases);
-- the encryption and key management of §7;
-- blob storage;
-- persistence of every processed image: exact original bytes, prepared image, thumbnail, pass-1 text (byte-exact; the parser's current trimming moves into the presentation layer), processing job, pass-1 token usage, technical failure reason;
-- the deletion ledger, the purge sequence and the key lifecycle of §8.2–§8.4;
-- the storage quota (§7.5);
-- the pricing table, cost estimation and aggregates;
-- Recently Deleted and purge, and delete-all extended;
-- backups with per-backup keys, expiry and the ledger-applying restore tool (procedure and tests);
-- the privacy documentation and the bot's `/help` privacy text updated **in the same phase** in which storage starts, plus a usage line for pass 1.
-
-There is no pass 2, no Mini App and no deployment.
-
-Acceptance criteria are in §15.8.
-
-### 15.2 Phase 8 — Pass 2: contextual correction, structured extraction and categorization
-
-Scope: §3–§6 except the user actions:
-
-- the pass-2 request and prompt;
-- the tolerant parser;
-- deterministic validation;
-- the category model A–E;
-- quality and status separated from technical failures;
-- the two-section Telegram report with Section 2 at the end and its failure behaviour;
-- pass-2 usage and cost;
-- the confidence spike (logprobs).
-
-Acceptance:
-
-- Section 1 is rendered from the stored pass-1 text by presentation-only functions, and a test proves pass-1 text is never modified or overwritten by pass 2.
-- Changed or new amounts, identifiers, dates, quantities, prices, dimensions, product codes and table associations are each flagged by a dedicated test and never silently accepted.
-- Section 2 is last, under the exact heading.
-- A pass-2 failure shows Section 1 and the Persian explanation.
-- Multiple records per image are supported, with card, account and IBAN as separate types.
-- Direction stays `unknown` without evidence.
-- A changed or new number is flagged and never silently accepted; masks are preserved.
-- Mathematical inconsistency is reported, not rewritten.
-- A technical failure is never classified as image quality.
-- Confidence is `unavailable` unless validated.
-- Usage is recorded per pass, and missing usage is stored as `NULL`.
-- The provider-name scan passes.
-- The full gate is green.
-
-### 15.3 Phase 9 — Manual review and audit trail
-
-Scope: the domain services for every user action in §6, the append-only audit events, effective-value resolution, restore-AI, mark unreadable, and the review queue logic. The services are UI-agnostic and also used by the API.
-
-Acceptance:
-
-- one test per action;
-- audit completeness;
-- immutability triggers;
-- the AI results are still intact after any sequence of actions;
-- isolation tests for every action.
-
-### 15.4 Phase 10 — Mini App backend and authentication
-
-Scope: the API process of §11 and §12.4, session handling, the authorised image streaming, rate limits and security headers, and the route allow-list safety test.
-
-Acceptance:
-
-- `initData` validation: a valid signature passes; tampered, expired or missing data fails.
-- IDOR tests: a foreign ID returns 404 on every endpoint, including the image bytes.
-- The API never receives the bot token or the processor key.
-- Content is never logged.
-- The full gate is green.
-
-### 15.5 Phase 11 — Mini App frontend
-
-Scope: §12.1–§12.3.
-
-Acceptance:
-
-- Playwright tests of every screen against a mocked API (RTL, light and dark, safe areas, the fallback without `backdrop-filter`, accessibility checks);
-- the provider-name scan;
-- no external runtime requests at all (the Telegram script is the pinned copy, Q7), and its SHA-256 test passes;
-- the owner's manual check on iOS, Android and Desktop Telegram.
-
-### 15.6 Phase 12 — Integration and testing (former Phase 7)
-
-Scope:
-
-- end-to-end flows;
-- a real-image campaign with owner-supplied images: multiple receipts, masked and partial cards, IBANs, poor quality;
-- latency and **cost per image over both passes**;
-- disk usage per image;
-- concurrency;
-- a privacy audit (no plaintext in the database, WAL, blobs or logs);
-- purge and restore drills.
-
-Results are reported honestly, with no accuracy claim without measurement.
-
-### 15.7 Phase 13 — Production deployment (former Phase 8; explicit authorisation)
-
-Scope: §14.3:
-
-- pre-flight checks of the VPS (read-only);
-- domain, TLS and reverse proxy;
-- containers;
-- secrets;
-- backups;
-- monitoring;
-- BotFather registration;
-- a smoke test;
-- `DEPLOYMENT.md`, `OPERATIONS.md` (including key rotation and restore) and `USER_GUIDE_FA.md`.
-
-Nothing in this phase starts without separate authorisation.
-
-### 15.8 Proposed Phase 7 acceptance criteria
-
-1. **Docs first.** Before storage is switched on, the following are updated as in §16:
-   - NFR-SEC-01, FR-ADM-04 and FR-BOT-03;
-   - ARCHITECTURE §5.2, PROJECT_VISION, README and DEEPSEEK_MIGRATION §5;
-   - the bot `/help` privacy text, which must describe encrypted storage, storage of the exact original with its metadata (never shown), the 30-day Recently Deleted, delete-all, the backup window of at most 7 days, per-user counts kept up to 400 days (removed by delete-all), and the 2 GB quota.
-2. **Migrations.** Numbered, forward-only and transactional. A test migrates a database created by the current code with its existing data, which is preserved. `schema_version` is correct. Re-running is a no-op.
-3. **Schema integrity.** Foreign keys are enforced (a test fails with them off). Composite `(id, user_key)` foreign keys exist. A cross-user reference insert fails. Immutability triggers on `extraction_texts` and `audit_events` reject `UPDATE`.
-4. **Encryption.**
-   - AES-256-GCM with per-user and per-image keys and AAD binding.
-   - A test scans the database, WAL and blob files after storing a known marker image and text: **no plaintext** marker bytes, Persian text, card numbers or IBANs.
-   - A ciphertext swapped between rows or users fails to decrypt.
-   - A tampered ciphertext fails.
-   - Wrong-key decryption fails.
-5. **Key handling.**
-   - Startup fails without a valid `DATA_ENCRYPTION_KEY` when storage is enabled.
-   - The key must differ from the other secrets.
-   - The key is never logged (scrubber test).
-   - KEK rotation (re-wrap) is tested.
-   - The documented procedure for an offline key copy exists.
-6. **Blob storage.**
-   - Random names only, no user-controlled path.
-   - Modes `0600` and `0700`.
-   - Atomic writes and `O_NOFOLLOW` reads.
-   - The orphan sweeper is tested.
-   - The thumbnail is created in the worker.
-   - The original bytes round-trip exactly, including embedded metadata (test with a fixture carrying EXIF GPS and device tags).
-   - Prepared and thumbnail derivatives contain no metadata (test), are stored as separate blobs, and never replace the original.
-   - No metadata value (GPS, device, capture time) appears in the database, logs or any API or bot output (scan test).
-7. **Persistence of processing.**
-   - Every image processed by the bot is stored with its exact original, prepared image and thumbnail, its job, its pass-1 text and its pass-1 usage (missing usage stored as `NULL`).
-   - **Raw text immutability:** the stored pass-1 text equals the API `content` string byte for byte. Tests use answers with leading and trailing whitespace, bidi controls, zero-width characters, HTML metacharacters and Persian and Arabic digit variants; rendering for Telegram, `.txt` and the Mini App leaves the stored bytes unchanged; an `UPDATE` is rejected by the trigger.
-   - Technical failures are stored with a reason and no quality label.
-   - A storage failure still delivers the reply and tells the user that history was not saved.
-8. **Isolation.** Every repository function requires `user_key`. Tests confirm that user B cannot list, count, read, search, delete, restore or purge user A's items. A property test with random IDs confirms the same.
-9. **Lifecycle** (with a fake clock):
-   - delete moves the image to Recently Deleted with `purge_after = +30 days`;
-   - restore works for single and multiple items;
-   - permanent delete and empty-all are immediate;
-   - the automatic purge runs in the backend maintenance loop at startup and hourly, and is idempotent;
-   - after a purge, no rows, blobs or image keys remain, and no plaintext remains in the database, WAL or files;
-   - delete-all is immediate and complete, including blobs, aggregates and the user key;
-   - the purge sequence of §8.3 holds: a crash injected after each step leaves the item inaccessible and is completed at the next start (ledger replay).
-10. **Aggregates.** Global non-identifying statistics are unaffected by user deletions and pruned after 365 days. Per-user aggregates survive single purges, are pruned after 400 days and are removed by delete-all.
-11. **Pricing and cost.** Versioned pricing rows. The estimate is computed from the recorded usage, and missing usage gives a missing cost. It is labelled as an estimate.
-12. **Backups, ledger and key lifecycle** (tested locally with a fake clock):
-    - a backup taken before a permanent deletion, then restored with the restore tool, does **not** bring the deleted content back: no rows, blobs or keys of the item remain and the application cannot show it (single delete, empty Recently Deleted, 30-day expiry and delete-all cases);
-    - the same backup copied manually over the live data is purged by the startup ledger replay before anything is served;
-    - with no ledger copy available, the restore tool refuses and the application refuses to start on a database containing user content;
-    - after 7 days the backup file is removed and its per-backup key destroyed; the remaining file bytes cannot be decrypted;
-    - ledger entries are pruned after 14 days, and contain no content, `user_key` or Telegram ID;
-    - KEK rotation re-wraps user and backup keys; the old KEK is destroyed only after dependent backups expire;
-    - no admin command or API route can read backups or deleted items (route allow-list test);
-    - the procedure (backup, expiry, restore, key copy) is written in `PHASE_7.md` and later in `OPERATIONS.md`.
-15. **Quota.** The 2 GB default is configurable. An upload that would exceed it is rejected before any request to the processor, with a Persian message; items in Recently Deleted count until purged; no image is ever deleted automatically to free space.
-16. **Provider name and financial safety.** New user-facing texts (help, quota, history messages) pass the provider-name scan and keep the unverified-extraction disclaimer.
-13. **Logging and privacy.** New events are declared with schemas; logs contain no content, keys, IDs or paths (scan tests on success, failure and purge paths).
-14. **No deployment and no VPS change.** The full gate (lint, mypy, tests, lock check) is green; the self-check passes; `PHASE_7.md` contains the real test output.
+The phase plan — scope, exclusions, dependencies, security and privacy implications,
+database, API and UI changes, automated, manual and failure tests, documentation and
+objective exit criteria for the closure step and P7–P15 — is now defined only in
+[`DELIVERY_PLAN.md`](DELIVERY_PLAN.md). The Phase 7 acceptance criteria approved in
+revision 3 are carried over there, corrected for §8.0.
 
 ## 16. Conflicts with existing requirements and the exact changes needed
 
@@ -926,52 +918,293 @@ implements it is accepted. Until then, the current text stays in force and is an
 
 | Existing safeguard | Conflict | Exact change (effective when) |
 |---|---|---|
-| **NFR-SEC-01**: original images and OCR text are not stored permanently. | D2 stores them. | Replace with: "Original images, extracted and corrected text and structured records are stored only encrypted at rest (AES-256-GCM, envelope keys), isolated per user, accessible only through authorised backend endpoints, retained until deletion, kept in Recently Deleted for 30 days and then permanently purged; delete-all is immediate; purged data is cryptographically inaccessible at once and expires from backups within 7 days; restores apply the deletion ledger. The exact original image (with embedded metadata) is kept encrypted and never shown; only metadata-stripped derivatives are displayed. Temporary job files are still deleted after each job." (Phase 7) |
+| **NFR-SEC-01**: original images and OCR text are not stored permanently. | D2 stores them. | Replace with: "Original images, extracted and corrected text and structured records are stored only encrypted at rest (AES-256-GCM, envelope keys), isolated per user, accessible only through authorised backend endpoints, retained until deletion, kept in Recently Deleted for 30 days and then permanently purged; delete-all is immediate; deletion relies on cryptographic erasure (key destruction), not physical overwriting: purged data is inaccessible to every application and administrative path at once, removed from backups within 7 days, and its residue becomes undecryptable at master-key retirement; restores apply the deletion ledger (CATEGORIZATION_PLAN §8). The exact original image (with embedded metadata) is kept encrypted and never shown; only metadata-stripped derivatives are displayed. Temporary job files are still deleted after each job." (Phase 7) |
 | **ARCHITECTURE §5.2** "pseudonymous, non-content", the "Never stored" list, and `tests/test_storage.py` forbidding content columns. | Content tables are added. | §5.2 is split into non-content tables (rules unchanged, test kept) and encrypted content tables (new rules, new encryption and isolation tests). The never-stored list keeps: raw Telegram IDs, usernames and names from Telegram profiles, captions and message text, filenames, `file_id`s, **plaintext** content, and EXIF or metadata **outside** the encrypted original blob (never extracted into columns, logs or responses). (Phase 7) |
-| **FR-BOT-03 / FR-ADM-04**: delete my data removes settings, counters and events. | Scope must include all content. | Extend to images, blobs, texts, records, audit events, usage, keys and the user row; still immediate. (Phase 7) |
-| **NFR-SEC-03**: logs contain no content. | None; kept unchanged. | Extended to the API process; request logs record route class and status only. (Phase 10) |
-| **NFR-SEC-07**: no inbound ports. | The Mini App needs HTTPS ingress. | "No inbound ports for the bot. The Mini App API is reachable only through an HTTPS reverse proxy on one authorised port." (Phase 13; no change now) |
+| **FR-BOT-03 / FR-ADM-04**: delete my data removes settings, counters and events. | Scope must include all content. | Extend to images, blobs, texts, records, field versions, audit events, exports, queued jobs, usage, keys and the user row; still immediate (§8.1). (P7; extended as each phase adds data) |
+| **FR-BOT-13**: one active job per user at a time; **FR-BOT-08** queue position. | Concurrency becomes configurable. | Per-user concurrency limit with default 1, fair global queue, per-image status (§19). (P8) |
+| **NFR-SEC-03**: logs contain no content. | None; kept unchanged. | Extended to the API process; request logs record route class and status only. (P11) |
+| **NFR-SEC-07**: no inbound ports. | The Mini App needs HTTPS ingress. | "No inbound ports for the bot. The Mini App API is reachable only through an HTTPS reverse proxy on one authorised port." (P15; no change now) |
 | **PROJECT_VISION** "Private" principle. | Storage and the external processor. | Reworded to encrypted, per-user, user-deletable storage plus the external processor; the third-party part is already superseded by the migration. (Phase 7) |
 | **Bot `/help` privacy text** («تصویر فقط موقتاً … حذف می‌شود», «محتوای تصویر … ذخیره نمی‌شود») | It becomes false the moment storage starts. | Rewritten in the **same** Phase 7 change that enables storage, never earlier and never later. |
 | **DEEPSEEK_MIGRATION §5** "Nothing from the image or the answer is stored". | Same. | Updated in Phase 7. |
-| Retention table: `user_daily_usage` 90 days; backups 7 days ("pruned rows disappear from backups once older backups rotate out"). | Monthly charts need longer per-user aggregates; backups must not resurrect deleted content. | `user_daily_usage` 400 days, removed by delete-all (Q8); backups with per-backup keys destroyed at 7 days, ledger-applying restore, ledger 14 days (Q5, §8). (Phase 7) |
+| Retention table: `user_daily_usage` 90 days; backups 7 days ("pruned rows disappear from backups once older backups rotate out"). | Monthly charts need longer per-user aggregates; backups must not resurrect deleted content. | `user_daily_usage` 400 days, removed by delete-all (Q8); backup sets deleted and verified within 7 days, ledger-applying restore, ledger 14 days (Q5, §8). (Phase 7) |
 | **Pass-1 text handling**: the current parser trims the answer (`text.strip()`), and the renderer removes bidi controls. | Not byte-exact (Q3, clarification 1). | Storage keeps the API `content` exactly; trimming, escaping, bidi handling and splitting become presentation-only functions on a copy, with tests (Phase 7). |
 | **Earlier "no fixed JSON output format"** decision | Pass 2 needs structure. | It applies to pass 1 and the user-visible text. Pass-2 JSON is internal (Q1, approved). |
-| **Phase 6 status and settings «جزئیات گزارش» and «فهرست موارد نامطمئن»** (no effect since the free-text change) | Stale. | Phase 6 recorded as superseded (Q12, done in this revision); the settings are reused or removed in Phase 8. |
-| **Admin commands** show global statistics today. | Must never extend to content. | Unchanged; a route and command allow-list test is added in Phase 7 and Phase 10 (Q11). |
+| **Phase 6 status and settings «جزئیات گزارش» and «فهرست موارد نامطمئن»** (no effect since the free-text change) | Stale. | Phase 6 recorded as superseded (Q12, done in this revision); the settings are reused or removed in P9. |
+| **Admin commands** show global statistics today. | Must never extend to content. | Unchanged; a route and command allow-list test is added in P7 and P11 (Q11). |
 
-## 17. Risks (added to RISK_REGISTER.md as R-31 to R-41)
+## 17. Risks
 
-| ID | Risk | Mitigation |
-|---|---|---|
-| R-31 | A breach of stored financial data and images (the database, blobs or backups are copied). | Envelope encryption with AAD, a separate KEK, encrypted backups, least-privilege processes, no public URLs, short backup rotation. |
-| R-32 | KEK loss makes all history unreadable. | An offline key copy kept separately; rotation procedure; restore drills. |
-| R-33 | Cross-user access (IDOR) through the API. | Composite foreign keys, a scoped repository layer, random IDs, 404 for foreign IDs, IDOR test suite. |
-| R-34 | Pass 2 silently changes financial values. | Prompt rules plus a deterministic digit-preservation check, an immutable pass 1, separate sections, review flags. |
-| R-35 | Labels are taken as proof (for example "incoming transfer"). | Descriptive wording, disclaimers, no operational endpoints, a route allow-list test. |
-| R-36 | Cost growth from two passes and storage growth from originals. | Per-pass usage tracking, dashboards, quotas (Q6), measurement in Phase 12. |
-| R-37 | Public HTTPS endpoint attack surface. | `initData` validation, sessions, rate limits, strict CSP and headers, a reverse proxy, an authorised single port. |
-| R-38 | Purged data persists in backups. | Maximum 7-day window (Q5); per-backup keys destroyed on expiry; no admin or application path reads backups; disclosure. |
-| R-39 | A restore resurrects permanently deleted content. | Deletion ledger outside the database with a second copy and a copy in every backup; ledger applied by the restore tool and at every start; fail closed without a ledger; tests (§8.2). |
-| R-40 | Stored original metadata (GPS, device) leaks. | Metadata only inside the encrypted original; never extracted, logged or served; derivatives stripped; scan tests. |
-| R-41 | The vendored Telegram WebApp script becomes outdated or is tampered with. | Pinned SHA-256 test, documented source, licence and review, monthly update check (Q7). |
+Risks R-31 to R-50 for this plan are defined only in [`../RISK_REGISTER.md`](../RISK_REGISTER.md)
+(section "Planned risks for the inserted phases").
 
-## 18. Owner decisions on Q1–Q12 (all approved, 2026-12-09)
+## 18. Owner decisions Q1–Q12 (all approved, 2026-12-09)
 
 | # | Decision | Where applied |
 |---|---|---|
 | Q1 | Pass 2 may use structured JSON internally; pass 1 stays natural Persian text. | §3.2 |
-| Q2 | The exact original upload bytes, including embedded metadata, are kept in encrypted private storage. Location and device metadata are never exposed in the Mini App or any user-facing output. Display images and thumbnails may be metadata-stripped and never replace the original. | §3.1, §7.1, §15.8 (6) |
-| Q3 | Section 1 is sent immediately; Section 2 separately when ready. Raw extraction is byte-exact and immutable; escaping, direction-control handling and other display-safety steps happen only in the presentation layer. If pass 2 fails, the first result stays and the user is told the review could not be completed. | §3.1, §3.3, §3.4, §15.8 (7) |
+| Q2 | The exact original upload bytes, including embedded metadata, are kept in encrypted private storage. Location and device metadata are never exposed in the Mini App or any user-facing output. Display images and thumbnails may be metadata-stripped and never replace the original. | §3.1, §7.1, `DELIVERY_PLAN.md` P7 |
+| Q3 | Section 1 is sent immediately; Section 2 separately when ready. Raw extraction is byte-exact and immutable; escaping, direction-control handling and other display-safety steps happen only in the presentation layer. If pass 2 fails, the first result stays and the user is told the review could not be completed. | §3.1, §3.3, §3.4, `DELIVERY_PLAN.md` P7 |
 | Q4 | Per request: input, output and total tokens plus the estimated USD cost, labelled as an estimate. | §9.4 |
-| Q5 | Backups may keep deleted data for at most 7 days, provided it is immediately inaccessible through the application and normal administrative access. Backup expiry, key deletion and the key lifecycle are defined and tested; keys in backups cannot silently defeat deletion. | §8.2–§8.5, §15.8 (12) |
-| Q6 | Default quota 2 GB per user, configurable; uploads rejected when full; older images never deleted automatically. | §7.5, §15.8 (15) |
+| Q5 | Backups may keep deleted data for at most 7 days, provided it is immediately inaccessible through the application and normal administrative access. Backup expiry, key deletion and the key lifecycle are defined and tested; keys in backups cannot silently defeat deletion. | §8 (corrected in revision 4, §25), `DELIVERY_PLAN.md` P7 |
+| Q6 | Default quota 2 GB per user, configurable; uploads rejected when full; older images never deleted automatically. | §7.5, `DELIVERY_PLAN.md` P7 |
 | Q7 | A pinned, reviewed copy of the Telegram Mini App script, with version, source, licence, security review and update procedure documented. | §14.2 |
-| Q8 | Per-user daily counts may remain up to 400 days after an image is deleted, removed by delete-all, and disclosed explicitly. Global non-identifying statistics: 365 days. | §8.6, §12.3 (help) |
+| Q8 | Per-user daily counts may remain up to 400 days after an image is deleted, removed by delete-all, and disclosed explicitly. Global non-identifying statistics: 365 days. | §8.8, §12.3 (help) |
 | Q9 | USD prices from the provider's official pricing source, with peak and off-peak rates, versioned by effective date. | §9.2 |
 | Q10 | Login link (`initData`) at most 1 hour old; 15-minute idle timeout; 12-hour absolute session lifetime. Server-side `initData` validation is always required. | §11 |
 | Q11 | Admins see only global, non-identifying aggregate statistics, never user content. | §7.4, §11 |
-| Q12 | Phase 6 is recorded as superseded by the DeepSeek migration; final acceptance depends on the owner's documented real Telegram test. | §15.0, `ROADMAP.md`, `PHASE_6.md`, `DEEPSEEK_MIGRATION.md` §8 |
+| Q12 | Phase 6 is recorded as superseded by the DeepSeek migration; final acceptance depends on the owner's documented real Telegram test. | `DELIVERY_PLAN.md` closure step, `ROADMAP.md`, `PHASE_6.md`, `DEEPSEEK_MIGRATION.md` §8 |
 
-Still pending the owner's approval: the remaining detailed design of D1, D3, D4, D7 and the
-phase order D8, and approval to start Phase 7.
+Still pending the owner's approval: the remaining detailed design of D1, D3, D4, D7, the
+revised phase order D8, decisions D9–D16 (§24), and approval to start Phase 7.
+
+## 19. Processing queue, concurrency and reliability (approved capability B and E; phase P8)
+
+Authoritative definition of the queue, concurrency, retry, idempotency, duplicate and
+crash-recovery policies.
+
+### 19.1 Stages and states
+
+Every image is an independent **job** with its own status, visible in Telegram (one status
+message per image, edited in place) and in the Mini App queue screen.
+
+| Stage | Meaning |
+|---|---|
+| `received` | The Telegram update was accepted and deduplicated (§19.5). |
+| `validating` | Download, size and MIME checks, decoding in the isolated worker, decompression-bomb limits, quota check. |
+| `queued` | Waiting for a processing slot (position shown). |
+| `pass1` | First-pass extraction request in flight. |
+| `pass2` | Second-pass correction and structuring in flight (from P9). |
+| `persisting` | Writing results in one transaction. |
+| `completed` | Done; results visible. |
+| `failed` | With a technical reason (§5.5); never shown as an image-quality problem. |
+| `cancelled` | Cancelled by the user (§19.4). |
+| `interrupted` | A process crash happened after a request was sent (§19.7). |
+
+Jobs and their states are rows in the database (`processing_jobs`), so a restart never loses
+track of them. The original image is stored encrypted at intake (§7), so queued jobs hold
+only IDs in memory, never image bytes or Telegram `file_id`s.
+
+### 19.2 Concurrency and fairness
+
+- **Separate limits**, all configurable by environment variable without code changes
+  (defaults are proposals, D13):
+  - worker (decode) concurrency: `WORKER_COUNT` (exists today, default 1);
+  - global provider-request concurrency: default 2;
+  - per-user concurrent jobs: default 1 (consistent with today's FR-BOT-13);
+  - global queue capacity: default 50 jobs; per-user queue capacity: default 10 jobs.
+- **Fair scheduling:** round-robin across users with queued jobs (each user's next job in
+  turn), FIFO within a user. One user's backlog cannot take every slot.
+- **Back-pressure:** when a capacity is reached, new uploads are refused with a Persian
+  message (never silently dropped); nothing is downloaded or sent to the processor.
+- **Memory protection:** bounded queues; image bytes only in the worker and in tmpfs job
+  directories sized by `TMPFS_SIZE`; worker RSS limit and recycling (exist today); a
+  start-up check that `TMPFS_SIZE` covers the worst case of concurrent jobs × maximum file size.
+
+### 19.3 Retries, timeouts and rate limits
+
+| Failure | Retried? |
+|---|---|
+| Connection error before the request was sent | Yes, up to 3 attempts, exponential backoff with jitter. |
+| HTTP 429 | Yes, honouring `Retry-After`; up to 3 attempts; a global cool-down pauses all provider requests when 429s repeat (circuit breaker). |
+| HTTP 5xx, `insufficient_system_resource`, `aborted` | Yes, up to 3 attempts with backoff; circuit breaker after repeated failures. |
+| Read timeout after the request was sent | **No automatic retry** (proposed, D13): the provider may have processed and billed it. The job ends `failed` (`api_timeout`), usage `unknown`; the user may retry explicitly, and is told that this may cost again. |
+| 400, 401, 402, 403, content filter, refusal, validation failures, quota or limit refusals, authorization failures | **Never retried.** |
+
+Every attempt is a separate `token_usage` row (attempt number, outcome, usage or unknown), so
+retries are never hidden. Total time per pass is bounded by a configurable deadline.
+
+### 19.4 Cancellation
+
+- **Queued** (not yet sent): cancelled immediately; no provider request; no cost.
+- **Pass 1 or pass 2 in flight:** a sent request cannot be recalled. The cancellation is
+  recorded; the in-flight request is allowed to finish so that its usage can be recorded and
+  its cost shown; **no further request** (no pass 2, no retry) is started. A completed pass-1
+  result is stored and shown marked «لغوشده پس از استخراج اولیه» so that the user can see
+  what was paid for and delete it (proposed, D15).
+- **Persisting / completed:** cannot be cancelled; the user deletes instead.
+
+### 19.5 Idempotency and duplicates
+
+- **Repeated Telegram updates:** a unique constraint on the job's source key — a keyed hash
+  of (chat ID, message ID), not the raw IDs — makes a redelivered update a no-op. The last
+  processed `update_id` is persisted so polling resumes without replays.
+- **Upload retries** of the same Telegram message map to the same source key.
+- **Concurrent duplicates:** the unique constraint is checked in the same transaction that
+  creates the job, so two simultaneous deliveries create one job.
+- **Duplicate-image policy** (proposed, D14): an image is identified per user by a keyed
+  content hash of the original bytes (`content_hmac`, already planned in `images`).
+  - Same message delivered again → the same job (never charged twice).
+  - A **different** message with identical bytes → a legitimate separate submission, but
+    the user is first shown «این تصویر قبلاً تحلیل شده است» with two buttons: show the
+    existing result (no request, no cost) or analyse again (charged, explicit).
+  - The hash is per-user keyed, so identical images of different users are not linkable.
+- Provider-side idempotency keys are not known to exist for this API (to be verified in P8);
+  duplicate charges after a read timeout are therefore prevented by the no-retry rule above.
+
+### 19.6 Accounting
+
+Usage and estimated cost are recorded per request (pass, attempt) and summed per image, per
+user per day, and globally (§9). Missing usage is `unknown`, never zero.
+
+### 19.7 Crash recovery and integrity of completed results
+
+- Results of a pass are written in one transaction at `persisting`; completed jobs are
+  never modified by the queue afterwards (immutability triggers, §10).
+- At start-up: jobs in `received`, `validating` or `queued` are re-queued; jobs whose
+  request had been sent (`pass1`, `pass2`) without a stored result are marked
+  `interrupted`, never re-sent automatically (avoids double charges); the user is told and may
+  retry explicitly.
+- Orphaned temp directories are swept (exists today). A queue failure can at worst fail
+  pending jobs; it cannot alter completed records.
+
+## 20. Cost and usage controls (approved capability D; phase P8, extended in P9)
+
+Authoritative definition of limits and ceilings. All values are configurable; defaults are
+owner decision D13.
+
+| Control | Scope | Default (proposed) | On reaching it |
+|---|---|---|---|
+| Images per day | per user | 50 | refuse new uploads with a Persian message |
+| Images per month | per user | 1,000 | refuse |
+| Estimated cost ceiling | per user, optional | off | refuse |
+| Requests per minute (existing `RATE_LIMIT_PER_MINUTE`) | per user | 5 | refuse with a wait hint |
+| Provider requests per minute | global | 30 | **queue** (jobs wait; nothing is dropped) |
+| Estimated cost per day / per month | global | set by the owner | refuse new uploads for everyone with a Persian message; admins notified (aggregate only) |
+
+- **Warnings:** at 80 % of any per-user limit or ceiling, the reply includes a Persian
+  warning; the Mini App shows the remaining allowance.
+- **Checked before any request:** limits are checked at intake and again before each pass.
+  For ceilings, a worst-case cost (input estimate + `max_tokens` output at the higher of peak
+  and off-peak price) is reserved before the request and settled with the actual usage.
+  When usage is unknown, the reservation stays counted for limit purposes (conservative) but
+  is **displayed as unknown**, never as zero or as the reservation.
+- **No hidden requests:** the only provider requests are pass 1, pass 2 and their recorded
+  retry attempts; a test asserts every provider call creates a `token_usage` row.
+- Pass 1 and pass 2 are accounted separately everywhere (§9).
+
+## 21. Manual editing and review (approved capability C; phase P10)
+
+Authoritative definition; it supersedes the shorter list of user actions in §6 and keeps
+all of §6's rules (immutable AI results, confidence `unavailable` unless validated).
+
+- **Field-level editing.** A user can edit the value of any structured field (amount, date,
+  card, account, IBAN, tracking code, name, product line, …), and the classification
+  dimensions (receipt category, transaction type, card and account role, kind, visibility).
+- **Versions.** `field_versions` holds every value of a field:
+  - version 1 is the AI value from pass 2 (or `validation`), **kept permanently**;
+  - each user edit appends a new version with `source = user`, the actor (the owning account;
+    `system` for automated steps), the time, the field and the previous version it replaces;
+  - nothing is updated in place (triggers reject `UPDATE`/`DELETE` except purge).
+- **Undo and restore:** the user can restore any earlier version, including the original
+  AI value; restoring appends a new version pointing to the restored one.
+- **Review marks** per field or record: `reviewed`, `incorrect`, `uncertain`, `unreadable`
+  (each appended as an audit event; the latest is current).
+- **Audit trail:** every edit, mark, restore, deletion and restoration is an append-only
+  audit event (§10). Content-bearing old and new values are encrypted with the image key.
+- **Validation of user values:** the same deterministic checks (Luhn, IBAN mod-97, digit
+  counts) run on user-entered values and show findings; they never block or change a value.
+- **AI versus human is always visible:** every value carries its source; the Mini App and
+  exports show «مقدار هوش مصنوعی» and «اصلاح کاربر» separately.
+- **Isolation:** every edit is loaded and written by `(id, user_key)`; foreign IDs → 404.
+- **Not authorization:** a reviewed or corrected record is still an unverified extraction
+  (§13). No edit or review action creates, posts, confirms or settles any financial
+  transaction; there is no such route (allow-list test).
+- Raw pass-1 text and pass-2 corrected text are **not** editable; edits apply to structured
+  fields only.
+
+## 22. Data export (approved capability A; phase P12)
+
+Authoritative definition of the export feature.
+
+### 22.1 Content and formats
+
+- **Selection:** a single record or image, or a filtered group (date range, categories,
+  types, roles, status, review state, text search), always within the requesting user's own
+  active data (never Recently Deleted unless a future decision adds it).
+- **Selectable parts:** raw pass-1 extraction (immutable, exact); pass-2 corrected text and
+  corrections; structured records and categories; field versions with AI and user values
+  side by side; review marks and audit history; timestamps and processing metadata (job
+  states, technical reasons, prompt versions — never provider credentials); token usage and
+  estimated cost per request; **images only when explicitly selected** (see D16 for originals).
+- **Package:** one ZIP file:
+  - `records.json` — UTF-8 JSON preserving structure and relationships (image → job →
+    records → fields → versions; IDs are export-local), each value with `source`
+    (`ai_pass1`, `ai_pass2`, `validation`, `user`);
+  - CSV files per entity (`images.csv`, `receipts.csv`, `transactions.csv`, `cards.csv`,
+    `accounts.csv`, `fields.csv`, `usage.csv`), **UTF-8 with BOM** and CRLF line ends for
+    spreadsheet compatibility with Persian text;
+  - `images/` when selected;
+  - `manifest.json` (export time, filters, counts, schema version, per-file SHA-256) and
+    `README_FA.txt` (Persian explanation and the disclaimer).
+- **Raw extraction is never changed by export.** JSON carries the stored string exactly.
+  CSV is a representation: cells that a spreadsheet would execute as formulas (starting with
+  `=`, `+`, `@`, tab or carriage return, or `-` not followed by a digit) are prefixed with
+  `'` in the CSV only; the manifest says so and `records.json` remains exact.
+- AI and user values are separate columns (`ai_value`, `user_value`, `effective_value`,
+  `source`), never merged.
+
+### 22.2 Security
+
+- **Authorization and isolation:** export requests are built server-side from the session's
+  account only; filters are validated against allowed values; every ID in a request is
+  checked by `(id, user_key)`; foreign or unknown IDs → 404; there is no parameter that can
+  name another user. IDOR and filter-manipulation tests are part of P12.
+- **Generation:** a bounded background job (one export per user at a time, size and item
+  caps), streaming into a tmpfs working directory, then encrypted with a per-export key to
+  `DATA_DIR/exports/` (mode `0600`, random name).
+- **Download access** (delivery decision D12): a random, single-use (or small fixed count)
+  download token valid for **10 minutes** (proposed), bound to the account; served through
+  the API with `Cache-Control: no-store` and `Content-Disposition: attachment`; never a
+  permanent or public URL; the token is never logged.
+- **Expiry and cleanup:** the file and its key are deleted at token expiry, after the allowed
+  downloads, when the user cancels, when any included item is deleted, or at delete-all; a
+  sweeper deletes anything older than 1 hour regardless. Export history (time, filters,
+  counts, status — no content) is shown in the Mini App and removed by delete-all.
+- **Sensitive data:** the export dialog states that the file contains financial data. Full
+  card, account and IBAN numbers are included only if the user ticks «شامل شماره‌های کامل»;
+  otherwise structured identifier columns show the masked form, and raw text is excluded
+  unless selected (so masking never alters a raw value — it chooses which representation is
+  exported, and the manifest says which). Optional passphrase protection of the ZIP is
+  decision D12.
+- **Outside our control after download:** the dialog, `README_FA.txt` and help say plainly
+  that a downloaded file is outside the application's deletion and retention controls
+  (Recently Deleted, delete-all and backup expiry do not reach it).
+- Export never writes to stored data except the export's own status rows.
+
+## 23. Image-processor abstraction (engineering requirement; phase P9)
+
+- The bot and services depend on an internal `ImageProcessor` interface with two operations
+  (`extract(image) → raw text + usage` and `review(image, raw_text) → structured result +
+  usage`) and a normalised usage record (input, output, cache, reasoning tokens; `unknown`
+  allowed).
+- The current provider is one adapter (`vision/deepseek.py`); prompts, pricing rows and
+  response parsing are per adapter. Replacing the provider means adding an adapter, a pricing
+  version and adapter tests — not rewriting the queue, storage, review, export or UI.
+- User-facing text always says «پردازشگر تصویر» whatever the adapter.
+
+## 24. Owner decisions added in revision 4 (pending)
+
+| ID | Decision | Recommendation |
+|---|---|---|
+| D8 (revised) | Phase order and numbering P7–P15 (`DELIVERY_PLAN.md`). | Approve. |
+| D9 | Master-key rotation interval (sets the G3 bound, §8.0). | 30 days (G3 ≤ 37 days); 7 days if the owner accepts weekly offline-copy replacement (G3 ≤ 14 days). |
+| D10 | Master-key custody: host secret file (baseline) vs external KMS/HSM or start-up unlock. | Host secret file outside the data volume now; revisit before P15. |
+| D11 | Backup locations and the second ledger location: same VPS (separate volume) only, or also off-site. | Local volume plus an off-site encrypted copy; both under the same 7-day expiry and verifier. |
+| D12 | Export delivery and protection: Telegram `downloadFile` with a 10-minute single-use token vs sending the ZIP as a bot document (which stays in Telegram's cloud); optional ZIP passphrase. | `downloadFile` with token; optional AES passphrase (needs a licence-reviewed library) deferred to P12 review. |
+| D13 | Default limits, concurrency, queue sizes, retry counts, and no automatic retry after a read timeout (§19–§20). | Approve the proposed defaults. |
+| D14 | Duplicate-image policy (§19.5). | Approve. |
+| D15 | Cancellation of in-flight requests (§19.4). | Approve. |
+| D16 | Export of exact original image bytes, which contain location and device metadata — conflicts with Q2 ("never expose embedded location/device metadata in user-facing output"). | Export the metadata-stripped full-resolution copy by default; exact originals only if the owner grants an explicit exception with a separate warning and opt-in. Until decided: stripped copy only. |
+
+## 25. Contradictions found in revision 3 and how they are resolved
+
+| # | Revision 3 said | Problem | Resolution (no approved policy weakened) |
+|---|---|---|---|
+| C1 | Purge step "commit with `secure_delete` and a WAL `TRUNCATE` checkpoint"; test "no plaintext remains in the database, WAL or files after a purge". | Reads as physical erasure, which SSDs, snapshots and journals make impossible to guarantee. | Kept as hygiene only; the guarantee is cryptographic erasure with tiers G1–G3 (§8.0). Tests check that plaintext is never written (§8.7). |
+| C2 | "From this moment the content is cryptographically inaccessible" at key-row deletion. | Deleting a row does not destroy the bytes of the wrapped key; with the master key, leftover bytes could still be unwrapped. | G1 (inaccessible to every application and admin path) holds at once; full cryptographic unrecoverability of residue (G3) is reached at master-key retirement, with per-user re-keying at rotation (§7.3, §8.4). |
+| C3 | Per-backup keys kept in a separate server directory and destroyed at 7 days, so "a stray copy is then undecryptable". | After the loss of the server, backups could not be restored (the keys were only on the server), and leftover bytes of that directory have the same physical-erasure problem. | Backup-set keys are wrapped by the master key in the set header (disaster recovery works with the offline master key); sets are deleted and verified at ≤ 7 days (G2, unchanged); stray copies become unreadable at master-key retirement (G3). |
+| C4 | Ledger integrity was not specified; only "no ledger → refuse". | A tampered or truncated ledger could let a restore resurrect deleted data. | MAC-chained entries, head recorded in the database, merge of valid copies, fail closed (§8.2). |
+| C5 | Q2: never expose embedded location or device metadata in user-facing output. The new export capability includes "original uploaded images". | Exporting exact original bytes would hand that metadata to the user. | Owner decision D16; until then exports include only the metadata-stripped copy. Q2 storage of exact originals is unchanged. |
+| C6 | §6 limited user corrections to labels; field values were not editable. | Capability C requires field-level value editing. | Extended in §21 with a permanent AI version 1 and append-only versions; raw and corrected text stay immutable. |
+| C7 | Phase numbering P7–P13. | The new capabilities would overload phases. | Revised to P7–P15 (`DELIVERY_PLAN.md`); approved decisions keep their meaning, only phase numbers move. |

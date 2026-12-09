@@ -112,41 +112,34 @@ Scope:
 > OCR report code no longer exists. Final acceptance of the migration depends on the owner's
 > documented real Telegram test ([phases/DEEPSEEK_MIGRATION.md](phases/DEEPSEEK_MIGRATION.md) §8).
 
-## Inserted phases: secure history, two-pass correction, categorisation, review, Mini App (plan revision 3, 2026-12-09)
+## Inserted phases P7–P15 (plan revision 4, 2026-12-09; nothing has started)
 
-Full architecture, decision table D1–D8, conflicts with existing requirements, risks, open
-questions (Q1–Q12) and acceptance criteria:
-[phases/CATEGORIZATION_PLAN.md](phases/CATEGORIZATION_PLAN.md). **Nothing below has started.**
-D2 (encrypted storage) is approved as architecture only; D6 retention, D5 (hosting
-deferred) and the owner's answers Q1–Q12 are approved; the remaining design of D1, D3, D4,
-D7 and the order D8 are pending approval. The phase numbers are final once the owner
-records the migration test result and approves Phase 7.
+- Architecture and every policy: [phases/CATEGORIZATION_PLAN.md](phases/CATEGORIZATION_PLAN.md).
+- **Authoritative phase definitions** (scope, exclusions, dependencies, security and privacy,
+  database/API/UI changes, automated, manual and failure tests, documentation, exit
+  criteria): [phases/DELIVERY_PLAN.md](phases/DELIVERY_PLAN.md). This roadmap only lists the
+  phases.
 
-- **Closure (before Phase 7)**: Phase 6 is recorded as superseded (done). Exit: the owner
-  records the real Telegram test of the DeepSeek migration against its checklist.
-- **Phase 7 — Secure storage, encryption and the deletion lifecycle** (size: L): normalised
-  schema and forward-only migrations; envelope encryption (AES-256-GCM, per-user and
-  per-image keys); encrypted private blob store (exact original with metadata, stripped
-  display image and thumbnail); pass-1 text stored byte-exact with presentation-only display
-  transforms; per-pass token usage and versioned USD pricing; 2 GB quota; Recently Deleted
-  (30 days), backend purge, immediate delete-all; deletion ledger, per-backup keys expiring at
-  7 days and a restore that cannot resurrect deleted data; privacy docs and `/help` updated in
-  the same change. Exit: plan §15.8.
-- **Phase 8 — Pass 2: contextual correction, structured extraction, categorisation** (size:
-  L): one extra request per image; Section 2 «نتیجه بازبینی و اصلاح هوشمند» at the end of the
-  report; Section 1 never modified; deterministic digit-preservation checks; categories A–E;
-  technical failures kept separate from image quality; confidence `unavailable` unless
-  validated. Exit: plan §15.2.
-- **Phase 9 — Manual review and audit trail** (size: M). Exit: plan §15.3.
-- **Phase 10 — Mini App backend and authentication** (size: L): `initData` validation,
-  sessions, per-user authorisation, IDOR tests, no financial-operation routes. Exit: plan §15.4.
-- **Phase 11 — Mini App frontend** (size: L): Persian RTL iOS-style glassmorphism, dashboard,
-  history, financial records, review queue, Recently Deleted, help. Exit: plan §15.5.
-- The former Phases 7 and 8 below become **Phase 12** (integration, now including cost per
-  image over both passes and storage growth) and **Phase 13** (deployment, now including
-  domain, TLS, reverse proxy and one authorised HTTPS port; no VPS change before then).
+Approved: D2 (architecture), D5 (hosting deferred), D6, Q1–Q12, and the capabilities added on
+2026-12-09 (export, concurrent processing, manual editing, cost and usage controls, duplicate
+prevention and reliability, the engineering and Mini App quality requirements). Pending: the
+detailed design of D1, D3, D4, D7, the revised order D8 and decisions D9–D16
+(CATEGORIZATION_PLAN §24).
 
-## Phase 7 — Integration and testing (size: L) → renumbered Phase 12
+| Phase | Name | Size |
+|---|---|---|
+| C | Closure: owner's real Telegram test of the DeepSeek migration (Phase 6 already recorded as superseded) | S |
+| P7 | Secure storage, encryption and the deletion lifecycle; threat model; migrations; environment separation | L |
+| P8 | Processing queue, concurrency, reliability, idempotency, duplicates, cost and usage controls | L |
+| P9 | Pass 2: contextual correction, structured extraction, categorization; provider abstraction | L |
+| P10 | Manual editing, review and audit trail | M |
+| P11 | Mini App backend API and authentication | L |
+| P12 | Data export | M |
+| P13 | Mini App frontend | L |
+| P14 | Integration, hardening, performance, security review, disaster-recovery drills (former Phase 7) | L |
+| P15 | Production deployment, separate authorisation (former Phase 8) | M |
+
+## Phase 7 — Integration and testing (size: L) → now P14 (history; see DELIVERY_PLAN.md)
 
 Scope:
 - Replace the stub with the full pipeline. End-to-end tests through mocked Telegram.
@@ -155,7 +148,7 @@ Scope:
 - Memory optimisation (working resolution, thread counts, worker recycling, model choice per tier).
 - Threshold recalibration, bug fixing, privacy audit (logs contain no content; temp dir empty after N jobs, including failure paths).
 
-## Phase 8 — Production deployment (size: M), requires explicit authorisation → renumbered Phase 13
+## Phase 8 — Production deployment (size: M), requires explicit authorisation → now P15 (history; see DELIVERY_PLAN.md)
 
 Scope:
 - `compose.prod.yaml`: resource limits, read-only rootfs, tmpfs, health check, restart policy, log rotation.
@@ -168,10 +161,10 @@ Scope:
 
 ## Dependency map
 
-Current plan (2026-12-09; P3–P5 retired by the DeepSeek migration):
+Current plan (revision 4, 2026-12-09; P3–P6 retired or superseded by the DeepSeek migration):
 
 ```
-P6 closure ─► P7 storage ─► P8 categorisation ─► P9 review ─► P10 Mini App API ─► P11 Mini App UI ─► P12 integration ─► P13 deploy
+C closure ─► P7 storage ─► P8 queue+limits ─► P9 pass 2 ─► P10 editing ─► P11 API ─► P12 export ─► P13 Mini App UI ─► P14 hardening ─► P15 deploy
 ```
 
 Original plan (history):
