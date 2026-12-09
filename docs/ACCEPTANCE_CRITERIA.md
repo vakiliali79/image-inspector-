@@ -101,7 +101,7 @@ General criteria for **every** phase (G):
 - [x] Each issue has a severity, a confidence, metric values and a suggestion key.
 - [x] Runtime for all checks on a 12 MP image is ≤ 1.5 s on the dev machine (measured and reported).
 
-Status (2026-12-09): met on synthetic evidence; results and caveats in `docs/phases/PHASE_4.md` §5 and §8. Awaiting owner review.
+Status (2026-12-09): met on synthetic evidence; **accepted by the owner** as synthetic evidence only, not as proof of real-world accuracy. Results, caveats and decisions: `docs/phases/PHASE_4.md` §5, §8 and §9.
 
 ## Phase 5 — Classification
 

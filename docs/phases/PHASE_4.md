@@ -1,14 +1,16 @@
 # Phase 4 — Image Quality Analysis: Plan and Implementation Notes
 
-Status: **implemented, awaiting owner review** on branch `ccr-e53f2e54-nn9xuh`, based on the Phase 3 closure
+Status: **accepted by the owner (2026-12-09, §9)**. Implemented on branch
+`ccr-e53f2e54-nn9xuh` (commits `70551b0`, `73b06b5`), based on the Phase 3 closure
 commit `fd16238d818c4e50d20ee4b95fe0d072dc3697c2` (verified present and equal to
 `origin/ccr-e53f2e54-nn9xuh`, clean tree, 2026-12-09). Nothing is merged into `main` or
-deployed. Phases 5–8 are out of scope.
+deployed. Phases 5–8 are out of scope; Phase 5 starts only on the owner's explicit
+authorisation.
 
 Contents: §0 the plan as written before implementation · §1 what was built and how it
 deviates from the plan · §2 checks, rules and deferred checks · §3 result schema · §4
 thresholds and their basis · §5 tests and benchmark results · §6 limitations · §7
-financial safety · §8 acceptance status.
+financial safety · §8 acceptance status · §9 owner decisions.
 
 ## 0. Implementation plan (written before implementation)
 
@@ -389,3 +391,24 @@ Owner-requested items not in ACCEPTANCE_CRITERIA: detected vs possible separatio
 (§7), financial safety statement and static test (§7), malformed/oversized input and
 CPU/memory tests (§5.1). Outstanding from earlier phases: the Phase 3 exact-text
 criterion (9/12) is unchanged by Phase 4.
+
+## 9. Owner decisions (2026-12-09)
+
+Phase 4 was **accepted** by the owner on the reported implementation, test results and
+documentation, with these decisions:
+
+1. **Pillow-only implementation approved.** No OpenCV or NumPy dependency is required
+   (TD-04).
+2. **Synthetic benchmark results are accepted as synthetic evidence only,** not as proof
+   of real-world accuracy (§5.2, §6). Real-photo calibration remains Phase 7 work.
+3. **Motion blur, noise, perspective distortion and uneven lighting remain documented
+   deferred capabilities** (§2.3).
+4. **Heuristic confidence scores must never be presented as calibrated probabilities**
+   (§2.1; the Persian report says so whenever confidence is shown).
+5. **Possible issues must remain clearly distinguishable from confirmed (`detected`)
+   issues** (§2.1, §2.2; enforced by the schema and the report tests).
+6. **OCR and image quality analysis must never independently create or approve financial
+   transactions** (§7; enforced for `quality/` by a static test).
+
+These are standing constraints for later phases (report engine, integration). Still
+outstanding from Phase 3: the exact-text accuracy criterion (9/12).

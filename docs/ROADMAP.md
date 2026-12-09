@@ -64,9 +64,9 @@ Scope:
 - Confidence tiers, low-confidence and unreadable region identification.
 - Model files pinned with checksums, fetched in the Docker build stage.
 
-## Phase 4 — Image quality analysis (size: M) — implemented; awaiting owner review
+## Phase 4 — Image quality analysis (size: M) — accepted by the owner 2026-12-09
 
-Implementation notes, schema, synthetic benchmark, limitations and deferred checks: `docs/phases/PHASE_4.md`. Pure Pillow (TD-04 revised). Not done from the scope below: the checks deferred in PHASE_4.md §2.3. Phase 5 starts only on the owner's explicit approval.
+Implementation notes, schema, synthetic benchmark, limitations, deferred checks and the owner's decisions: `docs/phases/PHASE_4.md` (§9). Pure Pillow (TD-04, owner-approved). Synthetic benchmark accepted as synthetic evidence only. Deferred (documented): motion blur, noise, perspective, uneven lighting. Phase 5 starts only on the owner's explicit authorisation.
 
 Scope:
 - All checks in ARCHITECTURE §7 as pure functions returning `QualityIssue`.
