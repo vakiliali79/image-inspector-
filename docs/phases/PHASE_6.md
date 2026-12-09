@@ -260,6 +260,16 @@ These are development-machine figures, not VPS figures.
 7. **Telegram's limit is enforced conservatively** on HTML source length, so a message can be up to about 2–3 % shorter than strictly necessary.
 8. The visible default reply changed from Phase 5 (§3, "Visible change"). The OCR, quality and classification results and behaviour are unchanged.
 
+9. **Real-receipt failure (reported 2026-12-09)**, investigated in `docs/phases/phase6/REAL_RECEIPT_INVESTIGATION.md`. Findings:
+   - The readability score double-counts quality penalties and gives 0 to a partly readable receipt. It also gives 53 to a near-total segmentation failure.
+   - The quality penalties are additive across related defects.
+   - Both need a redesign validated on real images before Phase 6 can be accepted.
+   - Root causes in accepted phases are also documented there and proposed for authorisation:
+     - handwriting classification triggered by OCR failure (Phase 5);
+     - glare logic (Phase 4);
+     - a dark-border segmentation failure (Phase 3);
+     - photo-variant logging (Phase 2).
+
 ## 7. Privacy and financial safety
 
 **Persistence**

@@ -65,6 +65,7 @@ ignore = []
 "tools/quality_bench/**" = ["RUF001", "S311", "E402"]
 # Offline classification benchmark tooling (not shipped): Persian keywords, seeded RNG.
 "tools/class_bench/**" = ["RUF001", "S311", "E402"]
+"tools/receipt_probe/**" = ["RUF001"]
 
 [tool.mypy]
 python_version = "3.12"
