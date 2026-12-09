@@ -53,9 +53,7 @@ def help_text(*, max_mb: int, max_megapixels: int, min_side: int, per_minute: in
 
 # ------------------------------------------------------------------ settings
 
-SETTINGS_TITLE: Final[str] = (
-    f"⚙️ تنظیمات\nاین تنظیمات برای گزارش{Z}های نسخه{Z}های بعدی ذخیره می{Z}شود."
-)
+SETTINGS_TITLE: Final[str] = f"⚙️ تنظیمات\nاین تنظیمات روی گزارش تصویرهای بعدی شما اعمال می{Z}شود."
 DETAIL_SHORT: Final[str] = "کوتاه"
 DETAIL_FULL: Final[str] = "کامل"
 ON: Final[str] = "روشن"

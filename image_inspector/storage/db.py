@@ -99,7 +99,7 @@ CREATE TABLE IF NOT EXISTS global_daily_stats (
 
 @dataclass(frozen=True, slots=True)
 class UserSettings:
-    """Per-user preferences (FR-BOT-03). Used by the report in later phases."""
+    """Per-user preferences (FR-BOT-03), applied by the Phase 6 report."""
 
     detail: DetailLevel = "short"
     attach_txt: bool = False

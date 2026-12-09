@@ -143,10 +143,11 @@ The final engine, models and any two-engine combination strategy are chosen from
 - N4: Arabic `ي` (U+064A) → `ی` (U+06CC) and `ك` (U+0643) → `ک` (U+06A9). **Off by default (owner decision)**: genuine Arabic text must not be silently converted to Persian letters. It can be enabled with `OCR_NORM_YEH_KAF=true`; it applies only to `text_norm`, never to `text_raw`.
 - No other character is changed. ZWNJ (U+200C) and every code point not covered by an enabled rule are preserved. No NFC/NFKC normalisation. No NLP normaliser (for example hazm) in the text path, because such tools rewrite spacing and characters.
 
-## TD-14 Report delivery — Proposed
+## TD-14 Report delivery — Implemented in Phase 6 (awaiting the owner's review)
 
 - Telegram `parse_mode=HTML` (easier escaping than MarkdownV2).
 - Split long messages at line boundaries ≤ 4096 characters. If the text is longer than the threshold, send a `.txt` attachment (UTF-8).
+- As implemented (PHASE_6.md §3): messages are filled up to 4000 UTF-16 units of HTML source, so they always stay under Telegram's limit. Over-long lines are split at spaces, then characters, before escaping. If the report needs more than 3 messages, the bot sends the report without the text plus the whole report as `image-report.txt` (UTF-8, no BOM, built in memory). The `attach_txt` user setting always adds the file. If report generation fails, the bot sends the Phase 5 plain-text reply.
 
 ## TD-15 Things explicitly rejected
 
@@ -166,6 +167,7 @@ The final engine, models and any two-engine combination strategy are chosen from
 - No generic reversal. Engines whose output is not in logical order are not selected unless a verified, owner-approved visual-to-logical conversion (rule N0) passes the full fixture suite.
 - Segments of one line are ordered geometrically, without reordering characters inside segments (ARCHITECTURE §6.2).
 - Directional marks (RLM/LRM, possibly isolates) are inserted only into generated report template text, never into extracted text or the TXT attachment. The exact marks are chosen by the Phase 6 rendering test on Telegram Android, iOS, Desktop and Web.
+- Phase 6 status: the rendering test needs the owner's real clients and has not been done, so **no marks are inserted** yet. The report's presentation copy of the extracted text strips bidi controls and LRM/RLM/ALM (tested), so recognised text cannot reorder the message.
 - **No bidi library is selected.** Introducing one requires verification of its exact version, licence, Python 3.12 compatibility and maintenance status, plus owner approval.
 
 ## TD-17 Model and dependency registry — Proposed (implemented in Phase 3: `models/MANIFEST.json`)

@@ -190,6 +190,25 @@ def test_full_text_in_order_from_text_norm() -> None:
         position = found
 
 
+def test_extracted_text_is_code_point_equal_to_text_norm() -> None:
+    """Logical order is unchanged from OCR to the message and the TXT: each confident
+    line is exactly its words' ``text_norm`` joined by spaces (after the final N1 pass,
+    which is a no-op on ``text_norm``)."""
+    ocr = make_result(
+        [
+            [("سلام", 0.95), ("Hello", 0.95), ("۱۲٫۵٪", 0.95), ("می\u200cشود", 0.95)],
+            [("2024-01-05", 0.95), ("کد:", 0.95), ("A&B", 0.95)],
+        ]
+    )
+    expected = [" ".join(w.text_norm for w in line.words) for line in ocr.lines]
+    rendered = rfa.render(report(ocr), attach_txt=True)
+    message_lines = shown(rendered).splitlines()
+    assert message_lines[-len(expected) :] == expected
+    assert rendered.txt is not None
+    assert rendered.txt.decode("utf-8").splitlines()[-len(expected) :] == expected
+    assert "\u200c" in expected[0]  # ZWNJ survives
+
+
 def test_report_does_not_modify_stage_results() -> None:
     ocr, quality, cls = document()
     before = (copy.deepcopy(ocr.to_json()), quality.to_json(), cls.to_json())
