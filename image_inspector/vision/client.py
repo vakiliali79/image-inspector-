@@ -2,14 +2,16 @@
 
 ``POST {DEEPSEEK_BASE_URL}/chat/completions`` with the image as a base64 ``data:`` URL
 (``image_url`` content block, ``detail: "high"``, which DeepSeek treats as the original
-resolution) and ``response_format: {"type": "json_object"}``.
+resolution). The model answers in free Persian text; there is no JSON mode and no
+response schema (docs/phases/DEEPSEEK_MIGRATION.md §3).
 
 Failure handling: every failure becomes a :class:`~image_inspector.errors.VisionError`
 with a fixed code (401 → auth, 402 → balance, 429 → rate limit, 413 → image too
-large, 400/422 → rejected, 5xx → unavailable, timeout, network, unparseable or invalid
-JSON → bad response, a content-filter stop → refused). One retry, after a short pause,
-is made only for 500/503/504 and network errors. There is no OCR fallback and no other
-provider.
+large, 400/422 → rejected, 5xx → unavailable, timeout, network, an API envelope that is
+not valid Chat Completions JSON or an empty answer → bad response, a content-filter stop
+→ refused). The *content* of the answer is never rejected for its form or structure.
+One retry, after a short pause, is made only for 500/503/504 and network errors. There
+is no OCR fallback and no other provider.
 
 Privacy: the API key is sent only in the ``Authorization`` header and never logged;
 log events carry the outcome, the HTTP status, token counts and timing only, never
@@ -26,13 +28,11 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 import aiohttp
-from pydantic import ValidationError
 
 from image_inspector.errors import ErrorCode, VisionError
 from image_inspector.log_fields import EnumField, IntField
 from image_inspector.logging_setup import declare_event, log_event
 from image_inspector.vision.prompt import SYSTEM_PROMPT, USER_PROMPT
-from image_inspector.vision.schema import Extraction, Processed, post_process
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +76,14 @@ class VisionConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class VisionResult:
+    """The model's answer as plain text. ``truncated``: it stopped at the token limit."""
+
+    text: str
+    truncated: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class _Reply:
     status: int
     body: bytes
@@ -96,17 +104,18 @@ def build_request(model: str, image_jpeg: bytes, max_tokens: int) -> dict[str, A
                 ],
             },
         ],
-        "response_format": {"type": "json_object"},
         "temperature": 0,
         "max_tokens": max_tokens,
         "stream": False,
     }
 
 
-def parse_response(body: bytes) -> tuple[Processed, int, int]:
-    """Validate a 200 response; returns the processed extraction and token counts.
+def parse_response(body: bytes) -> tuple[VisionResult, int, int]:
+    """Read a 200 response; returns the answer text and token counts.
 
-    Non-streaming responses may start with blank keep-alive lines; they are skipped."""
+    Only the API envelope must be valid JSON. The answer itself is any text: it is not
+    parsed, validated against a schema or rewritten (only trimmed). Non-streaming
+    responses may start with blank keep-alive lines; they are skipped."""
     try:
         payload = json.loads(body.decode("utf-8").strip())
         choice = payload["choices"][0]
@@ -116,19 +125,16 @@ def parse_response(body: bytes) -> tuple[Processed, int, int]:
         raise VisionError(ErrorCode.VISION_BAD_RESPONSE) from None
     if finish == "content_filter":
         raise VisionError(ErrorCode.VISION_REFUSED)
-    if finish == "length" or not isinstance(content, str) or not content.strip():
-        raise VisionError(ErrorCode.VISION_BAD_RESPONSE)
-    try:
-        extraction = Extraction.model_validate_json(content.strip())
-    except ValidationError:
-        raise VisionError(ErrorCode.VISION_BAD_RESPONSE) from None
+    if not isinstance(content, str) or not content.strip():
+        raise VisionError(ErrorCode.VISION_BAD_RESPONSE)  # empty answer
     usage = payload.get("usage") if isinstance(payload, dict) else None
     prompt_tokens = completion_tokens = 0
     if isinstance(usage, dict):
         p, c = usage.get("prompt_tokens"), usage.get("completion_tokens")
         prompt_tokens = p if type(p) is int and p >= 0 else 0
         completion_tokens = c if type(c) is int and c >= 0 else 0
-    return post_process(extraction), prompt_tokens, completion_tokens
+    result = VisionResult(content.strip(), truncated=finish == "length")
+    return result, prompt_tokens, completion_tokens
 
 
 class DeepSeekVision:
@@ -169,7 +175,7 @@ class DeepSeekVision:
                 raise VisionError(ErrorCode.VISION_BAD_RESPONSE)
             return _Reply(response.status, data)
 
-    async def analyse(self, image_jpeg: bytes) -> Processed:
+    async def analyse(self, image_jpeg: bytes) -> VisionResult:
         """Analyse one prepared JPEG. Raises :class:`VisionError` on any failure."""
         if not self.configured:
             raise VisionError(ErrorCode.VISION_NOT_CONFIGURED)
@@ -185,9 +191,9 @@ class DeepSeekVision:
                 reply = await self._post(body)
                 status = reply.status
                 if status == 200:
-                    processed, p_tokens, c_tokens = parse_response(reply.body)
+                    result, p_tokens, c_tokens = parse_response(reply.body)
                     self._log("ok", status, attempt, image_kb, started, p_tokens, c_tokens)
-                    return processed
+                    return result
                 code = _STATUS_CODES.get(status, ErrorCode.VISION_UNAVAILABLE)
                 retry = status in _RETRYABLE_STATUS
             except VisionError as exc:

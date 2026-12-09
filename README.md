@@ -15,19 +15,14 @@ How it works: the bot accepts photos and image files, validates them, and sends 
 an isolated, killable worker process. The worker decodes the image, applies the EXIF
 rotation, strips metadata, keeps the original resolution up to `VISION_MAX_SIDE`, and
 re-encodes it as JPEG. The bot sends that JPEG, and nothing else from the user, to
-`deepseek-flash` over HTTPS (`DEEPSEEK_BASE_URL`, Chat Completions, JSON mode). There is
-no OCR before or after the call, no routing by image type and no fallback provider. The
-JSON answer is validated strictly. Then:
-
-- digits (Persian, Arabic-Indic or ASCII) are normalised to ASCII next to the original text;
-- masked digits stay masked;
-- missing values stay empty;
-- card numbers and Sheba numbers get a local check-digit test, which flags a value but never corrects it.
-
-The answer is rendered as a Persian Telegram report with a financial-safety disclaimer.
-`/settings` chooses short or full detail, the list of uncertain fields, and whether to
-attach the report as `.txt` plus the structured `.json`. API errors (invalid key, no
-balance, rate limit, timeout, network, invalid answer, image too large) are answered with
+`deepseek-flash` over HTTPS (`DEEPSEEK_BASE_URL`, Chat Completions). There is no OCR
+before or after the call, no routing by image type and no fallback provider. The model
+answers in natural Persian text, with no fixed format. It is asked to report every readable
+piece of information (bank receipt fields first) and to mark unclear values. It must never
+guess digits or invent values, and must keep masks as shown. The bot shows that text
+as it is, split safely into Telegram messages, followed by a financial-safety disclaimer.
+Very long answers, or any answer when `/settings` asks for it, also come as a `.txt` file. API errors (invalid key, no
+balance, rate limit, timeout, network, empty answer, image too large) are answered with
 a clear Persian message.
 
 **Privacy:** images, including bank receipts and cards, leave the server and are processed by
@@ -140,8 +135,7 @@ image_inspector/
 │   └── vision_prep.py       # worker pipeline: fit + re-encode the JPEG sent to DeepSeek
 ├── vision/
 │   ├── client.py            # DeepSeek Chat Completions client, error mapping, retries
-│   ├── prompt.py            # extraction instructions and the JSON example
-│   └── schema.py            # strict extraction schema, digit normalisation, checks
+│   └── prompt.py            # extraction instructions (free Persian text answer)
 ├── storage/
 │   └── db.py                # SQLite: settings, pseudonymous counters, retention
 ├── security/

@@ -12,7 +12,7 @@ manually in Telegram after deployment.
 | Provider | DeepSeek (external API) |
 | Model | `deepseek-flash`, exactly (`DEEPSEEK_MODEL`) |
 | Endpoint | `POST {DEEPSEEK_BASE_URL}/chat/completions`, base `https://api.deepseek.com` |
-| Format | OpenAI-compatible Chat Completions, non-streaming, `response_format: json_object`, `temperature: 0` |
+| Format | OpenAI-compatible Chat Completions, non-streaming, `temperature: 0`; free Persian text answer (no JSON mode, no schema) |
 | Image | one `image_url` block, `data:image/jpeg;base64,…`, `detail: "high"` |
 | Routing | none: every accepted image goes to this one model |
 | OCR | none, before or after |
@@ -24,7 +24,7 @@ These DeepSeek API facts were checked in the official guide
 - `deepseek-flash` accepts images (`deepseek-v4-pro` does not);
 - accepted formats are JPEG, PNG, GIF and WebP;
 - limits: 32 MiB per base64 image, 48 MiB per request, 8192 px per side;
-- JSON mode needs the word "json" and an example in the prompt, and can return empty content;
+- the API can return empty content;
 - error codes: 400, 401, 402, 408, 413, 422, 429, 500, 503, 504;
 - non-streaming responses may contain blank keep-alive lines.
 
@@ -58,30 +58,34 @@ retired system and are kept as history only.
 4. **Bot → DeepSeek** (`vision/client.py`): one request with the system prompt (`vision/prompt.py`) and the image.
    - Only 500, 503, 504 and network errors are retried, once, after 2 s.
    - The admission slot is held for the call.
-5. **Validation** (`vision/schema.py`): strict pydantic schema. In post-processing, nothing is invented or corrected:
-   - `normalized` is recomputed locally from `raw`: Persian and Arabic-Indic digits become ASCII, separators are dropped, `*` masks are kept; Sheba is `IR` + digits.
-   - Missing `raw` becomes `unreadable` or `absent`; text marked `absent` or `unreadable` becomes `partial`; any mask makes the field `masked`.
-   - Luhn (16-digit cards) and ISO 13616 (Sheba) checks only add a warning; the value is shown unchanged.
-6. **Rendering** (`bot/vision_fa.py`): a Persian HTML report.
-   - Each value is shown normalised, with the original text on a `raw` line, which gets no digit pass.
-   - Status labels are shown for partial, masked and unreadable values; low-confidence and uncertain fields are listed.
-   - If the image shows a CVV2, only a warning is given; the code is never read.
+5. **Answer** (`vision/client.py`): the model's reply is plain Persian text and is used as it is.
+   - Only the API envelope (the Chat Completions JSON) is parsed; the answer text is not parsed, validated against a schema or rewritten, only trimmed.
+   - An empty answer is an error. A reply cut at `DEEPSEEK_MAX_TOKENS` (`finish_reason: length`) is kept and marked as possibly incomplete.
+6. **Rendering** (`bot/vision_fa.py`): the text is shown directly under a heading.
+   - Lines, original digits, masks and the model's "unreadable" markers are kept exactly; there is no digit rewriting.
+   - Bidi control characters are removed, and HTML is escaped, so the model's text is never markup.
+   - Long answers are split at line boundaries into messages within Telegram's 4096-unit limit (`report/layout.py`).
+   - Above 8 messages, the remaining text is not sent as messages; the full answer comes as `image-report.txt`.
+   - `/settings` "attach text file" always adds that file.
    - Every report ends with the financial-safety disclaimer.
-   - In full detail, the report adds the visible text.
-   - Optional attachments: `image-report.txt` and `image-report.json` (the structured result, with `"unverified": true`).
+   - The "detail" and "uncertain list" settings have no effect on this free-text report.
 
-Fields extracted:
+### Free-text answers (2026-12-09 revision)
 
-- bank;
-- transaction type and status text;
-- amount and currency;
-- date and time;
-- tracking and reference numbers;
-- sender and recipient;
-- source and destination card, account and Sheba;
-- destination bank and description;
-- for cards: number, holder, bank, expiry, account and Sheba;
-- other labelled fields, the visible text, uncertain fields, image readability and notes.
+The first version used DeepSeek JSON mode with a strict field schema. Answers that did not
+match it were rejected as `E_VISION_BAD_RESPONSE`, even when they held useful information.
+At the owner's request, the answer is now free Persian text. The prompt (`vision/prompt.py`) asks the model to:
+
+- report every readable piece of information, bank receipt fields first: bank, amount and currency, date, time, tracking and reference numbers, sender, recipient, source and destination cards, accounts, Sheba/IBAN, destination bank and description;
+- then report all other visible text, without summarising details away;
+- organise the answer clearly, with no fixed template;
+- never invent or correct values, and never guess digits (an unreadable digit becomes `؟`);
+- keep masks exactly as shown;
+- mark unclear or partial values explicitly;
+- never transcribe a CVV2, PIN or one-time code;
+- never state that a receipt is genuine or that a transfer happened.
+
+The removed module `vision/schema.py` provided local digit normalisation and the card and Sheba check-digit warnings; with free text, these no longer exist.
 
 ## 4. Errors (Persian message, no fallback)
 
@@ -97,7 +101,7 @@ Fields extracted:
 | 400 / 422 | `E_VISION_REJECTED` |
 | 413 | `E_VISION_IMAGE_TOO_LARGE` |
 | `finish_reason: content_filter` | `E_VISION_REFUSED` |
-| empty, truncated, non-JSON or schema-invalid answer; response > 2 MiB | `E_VISION_BAD_RESPONSE` |
+| empty answer; API envelope that is not valid Chat Completions JSON; response > 2 MiB | `E_VISION_BAD_RESPONSE` |
 
 ## 5. Security and privacy
 
@@ -109,7 +113,7 @@ Fields extracted:
   - the image size in KiB, the input and output token counts, and the duration.
   It never carries image content, extracted values, the prompt or the response.
 - **Images now leave the server**: bank receipts and cards are sent to DeepSeek, an external processor. `/help` says so.
-- Financial safety: the prompt, the report and the JSON say the result is unverified. The bot has no code path that verifies, authorises or creates anything.
+- Financial safety: the prompt and the report say the result is unverified. The bot has no code path that verifies, authorises or creates anything.
 
 ## 6. Configuration and deployment
 

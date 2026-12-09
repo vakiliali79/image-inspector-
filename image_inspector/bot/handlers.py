@@ -50,7 +50,7 @@ from image_inspector.logging_setup import (
 from image_inspector.security.pseudonym import Pseudonymizer
 from image_inspector.security.tempfiles import TempStorage
 from image_inspector.storage.db import AsyncDatabase, EventStatus, UserSettings
-from image_inspector.vision.schema import Processed
+from image_inspector.vision.client import VisionResult
 from image_inspector.workers.supervisor import JobOutcome
 
 logger = logging.getLogger(__name__)
@@ -110,7 +110,7 @@ class JobRunner(Protocol):
 class VisionAnalyser(Protocol):
     """The DeepSeek client (vision/client.py); raises VisionError on any failure."""
 
-    async def analyse(self, image_jpeg: bytes) -> Processed: ...
+    async def analyse(self, image_jpeg: bytes) -> VisionResult: ...
 
 
 @dataclass
@@ -399,14 +399,9 @@ class ReplyPlan:
     attachments: list[tuple[str, bytes]] = field(default_factory=list)
 
 
-def _result_plan(processed: Processed, prefs: UserSettings) -> ReplyPlan:
+def _result_plan(result: VisionResult, prefs: UserSettings) -> ReplyPlan:
     try:
-        rendered = vision_fa.render(
-            processed,
-            detail=prefs.detail,
-            list_uncertain=prefs.low_conf_list,
-            attach_txt=prefs.attach_txt,
-        )
+        rendered = vision_fa.render(result, attach_txt=prefs.attach_txt)
     except Exception as exc:
         log_event(logger, logging.ERROR, "report_failed", error_type=_error_type(exc))
         return ReplyPlan([fa.error(ErrorCode.INTERNAL, get_correlation_id())])
@@ -510,7 +505,7 @@ async def process_image(
                 raise VisionError(ErrorCode.INTERNAL)  # pragma: no cover - pipeline bug
             await _edit(status, message, fa.ANALYSING)
             try:
-                processed = await ctx.vision.analyse(outcome.image)
+                result = await ctx.vision.analyse(outcome.image)
             except VisionError as exc:
                 log_event(
                     logger,
@@ -526,7 +521,7 @@ async def process_image(
                 await _edit(status, message, fa.error(exc.code, correlation_id))
                 return
             await _record(ctx, user_key, "ok", None, _ms(started))
-            plan = _result_plan(processed, await _prefs(ctx, user_key))
+            plan = _result_plan(result, await _prefs(ctx, user_key))
             first, *rest = plan.messages
             await _edit(status, message, first, parse_mode=plan.parse_mode)
             for text in rest:

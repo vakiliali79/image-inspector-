@@ -13,6 +13,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.methods import AnswerCallbackQuery, EditMessageText, GetFile, SendMessage
 
 from image_inspector.bot import messages_fa as fa
+from image_inspector.bot import vision_fa
 from image_inspector.bot.app import build_dispatcher
 from image_inspector.bot.handlers import (
     CB_DELETE,
@@ -29,7 +30,7 @@ from image_inspector.logging_setup import configure_logging
 from image_inspector.security.pseudonym import Pseudonymizer
 from image_inspector.security.tempfiles import TempStorage
 from image_inspector.storage.db import DB_FILENAME, AsyncDatabase, Database, UserSettings
-from image_inspector.vision.schema import Extraction, Processed, post_process
+from image_inspector.vision.client import VisionResult
 from image_inspector.workers.protocol import ImageMetadata
 from image_inspector.workers.supervisor import JobOutcome
 from tests.support import images
@@ -46,23 +47,15 @@ pytestmark = pytest.mark.asyncio
 META = ImageMetadata("JPEG", 40, 80, 80, 40, 6, True, 1, 5)
 PREPARED = b"\xff\xd8\xff\xe0fake-jpeg"
 SECRET_CARD = "6037-9975-1234-5678"
-EXTRACTION = {
-    "image_type": "bank_receipt",
-    "summary": "رسید انتقال کارت به کارت",
-    "bank_name": {"raw": "بانک ملی", "status": "readable", "confidence": 0.9},
-    "transaction": {
-        "amount": {"raw": "۲۱٬۱۲۵٬۰۰۰", "status": "readable", "confidence": 0.95},
-        "currency": {"raw": "ریال", "status": "readable"},
-        "source_card_number": {"raw": "6037-99**-****-1234", "status": "readable"},
-        "destination_card_number": {"raw": SECRET_CARD, "status": "readable"},
-        "tracking_number": {"raw": "۱۲۳۴", "status": "partial", "confidence": 0.4},
-    },
-    "image_quality": {"readability": "good"},
-}
-
-
-def processed() -> Processed:
-    return post_process(Extraction.model_validate(EXTRACTION))
+# A free-text answer as DeepSeek writes it: Persian, multiline, original digits.
+ANSWER = (
+    "این تصویر یک رسید انتقال کارت به کارت از بانک ملی است.\n"
+    "مبلغ: ۲۱٬۱۲۵٬۰۰۰ ریال\n"
+    "کارت مبدأ: 6037-99**-****-1234\n"
+    f"کارت مقصد: {SECRET_CARD}\n"
+    "شمارهٔ پیگیری: ۱۲۳؟ (بخشی ناخوانا)\n"
+    "<b>متن</b> & سایر"
+)
 
 
 class FakeVision:
@@ -71,12 +64,13 @@ class FakeVision:
     def __init__(self) -> None:
         self.images: list[bytes] = []
         self.error: ErrorCode | None = None
+        self.result = VisionResult(ANSWER)
 
-    async def analyse(self, image_jpeg: bytes) -> Processed:
+    async def analyse(self, image_jpeg: bytes) -> VisionResult:
         self.images.append(image_jpeg)
         if self.error is not None:
             raise VisionError(self.error)
-        return processed()
+        return self.result
 
 
 CORRELATION_RE = re.compile(r"کد پیگیری: [0-9a-f]{16}$")
@@ -624,11 +618,10 @@ async def test_vision_result_rendered_in_persian(make_harness: Factory) -> None:
     h.session.files["d"] = images.make_image("PNG")
     await h.feed(message_update(document=("d", "image/png", None, "x.png")))
     final = h.session.texts()[-1]
-    assert "رسید بانکی" in final
-    assert "21125000" in final  # ASCII-normalised amount
-    assert "۲۱٬۱۲۵٬۰۰۰" in final  # and the original text, unchanged
-    assert "6037-99**-****-1234" in final  # masked digits are never filled in
-    assert "(ناقص)" in final
+    # The model's text is shown as written: lines, original digits, masks, markers.
+    assert "مبلغ: ۲۱٬۱۲۵٬۰۰۰ ریال\nکارت مبدأ: 6037-99**-****-1234" in final
+    assert "۱۲۳؟ (بخشی ناخوانا)" in final
+    assert "&lt;b&gt;متن&lt;/b&gt; &amp; سایر" in final  # model text is escaped, not markup
     assert "تأییدنشده" in final  # financial-safety disclaimer
     stats = await h.ctx.db.user_stats(h.user_key())
     assert stats.images == 1
@@ -676,10 +669,24 @@ async def test_vision_attachments_and_logs_without_content(
     h.session.files["d"] = images.make_image("PNG")
     await h.feed(message_update(document=("d", "image/png", None, "x.png")))
     documents = [c for c in h.session.calls if isinstance(c, SendDocument)]
-    assert len(documents) == 2
-    final = h.session.texts()[-1]
-    assert "موارد نامطمئن" in final
+    assert len(documents) == 1
     err = capsys.readouterr().err
     assert '"event":"report_built"' in err
     assert SECRET_CARD not in err
-    assert "21125000" not in err
+    assert "۲۱٬۱۲۵٬۰۰۰" not in err
+
+
+async def test_long_answer_is_split_within_telegram_limits(make_harness: Factory) -> None:
+    from image_inspector.report.layout import utf16_len
+
+    h = await _h(make_harness)
+    h.vision.result = VisionResult("\n".join(f"سطر {i}: " + "متن " * 60 for i in range(60)))
+    h.session.files["d"] = images.make_image("PNG")
+    await h.feed(message_update(document=("d", "image/png", None, "x.png")))
+    sent = [t for t in h.session.texts() if t not in (fa.RECEIVING, fa.PROCESSING, fa.ANALYSING)]
+    assert len(sent) > 1
+    assert all(0 < utf16_len(text) <= 4096 for text in sent)
+    joined = "\n".join(sent)
+    assert "سطر 0: " in joined
+    assert "سطر 59: " in joined  # nothing summarised away
+    assert sent[-1].endswith(vision_fa.DISCLAIMER)

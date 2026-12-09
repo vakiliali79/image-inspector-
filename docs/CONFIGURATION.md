@@ -103,7 +103,7 @@ an old `.env` are ignored.
 | `DEEPSEEK_BASE_URL` | https URL | `https://api.deepseek.com` | API base; requests go to `<base>/chat/completions`. Must start with `https://`. |
 | `DEEPSEEK_MODEL` | string | `deepseek-flash` | The vision model. `deepseek-flash` accepts images; `deepseek-v4-pro` does not. |
 | `DEEPSEEK_TIMEOUT_SECONDS` | integer, 10–600 | `180` | Total time for one API request. |
-| `DEEPSEEK_MAX_TOKENS` | integer, 512–16384 | `4096` | Output limit for the JSON answer; a truncated answer is reported as invalid, never shown partially. |
+| `DEEPSEEK_MAX_TOKENS` | integer, 512–16384 | `4096` | Output limit for the text answer. A reply cut at this limit is still shown, marked as possibly incomplete. |
 | `VISION_MAX_SIDE` | integer, 1024–8192 | `4096` | The original resolution is kept up to this longest side; larger images are reduced (DeepSeek accepts at most 8192 px per side). |
 | `VISION_JPEG_QUALITY` | integer, 60–95 | `92` | Quality of the JPEG sent to the API. It is lowered automatically only if the file would exceed 20 MiB. |
 
