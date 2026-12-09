@@ -163,17 +163,19 @@ def _ocr_summary(report: "Report") -> list[Line]:
 
 def _quality(report: "Report") -> list[Line]:
     q = report.quality
-    lines = [Line("🖼 مشکلات کیفیت تصویر", "heading")]
     if report.detail == "full" or q is None or q.status != "ok":
-        return lines + [Line(t) for t in quality_fa.quality_section(q)]
+        # The accepted Phase 4 section, unchanged; its first line names the section.
+        first, *rest = quality_fa.quality_section(q)
+        return [Line(first, "heading"), *(Line(t) for t in rest)]
+    lines = [Line("🖼 مشکلات کیفیت تصویر", "heading")]
     if not q.issues:
         return [*lines, Line("🟢 مشکلی تشخیص داده نشد.")]
     detected = sum(1 for i in q.issues if i.status == "detected")
     possible = len(q.issues) - detected
-    summary = f"• {detected} مشکل"
+    counts = [f"{detected} مشکل"] if detected else []
     if possible:
-        summary += f" و {possible} مورد احتمالی"
-    lines.append(Line(summary))
+        counts.append(f"{possible} مورد احتمالی")
+    lines.append(Line(f"• {' و '.join(counts)}"))
     for issue in q.issues[: quality_fa.MAX_SHOWN]:
         icon = quality_fa.SEVERITY_ICON[issue.severity]
         title = quality_fa.TITLE[issue.type]
@@ -233,7 +235,7 @@ def _uncertain(report: "Report") -> list[Line]:
 
 
 def _facts(report: "Report") -> list[Line]:
-    if report.detail != "full" or not report.facts:
+    if not report.facts:  # shown at both detail levels, as in the Phase 5 reply
         return []
     return [Line("📎 مشخصات تصویر", "heading"), *(Line(f) for f in report.facts)]
 
