@@ -118,7 +118,7 @@ Both scores are heuristics labelled **تخمینی** (estimate). They are not pr
   - the final digit pass (a no-op on `text_norm`, which N1 already normalised);
   - HTML escaping in messages.
 
-**Digits.** Every rendered line passes through `normalize_digits` (TD-12). Scores, percentages, counts, dates and OCR text are all ASCII 0–9 in the messages and the TXT. Rule N2 in `text_norm` already turns Arabic thousands and decimal separators into ASCII, so `۲٬۵۰۰٬۰۰۰` is shown as `2,500,000`. ARCHITECTURE §10 proposes a single `fmt_num()` helper. Instead, numbers are formatted with `str`/`round`, and the final pass guarantees ASCII. The effect is the same, and it is tested on every snapshot.
+**Digits.** Every rendered line passes through `normalize_digits` (TD-12). Scores, percentages, counts, dates and OCR text are all ASCII 0–9 in the messages and the TXT. The exception is the raw section at the end of the TXT, which is `text_raw` verbatim (§3, TXT). Rule N2 in `text_norm` already turns Arabic thousands and decimal separators into ASCII, so `۲٬۵۰۰٬۰۰۰` is shown as `2,500,000`. ARCHITECTURE §10 proposes a single `fmt_num()` helper. Instead, numbers are formatted with `str`/`round`, and the final pass guarantees ASCII. The effect is the same, and it is tested on every snapshot.
 
 **Telegram HTML**
 - Messages use `parse_mode="HTML"`.
@@ -137,7 +137,16 @@ Both scores are heuristics labelled **تخمینی** (estimate). They are not pr
 - With the `attach_txt` setting on, the TXT is always attached, alongside the normal messages.
 - The file is UTF-8 without a BOM, uses `\n` line ends, has no markup, and has ASCII digits.
 - It is built in memory (`BufferedInputFile`) and never written to disk. The file name is fixed and never taken from user content.
-- The raw (`text_raw`) section proposed in ARCHITECTURE §6.4 is **not** included. There is no setting for it, and adding one is the owner's decision.
+- **OCR text sections (owner decision, 2026-12-09).** The file ends with two verbatim sections, always in this order, after the report and its marked "📝" text:
+  1. `Normalized OCR Text (text_norm)`: each OCR line's `text_norm`, exactly as the OCR stage produced it.
+  2. `Raw OCR Text (text_raw)`: each OCR line's `text_raw`, **unchanged**: no digit pass, no normalisation, no bidi stripping, no escaping, no `(?)` or `[ناخوانا]` marks. Unreadable and low-confidence lines are included with whatever OCR returned for them.
+- Section layout:
+  - each section opens with a 40-character `=` rule, its English title, a one-line Persian description, a `lines: N` line (or `lines: 0 (no text found)` / `lines: 0 (OCR did not run)`) and a 40-character `-` rule;
+  - then exactly one output line per OCR line, in reading order;
+  - the file ends with a rule and `End of Raw OCR Text (text_raw)`, so nothing after the raw text can trim it.
+- The sections are written by `to_txt(..., verbatim=...)`, which adds the lines without any processing. They are encoded as strict UTF-8: a character is either written as it is or the report fails and the Phase 5 reply is sent. Nothing is ever replaced. The OCR engine already decodes its output with `errors="replace"`, so `text_raw` is always valid Unicode.
+- **Size safeguard.** The Bot API allows documents up to 50 MB, and OCR output is capped (400 lines, 20,000 raw characters), so a real file is a few hundred KB at most. If the file would still exceed `TXT_MAX_BYTES` (5 MiB), both sections are left out **whole**, never cut part-way, and the file says so. If sending the document fails, the messages are still delivered (§4).
+- The Telegram messages are unchanged by this: the sections exist only in the TXT.
 
 **User settings** (Phase 2 `/settings`, now applied)
 - `detail` (short, the default, or full).
@@ -147,7 +156,7 @@ Both scores are heuristics labelled **تخمینی** (estimate). They are not pr
 
 **Mobile.** Lines are short, there are no tables, emoji section markers are used, and positions are given in words. Whether it reads well on real phones is the open manual test (§6).
 
-**Directional marks.** **None are inserted.** TD-16 makes the choice depend on the manual rendering test on real Telegram clients, which has not been done (§6). Extracted text and the TXT must never contain them, and this is tested.
+**Directional marks.** **None are inserted.** TD-16 makes the choice depend on the manual rendering test on real Telegram clients, which has not been done (§6). The messages, the report part of the TXT and the normalised section never contain bidi controls added by the report, and this is tested. The **raw section is the one deliberate exception**: it holds `text_raw` exactly, including any Persian digits and directional characters the OCR engine returned.
 
 **Visible change from Phase 5.** The default "short" reply now shows one line per quality issue, plus suggestions, instead of the full Phase 4 blocks. The full blocks appear with `detail = full`. The OCR-disabled reply (`fa.result`) is unchanged.
 
@@ -167,7 +176,7 @@ Both scores are heuristics labelled **تخمینی** (estimate). They are not pr
 
 ## 5. Tests and measurements
 
-**New tests (77)**
+**New tests (88)**
 - `tests/test_report_scores.py` (14):
   - missing and failed stages;
   - penalties for detected and possible issues;
@@ -200,7 +209,18 @@ Both scores are heuristics labelled **تخمینی** (estimate). They are not pr
   - `attach_txt`; determinism;
   - nothing written to disk;
   - static checks that the report modules import no I/O, network, storage, logging or bot API, and contain no transaction calls.
-- `tests/test_bot_report.py` (8):
+- `tests/test_report_txt_sources.py` (10), the two OCR text sections:
+  - both sections present, labelled once each, in order: report, marked text, `text_norm`, `text_raw`, end marker; strict layout check (`tests/support/report_txt.py`);
+  - **exact raw preservation**: the file's last bytes equal the expected raw section encoded as UTF-8, and the parsed lines equal `text_raw` character for character. The test text includes Persian digits and separators, RLM/LRM, embedding and isolate controls, ZWNJ, kashida, a diacritic, Arabic Yeh/Kaf, `<b>&amp;</b>`, literal `(?)` and `[ناخوانا]`, an emoji and U+2028;
+  - low-confidence and unreadable lines: no marks added, raw text given;
+  - `text_norm` section equal to `text_norm`; where the pipeline rules applied, the two sections differ;
+  - messages unchanged and the report part identical to the file without sections;
+  - inputs unchanged; deterministic output;
+  - empty text; OCR disabled;
+  - mixed Persian and English lines;
+  - long (400-line) report;
+  - over-size file: both sections left out whole.
+- `tests/test_bot_report.py` (9):
   - HTML reply, logs with no content (a card number and Persian text checked);
   - full and `attach_txt` settings, TXT document content;
   - long report with ≤ 3 messages each ≤ 4096 plus the TXT;
@@ -208,16 +228,18 @@ Both scores are heuristics labelled **تخمینی** (estimate). They are not pr
   - storage error giving the defaults;
   - document send failure;
   - OCR-disabled reply unchanged;
-  - nothing persisted: no `.txt` on disk, no content in any file under the test root, no job directories left.
+  - nothing persisted: no `.txt` on disk, no content in any file under the test root, no job directories left;
+  - the document Telegram receives carries the exact `text_raw` (Persian digits kept) and `text_norm` sections; logs and files hold none of it.
 
 **Regression**
 - All earlier bot, OCR, quality and classification tests pass unchanged, including the real-engine worker test. That test exposed that the short report had dropped the image facts. They are now shown at both detail levels.
 - Only the `/settings` title constant changed.
 
 **Results** (2026-12-09):
-- `make check` (lock check, ruff, ruff format, mypy strict, pytest with coverage), with the real Tesseract engine and Docker available: **1227 passed, 1 skipped**. The skip is a permission test that root bypasses.
-- Without the OCR engine: **1203 passed, 25 skipped**. The skips are the real-engine tests.
-- Coverage: report package 99–100 %, `report_fa.py` 95 %, total 92 %.
+- `make check` (lock check, ruff, ruff format, mypy strict, pytest with coverage), with the real Tesseract engine and Docker available: **1240 passed, 1 skipped**. The skip is a permission test that root bypasses.
+- Without the OCR engine: **1216 passed, 25 skipped**. The skips are the real-engine tests.
+- Coverage: report package 99–100 %, `report_fa.py` 96 %, total 92 %.
+- These figures include the TXT OCR text sections (2026-12-09).
 - ruff, ruff format and mypy strict: clean.
 - Docker image and container results: §8.
 
@@ -231,7 +253,7 @@ These are development-machine figures, not VPS figures.
 
 1. **The manual Telegram rendering test has not been done.** It requires the owner's real clients (Android, iOS, Desktop, Web; at least 2), so no directional marks are inserted. Mixed Persian and Latin lines, such as a line starting with a number or an English word, may display with a client-dependent base direction. This acceptance criterion is open.
 2. **The scores are not calibrated.** The weights are fixed constants. Synthetic tests prove only that the scores are bounded, deterministic and monotonic; they do not prove they match human judgement. Calibration on real images is Phase 7.
-3. **The raw text section in the TXT is not implemented.** It is pending an owner decision.
+3. **Raw text in the TXT** (owner decision, 2026-12-09). The verbatim `text_raw` section can contain Persian or Arabic-Indic digits, directional control characters and invisible characters exactly as OCR returned them. Text editors may display such lines in surprising ways; the characters themselves are correct. A raw line that contains a line-separator character other than `\n` (for example U+2028) is still one OCR line, but some editors show it as two.
 4. **The full report keeps the accepted Phase 4 summary wording** exactly, including "0 مشکل و 1 مورد احتمالی" (0 problems and 1 possible issue) when only possible issues exist. The short report says "1 مورد احتمالی" (1 possible issue).
 5. **Truncated OCR.** Phase 3 caps OCR at 400 lines. Above that the report says the text was cut, and the TXT holds only what OCR returned.
 6. **The TXT threshold is a message count (> 3), not a character count.** It is deterministic and tested at the boundary.
@@ -243,12 +265,12 @@ These are development-machine figures, not VPS figures.
 **Persistence**
 - Images, OCR text and reports are not stored.
 - The report exists only in memory while the reply is sent.
-- The TXT is sent from memory; tests check that no `.txt` file is created.
+- The TXT, including both OCR text sections, is sent from memory; tests check that no `.txt` file is created.
 - Tests also check that the card number and Persian test text appear in no file under the test root.
 
 **Logging**
 - Logs hold counts and enums only.
-- A test feeds a card-like number and Persian text and checks they are absent from the logs, together with score words and the label.
+- A test feeds a card-like number and Persian text and checks they are absent from the logs, together with score words and the label. Another checks the same, plus the raw section title, after sending a TXT with both sections.
 
 **Financial safety**
 - The report modules import nothing that can store, send or call a service, and this is checked statically.
@@ -265,9 +287,9 @@ Awaiting the owner's review. The status of each criterion is recorded in ACCEPTA
 - Bounded, deterministic, monotonic scores.
 - Readability N/A without text.
 - Factors.
-- ASCII digits everywhere.
+- ASCII digits everywhere except the verbatim raw section (owner decision).
 - Text-representation rules (Phase 3 tests plus the new code-point test).
-- No bidi controls in extracted text or the TXT.
+- No bidi controls in the extracted text, the report part of the TXT or the normalised section; the raw section keeps them verbatim.
 - Escaping.
 - The 4096 limit and the TXT threshold.
 - Uncertain marks and the confidence wording.
@@ -278,9 +300,9 @@ Awaiting the owner's review. The status of each criterion is recorded in ACCEPTA
 - Template marks chosen from that test.
 
 Docker results (2026-12-09, this development container):
-- The images were built from the tree before the final documentation and formatting-only edits.
+- The images were rebuilt after the TXT OCR text sections were added, from the same code as the commit; only documentation changed after the build.
 - Images `image-inspector:phase6` (314 MB) and `image-inspector:phase6-test` (472 MB) built.
-- The container test suite (`--network none --read-only`): **1106 passed, 2 skipped**.
+- The container test suite (`--network none --read-only`): **1117 passed, 2 skipped**.
   - The Docker CLI is absent inside the container.
   - One permission test needs root.
   - The report tests run inside it: 90 selected with `-k report`, all passed.

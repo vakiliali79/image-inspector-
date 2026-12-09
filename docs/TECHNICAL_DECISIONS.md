@@ -137,6 +137,7 @@ The final engine, models and any two-engine combination strategy are chosen from
 - N5 (remove LRM U+200E, RLM U+200F, ALM U+061C that the engine inserts): **approved, on by default**, on the strict guarantee that `text_raw` is never modified (tested at result level, `tests/test_ocr_decisions.py`). Implemented in `ocr/normalize.py`.
 - Confidence tiers 0.85 / 0.60: **approved provisionally** for continued development. Tesseract confidence is not a calibrated probability or verified accuracy; mapping, boundaries and a descriptive per-tier accuracy report are in PHASE_3.md §4.2 and §6.5. Calibration on real images remains Phase 7 work.
 - The report and the TXT attachment use `text_norm`. A labelled raw section in the TXT is optional, default off, pending the owner. It is the only place non-ASCII digits could appear, and it is not part of the report or the normalised text.
+- **Owner decision (2026-12-09, Phase 6):** the TXT always ends with two labelled sections, `Normalized OCR Text (text_norm)` then `Raw OCR Text (text_raw)`, each written verbatim. The raw section is the only place non-ASCII digits and engine-returned directional characters appear. The Telegram messages do not include it (PHASE_6.md §3).
 
 ## TD-13 Persian letter-form normalisation — Decided: N4 off (2026-12-08)
 
@@ -167,7 +168,7 @@ The final engine, models and any two-engine combination strategy are chosen from
 - No generic reversal. Engines whose output is not in logical order are not selected unless a verified, owner-approved visual-to-logical conversion (rule N0) passes the full fixture suite.
 - Segments of one line are ordered geometrically, without reordering characters inside segments (ARCHITECTURE §6.2).
 - Directional marks (RLM/LRM, possibly isolates) are inserted only into generated report template text, never into extracted text or the TXT attachment. The exact marks are chosen by the Phase 6 rendering test on Telegram Android, iOS, Desktop and Web.
-- Phase 6 status: the rendering test needs the owner's real clients and has not been done, so **no marks are inserted** yet. The report's presentation copy of the extracted text strips bidi controls and LRM/RLM/ALM (tested), so recognised text cannot reorder the message.
+- Phase 6 status: the rendering test needs the owner's real clients and has not been done, so **no marks are inserted** yet. The report's presentation copy of the extracted text strips bidi controls and LRM/RLM/ALM (tested), so recognised text cannot reorder the message. The verbatim raw section at the end of the TXT (owner decision, TD-12) is the exception: it holds `text_raw` exactly.
 - **No bidi library is selected.** Introducing one requires verification of its exact version, licence, Python 3.12 compatibility and maintenance status, plus owner approval.
 
 ## TD-17 Model and dependency registry — Proposed (implemented in Phase 3: `models/MANIFEST.json`)

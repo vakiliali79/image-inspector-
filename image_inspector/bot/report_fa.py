@@ -32,6 +32,27 @@ MAX_POSITIONS: Final[int] = 5
 TXT_NAME: Final[str] = "image-report.txt"  # fixed: never derived from user content
 TXT_CAPTION: Final[str] = "📄 گزارش کامل (UTF-8)"
 
+# Telegram bots may upload documents up to 50 MB. OCR text is capped (Phase 3: 400
+# lines, 20,000 raw characters), so a real report is a few hundred KB at most; this
+# guard keeps a wide margin. Over it, the verbatim sections are left out (never cut
+# part-way, which would misrepresent the raw text) and the file says so.
+TXT_MAX_BYTES: Final[int] = 5 * 1024 * 1024
+RULE: Final[str] = "=" * 40
+SUBRULE: Final[str] = "-" * 40
+NORM_TITLE: Final[str] = "Normalized OCR Text (text_norm)"
+RAW_TITLE: Final[str] = "Raw OCR Text (text_raw)"
+RAW_END: Final[str] = "End of Raw OCR Text (text_raw)"
+NORM_NOTE: Final[str] = (
+    f"متن نرمال{Z}شده و خوانا: خروجی OCR پس از قواعد N1 تا N5 (ارقام ASCII)، بدون نشانه{Z}گذاری."
+)
+RAW_NOTE: Final[str] = (
+    f"متن خام: دقیقاً همان خروجی OCR، بدون هیچ تغییر، نرمال{Z}سازی یا اصلاح "
+    f"(ارقام فارسی و نویسه{Z}های جهت{Z}دهی همان{Z}طور که خوانده شده{Z}اند)."
+)
+SOURCE_OMITTED: Final[str] = (
+    f"بخش{Z}های «{NORM_TITLE}» و «{RAW_TITLE}» به{Z}دلیل حجم زیاد در این فایل نیامده{Z}اند."
+)
+
 UNREADABLE_MARK: Final[str] = "[ناخوانا]"
 LOW_MARK: Final[str] = "(?)"
 TITLE: Final[str] = "گزارش بررسی تصویر"
@@ -280,10 +301,53 @@ def report_lines(report: "Report", *, with_text: bool = True) -> list[Line]:
     return lines
 
 
+def _count(report: "Report") -> str:
+    if report.text_status == "disabled":
+        return "lines: 0 (OCR did not run)"
+    if not report.source:
+        return "lines: 0 (no text found)"
+    return f"lines: {len(report.source)}"
+
+
+def source_sections(report: "Report") -> list[str]:
+    """The two verbatim OCR text sections that end the TXT: ``text_norm`` first, then
+    ``text_raw``. One output line per OCR line, in reading order, each exactly as the
+    OCR stage produced it. These lines are written as they are (``to_txt`` ``verbatim``):
+    no digit pass, no bidi stripping, no escaping, no ``(?)`` marks."""
+    count = _count(report)
+    return [
+        "",
+        RULE,
+        NORM_TITLE,
+        NORM_NOTE,
+        count,
+        SUBRULE,
+        *(s.text_norm for s in report.source),
+        "",
+        RULE,
+        RAW_TITLE,
+        RAW_NOTE,
+        count,
+        SUBRULE,
+        *(s.text_raw for s in report.source),
+        RULE,
+        RAW_END,
+    ]
+
+
+def _txt(report: "Report", full: list[Line]) -> bytes:
+    data = to_txt(TITLE, full, source_sections(report))
+    if len(data) <= TXT_MAX_BYTES:
+        return data
+    return to_txt(TITLE, [*full, Line(""), Line(SOURCE_OMITTED)])
+
+
 def render(report: "Report", *, attach_txt: bool = False) -> Rendered:
     """Messages and optional TXT. A report that needs more than ``MAX_MESSAGES``
     messages is sent as summary messages (no extracted text) plus the full report as a
-    ``.txt`` attachment; ``attach_txt`` (user setting) always adds the attachment."""
+    ``.txt`` attachment; ``attach_txt`` (user setting) always adds the attachment. The
+    TXT ends with the verbatim ``text_norm`` and ``text_raw`` sections. The Telegram
+    messages are unchanged by them."""
     full = report_lines(report)
     messages = split_messages(full)
     if len(messages) > MAX_MESSAGES:
@@ -295,7 +359,7 @@ def render(report: "Report", *, attach_txt: bool = False) -> Rendered:
                 f"«{TXT_NAME}» (UTF-8) فرستاده می{Z}شود."
             ),
         ]
-        return Rendered(split_messages(summary), to_txt(TITLE, full), "long")
+        return Rendered(split_messages(summary), _txt(report, full), "long")
     if attach_txt:
-        return Rendered(messages, to_txt(TITLE, full), "requested")
+        return Rendered(messages, _txt(report, full), "requested")
     return Rendered(messages, None, "none")

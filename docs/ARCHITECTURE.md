@@ -229,7 +229,7 @@ global_daily_stats(day PK, images, errors, total_ms, class_counts_json, status_c
 | Definition | Exactly the code points returned by the OCR engine for that line or segment | Derived from `text_raw` by the documented rules below, applied in order |
 | Modified? | **Never.** No character substitution, no digit conversion, no Unicode normalisation (no NFC/NFKC), no inserted control characters | Only by the rules listed. `applied_rules[]` records which rules fired |
 | Digits | As recognised (may contain Persian or Arabic-Indic digits) | ASCII `0–9` only |
-| Used for | Diagnostics and an optional, clearly labelled "raw" section of the TXT attachment (owner decision; default off) | The report and the TXT attachment |
+| Used for | Diagnostics and a clearly labelled "raw" section at the end of the TXT attachment (owner decision 2026-12-09: always included, verbatim) | The report and the TXT attachment (also as a verbatim labelled section) |
 | Lifetime | In memory for one job; never persisted or logged | Same |
 
 Normalisation rules for `text_norm` (applied in this order):
@@ -318,7 +318,7 @@ Deferred (PHASE_4.md §2.3): motion blur, noise, perspective, uneven illuminatio
   - `report/layout.py` escapes, applies the final digit pass, splits messages and builds the TXT.
   - `bot/report_fa.py` holds the Persian wording.
   - There is no `fmt_num()` helper: numbers use `str`/`round`, and the final `normalize_digits` pass over every rendered line guarantees ASCII digits (tested on all snapshots).
-  - The raw section is not implemented and awaits an owner decision.
+  - The TXT ends with two verbatim sections, `text_norm` then `text_raw` (owner decision 2026-12-09). They are written without the digit pass or any other processing, so the raw section keeps the engine output exactly.
 
 ## 11. Worker isolation, timeouts, termination and cleanup
 

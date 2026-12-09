@@ -16,6 +16,7 @@ escaping, so an entity such as ``&amp;`` is never cut.
 """
 
 import html
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final, Literal
 
@@ -96,7 +97,13 @@ def split_messages(lines: list[Line], limit: int = MESSAGE_LIMIT) -> list[str]:
     return [m.strip("\n") for m in messages if m.strip()]
 
 
-def to_txt(title: str, lines: list[Line]) -> bytes:
-    """UTF-8 text without BOM or markup; digits normalised like the messages."""
-    body = [_final(title), "", *(_final(line.text) for line in lines)]
-    return ("\n".join(body).rstrip("\n") + "\n").encode("utf-8")
+def to_txt(title: str, lines: list[Line], verbatim: Sequence[str] = ()) -> bytes:
+    """UTF-8 text without BOM or markup; digits normalised like the messages.
+
+    ``verbatim`` lines are appended after the report **exactly as given**: no digit
+    pass, no stripping, no escaping (the OCR text sections, PHASE_6.md §3). Encoding is
+    strict UTF-8, so every character is kept or the call fails; nothing is replaced."""
+    body = "\n".join([_final(title), "", *(_final(line.text) for line in lines)]).rstrip("\n")
+    if verbatim:
+        body += "\n" + "\n".join(verbatim)
+    return (body + "\n").encode("utf-8")

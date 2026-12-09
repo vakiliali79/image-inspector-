@@ -15,6 +15,7 @@ from image_inspector.workers.supervisor import JobOutcome
 from tests.support import images
 from tests.support.fake_telegram import message_update
 from tests.support.ocr import make_result
+from tests.support.report_txt import split_txt
 from tests.test_bot import META, Factory, Harness, _h, make_harness  # noqa: F401 - fixture
 from tests.test_bot_classification import decided
 from tests.test_bot_quality import issue, result_with
@@ -118,8 +119,11 @@ async def test_long_report_sends_summary_and_txt(
     assert report_fa.TXT_NAME in calls[-1].text
     (name, data, _caption), *_ = h.session.documents
     assert name == report_fa.TXT_NAME
+    parts = split_txt(data)
     words = [w.text_norm for line in ocr.lines for w in line.words]
-    assert data.decode("utf-8").split()[-len(words) :] == words
+    assert parts.report.split()[-len(words) :] == words
+    assert parts.norm == [line.text_norm for line in ocr.lines]
+    assert parts.raw == [line.text_raw for line in ocr.lines]
     assert '"txt":"long"' in capsys.readouterr().err
 
 
@@ -198,3 +202,26 @@ async def test_nothing_is_persisted(make_harness: Factory, tmp_path: Path) -> No
         assert CARD.encode() not in data, path.name
         assert SECRET_WORD.encode() not in data, path.name
     assert all(p.parent.name != "jobs" for p in new)
+
+
+async def test_txt_document_carries_exact_raw_and_norm_sections(
+    make_harness: Factory, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    h = await _h(make_harness)
+    configure_logging(h.ctx.settings)
+    await h.ctx.db.set_settings(h.user_key(), UserSettings(attach_txt=True))
+    ocr = make_result([[(SECRET_WORD, 0.95), ("۱۲۳۴", 0.95), ("Card", 0.95), (CARD, 0.95)]])
+    await run(h, ocr, quality=result_with(), classification=decided())
+    (name, data, _caption), *_ = h.session.documents
+    assert name == report_fa.TXT_NAME
+    parts = split_txt(data)
+    assert parts.raw == [f"{SECRET_WORD} ۱۲۳۴ Card {CARD}"]  # exactly text_raw
+    assert parts.norm == [f"{SECRET_WORD} 1234 Card {CARD}"]
+    for message in (c.text for c in result_calls(h)):
+        assert report_fa.RAW_TITLE not in message  # the Telegram report is unchanged
+    err = capsys.readouterr().err
+    for secret in (SECRET_WORD, CARD, "۱۲۳۴", report_fa.RAW_TITLE):
+        assert secret not in err
+    for path in (p for p in tmp_path.rglob("*") if p.is_file()):
+        assert CARD.encode() not in path.read_bytes(), path.name
+    assert h.job_dirs() == []

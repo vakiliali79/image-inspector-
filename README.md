@@ -29,7 +29,8 @@ problems with suggestions. It also gives the image type as an estimate, the unce
 parts, and the full extracted text. It says when a stage did not run, and it states that
 it approves or records nothing. Long reports also come as a UTF-8 `.txt` file, built in
 memory and never stored; `/settings` chooses short or full detail and can always attach
-the file. Details: [docs/phases/PHASE_6.md](docs/phases/PHASE_6.md),
+the file. The file ends with the OCR text twice, in labelled sections: normalised
+(`text_norm`), then raw (`text_raw`, exactly as OCR returned it). Details: [docs/phases/PHASE_6.md](docs/phases/PHASE_6.md),
 [docs/phases/PHASE_5.md](docs/phases/PHASE_5.md),
 [docs/phases/PHASE_4.md](docs/phases/PHASE_4.md),
 [docs/phases/PHASE_3.md](docs/phases/PHASE_3.md); earlier phases:

@@ -63,6 +63,16 @@ class TextLine:
 
 
 @dataclass(frozen=True, slots=True)
+class SourceLine:
+    """One OCR line's two text versions exactly as the OCR stage produced them, for the
+    verbatim sections of the TXT. Copies of immutable strings: nothing is cleaned,
+    normalised or escaped here or later."""
+
+    text_norm: str
+    text_raw: str
+
+
+@dataclass(frozen=True, slots=True)
 class OcrSummary:
     lines: int
     words: int
@@ -88,6 +98,7 @@ class Report:
     quality: "QualityResult | None"
     classification: "ClassificationResult | None"
     facts: tuple[str, ...]  # image facts, already worded by the caller
+    source: tuple[SourceLine, ...] = ()  # verbatim text_norm/text_raw, in reading order
 
 
 def _line(line: "OcrLine") -> TextLine:
@@ -124,6 +135,7 @@ def build_report(
     summary = None
     lines: tuple[TextLine, ...] = ()
     regions: tuple[Box, ...] = ()
+    source: tuple[SourceLine, ...] = ()
     size = (metadata.width, metadata.height)
     if ocr is not None:
         s = ocr.stats
@@ -138,6 +150,7 @@ def build_report(
             truncated=ocr.truncated,
         )
         lines = tuple(_line(line) for line in ocr.lines)
+        source = tuple(SourceLine(line.text_norm, line.text_raw) for line in ocr.lines)
         regions = tuple(u.box for u in ocr.unreadable)
         size = (ocr.image_width, ocr.image_height)
     return Report(
@@ -153,4 +166,5 @@ def build_report(
         quality=quality,
         classification=classification,
         facts=tuple(facts),
+        source=source,
     )

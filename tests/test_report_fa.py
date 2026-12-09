@@ -23,6 +23,7 @@ from image_inspector.report import layout as lo
 from image_inspector.report.model import Report, build_report, presentation
 from image_inspector.workers.protocol import ImageMetadata
 from tests.support.ocr import make_result
+from tests.support.report_txt import split_txt
 from tests.test_bot_classification import decided, unknown
 from tests.test_bot_quality import issue, result_with
 from tests.test_report_layout import plain
@@ -143,7 +144,10 @@ def test_every_report_has_scores_safety_and_ascii_digits(name: str, detail: str)
     assert rfa.SAFETY in text
     assert not NON_ASCII_DIGITS.search("\n".join(rendered.messages))
     assert rendered.txt is not None
-    assert not NON_ASCII_DIGITS.search(rendered.txt.decode("utf-8"))
+    parts = split_txt(rendered.txt)
+    # Digits are ASCII everywhere except the raw section, which is OCR output verbatim.
+    assert not NON_ASCII_DIGITS.search(parts.report)
+    assert not NON_ASCII_DIGITS.search("\n".join(parts.norm))
 
 
 def test_section_order_document_short() -> None:
@@ -205,7 +209,9 @@ def test_extracted_text_is_code_point_equal_to_text_norm() -> None:
     message_lines = shown(rendered).splitlines()
     assert message_lines[-len(expected) :] == expected
     assert rendered.txt is not None
-    assert rendered.txt.decode("utf-8").splitlines()[-len(expected) :] == expected
+    parts = split_txt(rendered.txt)
+    assert parts.report.splitlines()[-len(expected) :] == expected
+    assert parts.norm == expected
     assert "\u200c" in expected[0]  # ZWNJ survives
 
 
@@ -226,9 +232,12 @@ def test_bidi_controls_are_removed_from_the_presentation_copy_only() -> None:
     rendered = rfa.render(report(ocr), attach_txt=True)
     assert not BIDI.search("\n".join(rendered.messages))
     assert rendered.txt is not None
-    assert not BIDI.search(rendered.txt.decode("utf-8"))
+    parts = split_txt(rendered.txt)
+    assert not BIDI.search(parts.report)
     assert "xyz" in shown(rendered)
-    assert BIDI.search("".join(w.text_raw for line in ocr.lines for w in line.words))
+    raw = [line.text_raw for line in ocr.lines]
+    assert BIDI.search("".join(raw))
+    assert parts.raw == raw  # the raw section keeps them: it is the OCR output verbatim
 
 
 def test_ocr_text_with_markup_is_escaped() -> None:
@@ -349,11 +358,13 @@ def test_long_report_sends_summary_and_full_txt() -> None:
     text = shown(rendered)
     assert rfa.TXT_NAME in text
     assert "📝 متن استخراج" not in text  # the text is in the attachment
-    txt = rendered.txt.decode("utf-8")
-    assert txt.startswith(rfa.TITLE + "\n")
-    assert rfa.SAFETY in txt
+    parts = split_txt(rendered.txt)
+    assert parts.report.startswith(rfa.TITLE + "\n")
+    assert rfa.SAFETY in parts.report
     words = [w.text_norm for line in ocr.lines for w in line.words]
-    assert txt.split()[-len(words) :] == words  # the whole text, in order, at the end
+    assert parts.report.split()[-len(words) :] == words  # the whole text, in order
+    assert parts.norm == [line.text_norm for line in ocr.lines]
+    assert parts.raw == [line.text_raw for line in ocr.lines]
 
 
 def test_txt_threshold_between_three_and_four_messages() -> None:
@@ -380,7 +391,7 @@ def test_attach_txt_setting_adds_the_same_report_as_txt() -> None:
     rendered = rfa.render(rep, attach_txt=True)
     assert rendered.txt_reason == "requested"
     assert rendered.messages == rfa.render(rep).messages
-    assert rendered.txt == lo.to_txt(rfa.TITLE, rfa.report_lines(rep))
+    assert rendered.txt == lo.to_txt(rfa.TITLE, rfa.report_lines(rep), rfa.source_sections(rep))
     txt = rendered.txt.decode("utf-8")
     for message in rendered.messages:
         for line in plain(message).splitlines():
@@ -412,7 +423,7 @@ REPORT_MODULES = [
     ROOT / "image_inspector" / "bot" / "report_fa.py",
 ]
 ALLOWED_IMPORTS = {
-    "dataclasses", "typing", "html", "image_inspector.report.scores",
+    "dataclasses", "typing", "html", "collections.abc", "image_inspector.report.scores",
     "image_inspector.report.model", "image_inspector.report.layout",
     "image_inspector.report.digits", "image_inspector.bot", "image_inspector.classify.result",
     "image_inspector.ocr.result", "image_inspector.quality.result",
