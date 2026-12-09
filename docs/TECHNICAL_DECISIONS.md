@@ -85,6 +85,7 @@ The final engine, models and any two-engine combination strategy are chosen from
 - `laion/CLIP-ViT-B-32-laion2B-s34B-b79K`: weights tagged MIT, but the model card repeats that any deployed use case is out of scope and that the dataset is not recommended for industrial products. **Rejected.**
 - `apple/MobileCLIP-S0`: Apple AMLR licence, research purposes only. **Rejected.**
 - `google/siglip-base-patch16-224`: Apache-2.0, no deployment restriction found in the card; fp32 weights 812,672,320 bytes; training data (WebLi) not public. The **only candidate that passes the licence screen**. Not adopted in Phase 5: it would need an ONNX export (build-time PyTorch), `onnxruntime` and NumPy at runtime (the owner prefers no NumPy), several hundred MB of RAM per worker (not measured), the VPS CPU/RAM are unknown, and there is no real labelled set to show it beats the rules. Adopting it needs an owner decision, a `MANIFEST.json` entry with SHA-256, and measurements on the VPS.
+- **Accepted by the owner 2026-12-09** (PHASE_5.md §9): rules only; SigLIP-base remains a separate future owner decision.
 - No setting `CLASSIFIER=rules|ml` was added (one mode exists); the setting is `CLASSIFICATION_ENABLED`. The result's `mode` field (`rules`) is reserved for a future mode. No model file was added to `models/MANIFEST.json`.
 
 ## TD-06 Worker isolation and timeouts — Proposed

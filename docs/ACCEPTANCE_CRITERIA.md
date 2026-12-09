@@ -105,16 +105,18 @@ Status (2026-12-09): met on synthetic evidence; **accepted by the owner** as syn
 
 ## Phase 5 — Classification
 
-Status 2026-12-09: implemented, awaiting owner review. Rules-only; no ML shipped. Per-criterion status with evidence: `docs/phases/PHASE_5.md` §8 (evaluation is synthetic only; the two ML items are not applicable).
+Status (2026-12-09): **accepted by the owner**, including all documented limitations. Rules-only; no ML shipped. Evaluation is synthetic only (real Tesseract: 73/96 correct, 15 `unknown`, 8 wrong class); no real-world accuracy is claimed. Evidence and standing limitations: `docs/phases/PHASE_5.md` §8 and §9.
 
-- [ ] The rule-based classifier passes its tests in an environment **without any ML model or ML runtime installed**.
-- [ ] Evaluation on a labelled set (≥ 10 images per class where feasible, synthetic or real): confusion matrix and per-class accuracy are reported for rules mode (and ML mode, if a checkpoint was cleared).
-- [ ] Low-confidence results return "other/uncertain" (tested).
-- [ ] If the ML model fails to load, the classifier falls back to rules automatically (tested).
-- [ ] **If an ML checkpoint is proposed**: its code licence, weight licence, usage restrictions (model card/AUP), redistribution terms and conversion provenance are verified from primary sources, recorded in `MANIFEST.json`, and approved by the owner *before* it is included in the image. Otherwise ML mode is not shipped, and this is recorded.
-- [ ] The RAM and latency added by ML mode (if shipped) are measured and recorded.
+- [x] The rule-based classifier passes its tests in an environment **without any ML model or ML runtime installed**.
+- [x] Evaluation on a labelled set (≥ 10 images per class where feasible, synthetic or real): confusion matrix and per-class accuracy are reported for rules mode (and ML mode, if a checkpoint was cleared). *(Synthetic only, 12 per class.)*
+- [x] Low-confidence results return "other/uncertain" (tested).
+- [ ] If the ML model fails to load, the classifier falls back to rules automatically (tested). **Not applicable**: no ML model shipped; fallback designed only (PHASE_5.md §3.3).
+- [x] **If an ML checkpoint is proposed**: its code licence, weight licence, usage restrictions (model card/AUP), redistribution terms and conversion provenance are verified from primary sources, recorded in `MANIFEST.json`, and approved by the owner *before* it is included in the image. Otherwise ML mode is not shipped, and this is recorded. *(ML not shipped; recorded in PHASE_5.md §3 and TD-05.)*
+- [ ] The RAM and latency added by ML mode (if shipped) are measured and recorded. **Not applicable** (not shipped); rules mode measured in PHASE_5.md §5.4.
 
 ## Phase 6 — Report engine
+
+Status: **not started**; requires the owner's explicit authorisation.
 
 - [ ] Quality and readability scores are deterministic for given metrics, bounded to 0-100, and monotonic in each penalty (property tests).
 - [ ] Readability is N/A when no text exists.

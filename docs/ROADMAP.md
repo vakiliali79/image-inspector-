@@ -74,9 +74,9 @@ Scope:
 - Threshold configuration and a first calibration on synthetic degradations, with known ground truth.
 - Persian suggestion texts for each issue (keys only; final wording in Phase 6).
 
-## Phase 5 — Image classification (size: M) — implemented 2026-12-09; awaiting owner review
+## Phase 5 — Image classification (size: M) — accepted by the owner 2026-12-09
 
-Implementation, CLIP-family licence evaluation, synthetic evaluation, limitations and acceptance status: `docs/phases/PHASE_5.md`. Rules-only classifier (Pillow, no model, no ML runtime) for the owner's eight categories, with an `unknown` fallback; advisory only. No ML checkpoint shipped: three candidates rejected on licence (deployed use out of scope or research-only), SigLIP-base passes the licence screen but is not adopted (TD-05). Real-world accuracy is not measured (Phase 7). Phase 6 starts only on the owner's explicit authorisation.
+Implementation, CLIP-family licence evaluation, synthetic evaluation, limitations and acceptance status: `docs/phases/PHASE_5.md`. Rules-only classifier (Pillow, no model, no ML runtime) for the owner's eight categories, with an `unknown` fallback; advisory only. No ML checkpoint shipped: three candidates rejected on licence (deployed use out of scope or research-only), SigLIP-base passes the licence screen but is not adopted (TD-05) and remains a separate future decision. Accepted with its documented limitations (PHASE_5.md §9): synthetic evaluation only, no real-world accuracy claimed; real Tesseract OCR 73/96 correct (76 %), 15 `unknown`, 8 wrong class; posters with unreadable text may be classified as natural photos; advisory only, never approves or posts financial transactions. Real-world accuracy is not measured (Phase 7). Phase 6 starts only on the owner's explicit authorisation.
 
 Scope:
 - Rule-based classifier with documented features and lexicons (fa/en).
@@ -85,7 +85,7 @@ Scope:
 - Fusion logic, uncertainty threshold, fallback when the model is missing.
 - Evaluation on a labelled category set: confusion matrix, latency, RAM. Decision on the default mode per VPS tier.
 
-## Phase 6 — Intelligent report engine (size: M)
+## Phase 6 — Intelligent report engine (size: M) — not started; requires the owner's explicit authorisation
 
 Scope:
 - Quality score and readability score (ARCHITECTURE §9) with factor explanations.

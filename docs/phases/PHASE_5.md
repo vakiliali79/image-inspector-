@@ -1,14 +1,16 @@
 # Phase 5 — Image Classification: Plan and Implementation Notes
 
-Status: **implemented, awaiting the owner's review** (final commit: see the branch head; work-in-progress commits `052cea6`, `4b51046`, `e902550`, `49740a5`). Branch `ccr-e53f2e54-nn9xuh`, based
+Status: **accepted by the owner (2026-12-09, §9).** Implementation completed at commit `b461ca4` (work-in-progress commits `052cea6`, `4b51046`, `e902550`, `49740a5`). Branch `ccr-e53f2e54-nn9xuh`, based
 on the Phase 4 acceptance commit `0009522` (verified equal to
 `origin/ccr-e53f2e54-nn9xuh`, clean tree, Phase 4 accepted in PHASE_4.md §9). Nothing is
-merged into `main` or deployed. Phase 6 is not started.
+merged into `main` or deployed. Phase 6 is not started; it starts only on the owner's
+explicit authorisation.
 
 Contents: §0 plan · §1 what was built · §2 rules and decision · §3 ML (CLIP-family)
 evaluation and fallback strategy · §4 result schema and integration · §5 tests,
 evaluation, runtime and memory · §6 limitations, false positives and negatives · §7
-privacy and financial safety · §8 acceptance status.
+privacy and financial safety · §8 acceptance status · §9 owner acceptance and standing
+limitations.
 
 ## 0. Plan (written before implementation)
 
@@ -337,3 +339,30 @@ digits (tested), failure isolation (§4, tested), privacy and financial safety (
 tested), CPU time and peak memory per enabled path (§5.4), limitations and untested
 conditions (§6). Still outstanding from Phase 3: the exact-text accuracy criterion
 (9/12); this phase found one more OCR weakness (bordered pages, §5.3).
+
+## 9. Owner acceptance (2026-12-09)
+
+Phase 5 was **accepted by the owner** on the reported implementation, evaluation
+results, test results and documentation, **including all limitations documented in §6**.
+Acceptance closes Phase 5; it does not authorise Phase 6, a merge into `main` or a
+deployment.
+
+Standing limitations recorded with the acceptance:
+
+1. **Evaluation is synthetic only; no real-world accuracy is claimed** (§5.2, §6).
+   A representative real labelled set remains Phase 7 work.
+2. **Real Tesseract OCR evaluation (seed 7000): 73/96 correct (76 %), 15 `unknown`,
+   8 wrong class** (§5.2). With drawn-text OCR: 96/96; Persian samples: 24/24.
+3. **Posters whose text OCR cannot read may be classified as natural photos** (all 8
+   wrong-class results of §5.2).
+4. **No ML model was adopted.** SigLIP-base (`google/siglip-base-patch16-224`, the only
+   candidate that passed the licence screen, §3) remains a **separate future decision**
+   for the owner; it needs its own measurements, `MANIFEST.json` entry and approval.
+5. **Classification is advisory only** and cannot create, approve or post any financial
+   transaction (§7). Its type and score are not proof or authorisation; financial
+   posting needs independent business-rule validation and explicit confirmation by an
+   authorised person.
+
+These are standing constraints for later phases, alongside the Phase 4 decisions
+(PHASE_4.md §9). Still outstanding from Phase 3: the exact-text criterion (9/12) and
+the bordered-page OCR weakness found here (§5.3).
