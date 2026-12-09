@@ -1,0 +1,16 @@
+# Only what the image needs is sent to the build context.
+*
+!image_inspector/
+!requirements.lock
+!requirements-dev.lock
+!tests/
+!pyproject.toml
+!models/MANIFEST.json
+!docker/fetch_verified.py
+!docker/build_tesseract.sh
+**/__pycache__
+**/*.pyc
+
+# Repository checks (they read .gitignore, .env.example, docs/, compose.yaml)
+# run on the host only; these files are intentionally not in the image.
+tests/test_repo_hygiene.py

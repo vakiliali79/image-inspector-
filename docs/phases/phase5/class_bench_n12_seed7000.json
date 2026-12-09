@@ -1,0 +1,247 @@
+{
+ "synthetic": true,
+ "note": "Synthetic images only; not a measure of real-world accuracy.",
+ "seed": 7000,
+ "n_per_class": 12,
+ "host": {
+  "python": "3.12.3",
+  "machine": "x86_64",
+  "processor": "x86_64"
+ },
+ "ocr_truth": {
+  "n": 96,
+  "accuracy": 1.0,
+  "wrong_class_rate": 0.0,
+  "per_class": {
+   "chart_table": {
+    "n": 12,
+    "correct": 12,
+    "unknown": 0,
+    "wrong_class": 0
+   },
+   "document": {
+    "n": 12,
+    "correct": 12,
+    "unknown": 0,
+    "wrong_class": 0
+   },
+   "handwriting": {
+    "n": 12,
+    "correct": 12,
+    "unknown": 0,
+    "wrong_class": 0
+   },
+   "invoice_receipt": {
+    "n": 12,
+    "correct": 12,
+    "unknown": 0,
+    "wrong_class": 0
+   },
+   "photo": {
+    "n": 12,
+    "correct": 12,
+    "unknown": 0,
+    "wrong_class": 0
+   },
+   "poster": {
+    "n": 12,
+    "correct": 12,
+    "unknown": 0,
+    "wrong_class": 0
+   },
+   "screenshot": {
+    "n": 12,
+    "correct": 12,
+    "unknown": 0,
+    "wrong_class": 0
+   },
+   "unknown": {
+    "n": 12,
+    "correct": 12,
+    "unknown": 0,
+    "wrong_class": 0
+   }
+  },
+  "confusion": {
+   "chart_table": {
+    "chart_table": 12
+   },
+   "document": {
+    "document": 12
+   },
+   "handwriting": {
+    "handwriting": 12
+   },
+   "invoice_receipt": {
+    "invoice_receipt": 12
+   },
+   "photo": {
+    "photo": 12
+   },
+   "poster": {
+    "poster": 12
+   },
+   "screenshot": {
+    "screenshot": 12
+   },
+   "unknown": {
+    "unknown": 12
+   }
+  }
+ },
+ "ocr_engine": {
+  "n": 96,
+  "accuracy": 0.7604,
+  "wrong_class_rate": 0.0833,
+  "per_class": {
+   "chart_table": {
+    "n": 12,
+    "correct": 7,
+    "unknown": 5,
+    "wrong_class": 0
+   },
+   "document": {
+    "n": 12,
+    "correct": 6,
+    "unknown": 6,
+    "wrong_class": 0
+   },
+   "handwriting": {
+    "n": 12,
+    "correct": 12,
+    "unknown": 0,
+    "wrong_class": 0
+   },
+   "invoice_receipt": {
+    "n": 12,
+    "correct": 12,
+    "unknown": 0,
+    "wrong_class": 0
+   },
+   "photo": {
+    "n": 12,
+    "correct": 12,
+    "unknown": 0,
+    "wrong_class": 0
+   },
+   "poster": {
+    "n": 12,
+    "correct": 1,
+    "unknown": 3,
+    "wrong_class": 8
+   },
+   "screenshot": {
+    "n": 12,
+    "correct": 11,
+    "unknown": 1,
+    "wrong_class": 0
+   },
+   "unknown": {
+    "n": 12,
+    "correct": 12,
+    "unknown": 0,
+    "wrong_class": 0
+   }
+  },
+  "confusion": {
+   "chart_table": {
+    "chart_table": 7,
+    "unknown": 5
+   },
+   "document": {
+    "unknown": 6,
+    "document": 6
+   },
+   "handwriting": {
+    "handwriting": 12
+   },
+   "invoice_receipt": {
+    "invoice_receipt": 12
+   },
+   "photo": {
+    "photo": 12
+   },
+   "poster": {
+    "unknown": 3,
+    "photo": 8,
+    "poster": 1
+   },
+   "screenshot": {
+    "screenshot": 11,
+    "unknown": 1
+   },
+   "unknown": {
+    "unknown": 12
+   }
+  }
+ },
+ "persian_engine": {
+  "n": 24,
+  "accuracy": 1.0,
+  "wrong_class_rate": 0.0,
+  "per_class": {
+   "fa_document": {
+    "n": 12,
+    "correct": 12,
+    "unknown": 0,
+    "wrong_class": 0
+   },
+   "fa_invoice": {
+    "n": 12,
+    "correct": 12,
+    "unknown": 0,
+    "wrong_class": 0
+   }
+  },
+  "confusion": {
+   "fa_document": {
+    "fa_document": 12
+   },
+   "fa_invoice": {
+    "fa_invoice": 12
+   }
+  }
+ },
+ "classify_time": {
+  "1-2.5 MP": {
+   "n": 63,
+   "median_ms": 83.5,
+   "p95_ms": 114.0,
+   "max_ms": 125.8
+  },
+  "<1 MP": {
+   "n": 28,
+   "median_ms": 64.9,
+   "p95_ms": 103.6,
+   "max_ms": 106.1
+  },
+  ">=2.5 MP": {
+   "n": 5,
+   "median_ms": 61.0,
+   "p95_ms": 61.4,
+   "max_ms": 61.4
+  }
+ },
+ "ocr_time_for_reference": {
+  "n": 96,
+  "median_ms": 553.3,
+  "p95_ms": 3331.9,
+  "max_ms": 6620.8
+ },
+ "memory": [
+  {
+   "image": "4000x3000",
+   "rss_before_mib": 74,
+   "peak_rss_mib": 79,
+   "growth_mib": 5,
+   "classify_ms": 134.2
+  },
+  {
+   "image": "1200x1600",
+   "rss_before_mib": 27,
+   "peak_rss_mib": 40,
+   "growth_mib": 13,
+   "classify_ms": 89.0
+  }
+ ]
+}

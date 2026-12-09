@@ -1,0 +1,92 @@
+[project]
+name = "image-inspector"
+version = "0.1.0"
+description = "Self-hosted Telegram image inspection bot (Phase 2: bot core, no analysis yet)."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+# Runtime dependencies: exact pins. Transitive pins and hashes live in uv.lock
+# and requirements.lock (generated; see Makefile target `lock`).
+dependencies = [
+    "aiogram==3.34.0",
+    "pillow==13.0.0",
+    "pydantic==2.14.4",
+    "pydantic-settings==2.16.4",
+]
+
+[dependency-groups]
+dev = [
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
+    "pytest-cov==7.1.0",
+    "hypothesis==6.170.32",
+    "ruff==0.17.6",
+    "mypy==2.4.1",
+]
+
+[tool.uv]
+# The application is run from the source tree (python -m image_inspector);
+# it is not built or published as a distribution package.
+package = false
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF", "PT", "N"]
+ignore = []
+
+[tool.ruff.lint.per-file-ignores]
+# assert is the pytest idiom; tests use fake, non-secret literal values.
+"tests/**" = ["S101", "S105", "S106", "S108"]
+# Persian/Arabic digits and separators are the subject of these tests.
+"tests/test_digits.py" = ["RUF001"]
+# Persian user texts and the tests that check them legitimately contain Arabic-script letters.
+"image_inspector/bot/messages_fa.py" = ["RUF001"]
+"image_inspector/bot/quality_fa.py" = ["RUF001"]
+"image_inspector/bot/classify_fa.py" = ["RUF001"]
+"tests/test_quality*.py" = ["RUF001", "S311"]
+# Synthetic quality fixtures: a seeded RNG for reproducible images, not for security.
+"tests/support/quality_images.py" = ["S311"]
+"tests/support/class_images.py" = ["S311"]
+"tests/test_classif*.py" = ["RUF001", "S311"]
+"tests/test_bot*.py" = ["RUF001"]
+# Phase 3 OCR: Persian/Arabic characters are the subject of the OCR code and its tests.
+"image_inspector/ocr/*.py" = ["RUF001", "RUF003"]
+"tests/test_ocr*.py" = ["RUF001", "RUF003"]
+# Offline OCR benchmark tooling (not shipped): Persian corpus text, a seeded RNG for
+# reproducible degradations, subprocess calls to the benchmarked CLI, sys.path setup.
+"tools/ocr_bench/**" = ["RUF001", "RUF003", "S311", "S603", "S607", "E402"]
+# Offline quality benchmark tooling (not shipped): seeded RNG, sys.path setup.
+"tools/quality_bench/**" = ["RUF001", "S311", "E402"]
+# Offline classification benchmark tooling (not shipped): Persian keywords, seeded RNG.
+"tools/class_bench/**" = ["RUF001", "S311", "E402"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+packages = ["image_inspector", "tests"]
+plugins = ["pydantic.mypy"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = ["-ra", "--strict-markers", "--strict-config", "-p", "no:logging"]
+markers = [
+    "requires_root: needs uid 0 (for example to chown a directory to another user)",
+    "requires_non_root: needs a non-root uid (root bypasses permission checks)",
+    "requires_docker: needs a working Docker daemon and the built image",
+    "linux_only: needs Linux /proc and prctl",
+]
+asyncio_mode = "strict"
+asyncio_default_fixture_loop_scope = "function"
+asyncio_default_test_loop_scope = "function"
+filterwarnings = ["error"]
+
+[tool.coverage.run]
+branch = true
+source = ["image_inspector"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false

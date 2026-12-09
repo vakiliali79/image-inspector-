@@ -1,0 +1,62 @@
+# Image Inspector - Compose file (Phase 3; local development only; nothing is deployed).
+#
+# Runs the Telegram bot (long polling) with its worker supervisor, applying the security
+# settings from ARCHITECTURE.md section 12. With `init: true` and the private PID
+# namespace, stopping or killing the bot ends the container and every worker and helper
+# in it (L3 of section 11.3). Workers also carry PR_SET_PDEATHSIG (L2), tested without
+# a container in tests/test_containment.py. See docs/phases/PHASE_2.md for what was and
+# was not tested inside a container.
+#
+# Private PID namespace: there is deliberately no `pid:` key. The default is a private
+# namespace; `pid: host` is forbidden by ARCHITECTURE.md section 11.3 (L3).
+#
+# Usage:
+#   cp .env.example .env    # then replace the placeholders
+#   docker compose up --build
+#
+# Resource limits are configurable placeholders, not measured VPS values.
+
+name: image-inspector
+
+services:
+  bot:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: runtime
+    image: image-inspector:phase3
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      TEMP_ROOT: /app/tmp
+      DATA_DIR: /app/data
+    init: true
+    read_only: true
+    tmpfs:
+      - /app/tmp:rw,noexec,nosuid,nodev,size=${TMPFS_SIZE:-256m},mode=0700,uid=10001,gid=10001
+    volumes:
+      # SQLite database: pseudonymous settings and counters only (ARCHITECTURE 5.2).
+      - bot-data:/app/data
+    user: "10001:10001"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${MEM_LIMIT:-1g}
+    cpus: ${CPUS:-1.0}
+    pids_limit: ${PIDS_LIMIT:-64}
+    # SIGTERM -> stop polling, finish in-flight jobs (SHUTDOWN_GRACE_SECONDS), then the
+    # worker termination sequence. Must exceed that grace + kill grace + T_KILL (5 s).
+    stop_grace_period: ${STOP_GRACE_PERIOD:-30s}
+    # The production restart policy is a Phase 8 (deployment) decision.
+    restart: "no"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  bot-data:
