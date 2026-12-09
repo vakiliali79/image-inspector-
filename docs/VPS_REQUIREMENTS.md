@@ -37,6 +37,7 @@ The rows below describe *candidate* components only. No model is selected: exact
 | PP-OCR *server* models (higher accuracy) | +100-200 MB | +0.5-1 GB | 2-4× slower than mobile |
 | Tesseract 5 + `fas` + `eng` (best) | ~100-150 MB | ~100-250 MB | 1-5 s |
 | Optional zero-shot classifier, CLIP-ViT-B/32-class size (ONNX fp32 / int8); only if a checkpoint passes licence verification | ~350 MB / ~90 MB | ~400-600 MB / ~200-300 MB | 0.2-1 s |
+| Rules classifier (Phase 5, **measured** on the dev host, PHASE_5.md §5.4) | 0 (no model) | +5-13 MiB while classifying | 60-130 ms |
 | SQLite, logs | < 100 MB | negligible | negligible |
 | Docker image total (expected) | **~1.5-3 GB** | — | — |
 

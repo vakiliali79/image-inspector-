@@ -185,7 +185,33 @@ category from the seeded generators, at seeds never used for tuning; Persian sam
 are rendered with Vazirmatn (Raqm) on the development host. Host: 4 vCPU Intel Xeon
 @ 2.30 GHz, Python 3.12.3.
 
-{{EVAL}}
+Result file: `docs/phases/phase5/class_bench_n12_seed7000.json`
+(`python -m tools.class_bench.run --n 12 --seed 7000 --lib … --tessdata … --fonts …`).
+
+| Category (12 each) | OCR = drawn text (no engine) | OCR = real Tesseract engine |
+|---|---|---|
+| document | 12 correct | 6 correct, 6 `unknown` |
+| invoice_receipt | 12 | 12 |
+| screenshot | 12 | 11, 1 `unknown` |
+| poster | 12 | **1 correct, 8 → photo**, 3 `unknown` |
+| handwriting | 12 | 12 |
+| chart_table | 12 | 7, 5 `unknown` |
+| photo | 12 | 12 |
+| other → `unknown` | 12 | 12 |
+| **Total** | **96/96 (100 %), 0 wrong class** | **73/96 (76.0 %), 8 wrong class (8.3 %), 15 `unknown`** |
+| Persian (Vazirmatn) invoices / certificates, real engine | — | 12/12 and 12/12 |
+
+How to read this:
+
+- With exact text, the rules separate the synthetic categories completely. This shows
+  each rule responds to the evidence it targets; it is **not** an accuracy figure.
+- With the real engine, the result depends on what OCR reads. Most misses become
+  `unknown` (the intended fallback). The only wrong-class errors are **posters called
+  photos**: Tesseract read none of the stylised poster text over colourful backgrounds,
+  and a colourful image without text looks like a photo to the rules.
+- Persian keywords work end to end through the real engine on rendered Persian text.
+- The rules were not re-tuned after this run (it is held out). The earlier run (seed
+  5000, before the change in §5.3) had 82/96 with the real engine, 10 wrong class.
 
 ### 5.3 What the real engine showed (first run, seed 5000, before the last fix)
 
@@ -205,7 +231,29 @@ fresh seed (7000), run after these changes.
 
 ### 5.4 Runtime and memory
 
-{{PERF}}
+Classification time only (OCR excluded), measured in the evaluation above, per image:
+
+| Input size | n | median | p95 | max |
+|---|---|---|---|---|
+| < 1 MP | 28 | 64.9 ms | 103.6 ms | 106.1 ms |
+| 1–2.5 MP | 63 | 83.5 ms | 114.0 ms | 125.8 ms |
+| ≥ 2.5 MP | 5 | 61.0 ms | 61.4 ms | 61.4 ms |
+
+For reference, OCR on the same images: median 553 ms, p95 3,332 ms, max 6,621 ms. The
+classifier adds roughly 10–15 % to the OCR time and does not change the job timeout.
+
+Peak memory (fresh process; the peak is reset just before classifying, then read from
+`VmHWM`):
+
+| Image | RSS before (interpreter, Pillow, decoded image) | Peak while classifying | Added | Time |
+|---|---|---|---|---|
+| 4000×3000 (12 MP) | 74 MiB | 79 MiB | **+5 MiB** | 134 ms |
+| 1200×1600 | 27 MiB | 40 MiB | **+13 MiB** | 89 ms |
+
+The features work on copies of at most 800 px (and a central crop of at most 1024 px),
+so the added memory does not grow with the image. The test suite bounds 12 MP runtime
+(< 2 s) and added memory (< 120 MiB). Only one path exists (rules); there is no ML path
+to measure. All figures are from the development host, not the VPS.
 
 ## 6. Limitations, false positives and false negatives
 
@@ -261,4 +309,18 @@ fresh seed (7000), run after these changes.
 
 ## 8. Acceptance status (ACCEPTANCE_CRITERIA, Phase 5)
 
-{{ACCEPT}}
+| Criterion | Status |
+|---|---|
+| Rule-based classifier passes its tests without any ML model or ML runtime installed | **Met**: no ML package in `uv.lock`, no model file; tested (§5.1) |
+| Evaluation on a labelled set (≥ 10 images per class, synthetic or real): confusion matrix and per-class accuracy for rules mode | **Met on synthetic data only** (§5.2): 12 per class, both OCR modes, plus Persian samples. **No real-world evaluation.** |
+| Low-confidence results return "other/uncertain" (tested) | **Met**: `unknown` on low evidence, close candidates or blank images (tested) |
+| If the ML model fails to load, the classifier falls back to rules (tested) | **Not applicable**: no ML model is shipped; the fallback strategy for a future ML mode is designed in §3.3, not coded |
+| If an ML checkpoint is proposed: licences, restrictions, redistribution and provenance verified and approved by the owner before inclusion; otherwise recorded that ML is not shipped | **Met**: four checkpoints screened from primary sources (§3.1); none shipped; recorded here and in TD-05 |
+| RAM and latency added by ML mode measured (if shipped) | **Not applicable** (not shipped). Rules mode measured: §5.4 |
+
+Owner-requested items beyond ACCEPTANCE_CRITERIA: the eight owner categories (§0),
+CPU-only and no network or model downloads (§7), Persian explanations with ASCII
+digits (tested), failure isolation (§4, tested), privacy and financial safety (§7,
+tested), CPU time and peak memory per enabled path (§5.4), limitations and untested
+conditions (§6). Still outstanding from Phase 3: the exact-text accuracy criterion
+(9/12); this phase found one more OCR weakness (bordered pages, §5.3).

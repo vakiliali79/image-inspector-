@@ -105,6 +105,8 @@ Status (2026-12-09): met on synthetic evidence; **accepted by the owner** as syn
 
 ## Phase 5 — Classification
 
+Status 2026-12-09: implemented, awaiting owner review. Rules-only; no ML shipped. Per-criterion status with evidence: `docs/phases/PHASE_5.md` §8 (evaluation is synthetic only; the two ML items are not applicable).
+
 - [ ] The rule-based classifier passes its tests in an environment **without any ML model or ML runtime installed**.
 - [ ] Evaluation on a labelled set (≥ 10 images per class where feasible, synthetic or real): confusion matrix and per-class accuracy are reported for rules mode (and ML mode, if a checkpoint was cleared).
 - [ ] Low-confidence results return "other/uncertain" (tested).
