@@ -109,6 +109,7 @@ See [`docs/phases/PHASE_3.md`](phases/PHASE_3.md) for the engine, models, measur
 | `OCR_NORM_YEH_KAF` | boolean | `false` | N4: `ي` (U+064A) → `ی`, `ك` (U+0643) → `ک` in `text_norm`. Off by owner decision: genuine Arabic text must not be silently converted. |
 | `OCR_NORM_STRIP_MARKS` | boolean | `true` | N5: remove LRM/RLM/ALM marks the engine inserts, in `text_norm` only; `text_raw` is never modified. Owner-approved default. |
 | `QUALITY_ENABLED` | boolean | `true` | Phase 4 image quality analysis (blur, exposure, contrast, resolution, rotation, skew, glare, cropping, JPEG quality) in the OCR worker after recognition. Needs `OCR_ENABLED=true`; with OCR disabled no quality analysis runs. Assessment only: it never blocks, approves or creates anything. Thresholds are code constants (`quality/thresholds.py`), not settings (docs/phases/PHASE_4.md §4). |
+| `CLASSIFICATION_ENABLED` | boolean | `true` | Phase 5 image classification (document, invoice/receipt, screenshot, poster, handwriting, chart/table, natural photo, or unknown) in the OCR worker after the quality analysis. Rule-based, Pillow only, no model files. Needs `OCR_ENABLED=true`. Advisory only: the type and its score are a heuristic estimate, never proof or approval, and never create or approve a transaction. A failure of the classifier does not affect the OCR or quality results. Rule weights and thresholds are code constants (`classify/rules.py`), not settings (docs/phases/PHASE_5.md). |
 
 ## Invalid combinations (rejected at startup)
 

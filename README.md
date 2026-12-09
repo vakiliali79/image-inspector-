@@ -16,8 +16,12 @@ It also checks image quality locally (blur, exposure, contrast, resolution and t
 size, rotation, skew, glare, cut-off text or page edges, JPEG compression) and lists each
 problem with severity, a heuristic confidence, where it is, and what to do, separating
 detected problems from uncertain indications. Quality analysis only assesses the image:
-it never approves or records anything. The reply is an interim plain-text format. **No
-classification or report engine yet** (Phases 5–6). Details:
+it never approves or records anything. It then estimates the image type (document or
+certificate, invoice or receipt, screenshot, poster, handwriting, chart or table,
+natural photo, or unknown) with a local rule-based classifier: no ML model, no network.
+The type is advisory: its score is a heuristic, not a probability, and it never approves
+or records anything. The reply is an interim plain-text format. **No report engine yet**
+(Phase 6). Details: [docs/phases/PHASE_5.md](docs/phases/PHASE_5.md),
 [docs/phases/PHASE_4.md](docs/phases/PHASE_4.md),
 [docs/phases/PHASE_3.md](docs/phases/PHASE_3.md); earlier phases:
 [PHASE_2.md](docs/phases/PHASE_2.md), [PHASE_1.md](docs/phases/PHASE_1.md).

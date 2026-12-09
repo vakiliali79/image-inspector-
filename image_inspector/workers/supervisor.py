@@ -36,6 +36,7 @@ from multiprocessing.process import BaseProcess
 from pathlib import Path
 from typing import Final, Literal
 
+from image_inspector.classify.result import ClassificationResult
 from image_inspector.errors import ErrorCode, WorkerError
 from image_inspector.log_fields import BoolField, EnumField, IntField
 from image_inspector.logging_setup import declare_event, log_event
@@ -102,6 +103,7 @@ class JobOutcome:
     duration_ms: int = 0
     ocr: OcrResult | None = None
     quality: QualityResult | None = None
+    classification: ClassificationResult | None = None  # Phase 5, advisory only
 
 
 class SlotState(enum.Enum):
@@ -397,7 +399,13 @@ class WorkerSupervisor:
             self._begin_terminate(worker, "protocol")
             return
         if isinstance(msg, protocol.Result):
-            outcome = JobOutcome("ok", metadata=msg.metadata, ocr=msg.ocr, quality=msg.quality)
+            outcome = JobOutcome(
+                "ok",
+                metadata=msg.metadata,
+                ocr=msg.ocr,
+                quality=msg.quality,
+                classification=msg.classification,
+            )
         else:
             outcome = JobOutcome("rejected", error_code=msg.code)
         worker.job = None

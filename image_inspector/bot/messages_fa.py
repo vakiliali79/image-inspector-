@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Final
 from image_inspector.errors import ErrorCode
 
 if TYPE_CHECKING:
+    from image_inspector.classify.result import ClassificationResult
     from image_inspector.ocr.result import OcrLine, OcrResult
     from image_inspector.quality.result import QualityResult
 
@@ -27,8 +28,8 @@ def welcome() -> str:
         "من «بازرس تصویر» هستم. "
         f"تصویر سند، رسید یا صفحه{Z}ای را برایم بفرستید تا آن را بررسی کنم.\n\n"
         f"📎 برای بهترین نتیجه، تصویر را «به{Z}صورت فایل» بفرستید، نه به{Z}صورت عکس فشرده.\n\n"
-        f"متن فارسی و انگلیسی تصویر استخراج و کیفیت تصویر بررسی می{Z}شود. "
-        f"تشخیص نوع سند در نسخه{Z}های بعدی اضافه می{Z}شود.\n\n"
+        f"متن فارسی و انگلیسی تصویر استخراج، کیفیت تصویر بررسی و نوع تصویر "
+        f"(مانند سند، رسید یا اسکرین{Z}شات) به{Z}صورت تقریبی تشخیص داده می{Z}شود.\n\n"
         "راهنما: /help   تنظیمات: /settings   آمار: /stats"
     )
 
@@ -157,10 +158,7 @@ def image_facts(
 def result(facts: list[str]) -> str:
     """Reply when OCR is disabled (``OCR_ENABLED=false``): image facts only."""
     lines = ["✅ تصویر دریافت و بررسی اولیه شد.", *facts, ""]
-    lines.append(
-        f"ℹ️ استخراج متن غیرفعال است و تحلیل کیفیت هم اجرا نمی{Z}شود. "
-        f"تشخیص نوع سند در نسخه{Z}های بعدی اضافه می{Z}شود."
-    )
+    lines.append(f"ℹ️ استخراج متن غیرفعال است و تحلیل کیفیت و تشخیص نوع تصویر هم اجرا نمی{Z}شود.")
     return "\n".join(lines)
 
 
@@ -198,11 +196,15 @@ def _display_line(line: "OcrLine") -> str:
 
 
 def ocr_result(
-    ocr: "OcrResult", facts: list[str], quality: "QualityResult | None" = None
+    ocr: "OcrResult",
+    facts: list[str],
+    quality: "QualityResult | None" = None,
+    classification: "ClassificationResult | None" = None,
 ) -> list[str]:
-    """The OCR reply with the quality report, split into messages of at most
-    ``MESSAGE_LIMIT`` characters. The quality report comes first: it tells the user
-    whether to retake the photo before they read the text."""
+    """The OCR reply with the quality report and the image type, split into messages of
+    at most ``MESSAGE_LIMIT`` characters. The quality report comes first: it tells the
+    user whether to retake the photo before they read the text."""
+    from image_inspector.bot.classify_fa import classification_section
     from image_inspector.bot.quality_fa import quality_section
 
     head: list[str] = []
@@ -234,7 +236,7 @@ def ocr_result(
     head.append("")
     head.extend(quality_section(quality))
     head.append("")
-    head.append(f"ℹ️ تشخیص نوع سند هنوز فعال نیست و در نسخه{Z}های بعدی اضافه می{Z}شود.")
+    head.extend(classification_section(classification))
     if not ocr.text_detected:
         return ["\n".join(head)]
 

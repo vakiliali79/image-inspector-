@@ -113,11 +113,12 @@ image_inspector/
 │   ├── compression.py  geometry.py (skew/rotation/perspective)
 │   ├── cropping.py  illumination.py  resolution.py
 │   └── registry.py      # runs all checks, normalises outputs to QualityIssue
-├── classify/
-│   ├── base.py          # Classifier protocol
-│   ├── rules.py         # heuristic classifier (layout + colour + keywords); no ML dependency
-│   ├── ml_zero_shot.py  # optional; loaded only if enabled and licence-cleared
-│   └── fusion.py
+├── classify/            # as built in Phase 5 (no ML module: none shipped)
+│   ├── classifier.py    # classify(image, ocr, quality) -> ClassificationResult
+│   ├── features.py      # numeric pixel/layout/text-count features
+│   ├── lexicon.py       # fa/en keyword lexicons (matching-only folding)
+│   ├── rules.py         # transparent score table + decision (unknown fallback)
+│   └── result.py        # versioned, strictly validated result schema
 ├── scoring/
 │   ├── quality_score.py
 │   └── readability.py
@@ -292,6 +293,8 @@ Deferred (PHASE_4.md §2.3): motion blur, noise, perspective, uneven illuminatio
 
 ## 8. Classification design
 
+**As built in Phase 5 (docs/phases/PHASE_5.md):** the rules classifier only, in `image_inspector/classify/` (Pillow and stdlib; no model file, no ML runtime). It runs in the OCR worker after the quality analysis, on the same decoded image, and reads the OCR and quality results. Labels: `document`, `invoice_receipt`, `screenshot`, `poster`, `handwriting`, `chart_table`, `photo`, `unknown` (the owner's eight categories; FR-CLS-01's twelve are merged as PHASE_5.md §1 lists). Setting `CLASSIFICATION_ENABLED` (default `true`). A classifier exception gives `status: failed` and never affects the OCR or quality results. **No ML classifier is shipped** (TD-05: no checkpoint was approved); the design below is kept for a later, owner-approved decision, and the result's `mode` field is reserved for it.
+
 - **Rules (always on, no ML dependency)**: features are text area ratio, line count, line regularity, column structure, aspect ratio, colourfulness, edge density, a UI-like flat-colour ratio (screenshots), ruled-line grid detection (tables), and keyword lexicons in Persian and English (for example `فاکتور`, `جمع کل`, `رسید`, `invoice`, `total`, `کارت ملی`, `شماره ملی`). A transparent score table produces label confidences. The rules classifier must meet its acceptance criteria with no ML model or ML runtime installed.
 - **ML (optional, config `CLASSIFIER=rules|ml`, default `rules`)**: a zero-shot image-text model (for example a CLIP-family checkpoint) whose image encoder is exported to ONNX, with text-prompt embeddings precomputed at build time. **No checkpoint is selected.** A checkpoint may be used only after the verification in `TECHNICAL_DECISIONS.md` TD-05 and TD-17 (code licence, weight licence, usage restrictions, redistribution terms). The code licence of a project does not automatically cover its pretrained weights. If no checkpoint passes, the ML classifier is not shipped.
 - **Fusion** (only when ML is enabled): weighted combination. Keyword evidence may override the ML label for document subtypes (invoice/receipt/ID).
@@ -421,7 +424,7 @@ All of these behaviours must be tested on Linux (ACCEPTANCE_CRITERIA Phase 2, 3,
 
 - Bounded `asyncio.Queue` of jobs, a per-user lock, and dispatch only to `READY` workers.
 - An error-boundary middleware maps exceptions → error code → Persian message plus a correlation ID.
-- If the optional ML classifier fails to load, the worker falls back to rules and logs a warning.
+- If the optional ML classifier fails to load, the worker falls back to rules and logs a warning. (Not applicable in Phase 5: no ML classifier is shipped; the fallback strategy for a future one is PHASE_5.md §3.3.)
 
 ## 12. Deployment architecture (Phase 8)
 

@@ -73,6 +73,7 @@ declare_event(
     ocr_enabled=BoolField(),
     ocr_target_line_height=IntField(24, 96),
     quality_enabled=BoolField(),
+    classification_enabled=BoolField(),
 )
 declare_event("temp_storage_unavailable", error_code=ERROR_CODE_FIELD)
 declare_event("database_unavailable", error_code=ERROR_CODE_FIELD)
@@ -81,6 +82,8 @@ declare_event("ocr_unavailable", error_code=ERROR_CODE_FIELD)
 # Self-check OCR: counts only, never the recognised text.
 declare_event("self_check_ocr", lines=IntField(0, 400), text_detected=BoolField())
 declare_event("self_check_quality", status=EnumField({"ok", "failed"}), issues=IntField(0, 32))
+# Self-check classification: status and decided flag only, never scores or text.
+declare_event("self_check_classification", status=EnumField({"ok", "failed"}), decided=BoolField())
 declare_event("self_check_passed", width=IntField(1, 10_000), height=IntField(1, 10_000))
 declare_event("self_check_failed", error_code=ERROR_CODE_FIELD)
 
@@ -126,12 +129,17 @@ async def _self_check(settings: Settings) -> int:
     ocr_missing = settings.ocr_enabled and (outcome.ocr is None or not outcome.ocr.text_detected)
     quality_wanted = settings.ocr_enabled and settings.quality_enabled
     quality_missing = quality_wanted and (outcome.quality is None or outcome.quality.status != "ok")
+    classification_wanted = settings.ocr_enabled and settings.classification_enabled
+    classification_missing = classification_wanted and (
+        outcome.classification is None or outcome.classification.status != "ok"
+    )
     if (
         outcome.status != "ok"
         or outcome.metadata is None
         or leftovers
         or ocr_missing
         or quality_missing
+        or classification_missing
     ):
         code = outcome.error_code or ErrorCode.INTERNAL
         log_event(logger, logging.ERROR, "self_check_failed", error_code=code.value)
@@ -151,6 +159,14 @@ async def _self_check(settings: Settings) -> int:
             "self_check_quality",
             status=outcome.quality.status,
             issues=len(outcome.quality.issues),
+        )
+    if outcome.classification is not None:
+        log_event(
+            logger,
+            logging.INFO,
+            "self_check_classification",
+            status=outcome.classification.status,
+            decided=outcome.classification.decided,
         )
     log_event(
         logger,

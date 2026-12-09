@@ -1,5 +1,6 @@
-"""Phase 3/4 pipeline: decode and sanitise (as the stub), Persian/English OCR, then the
-Phase 4 image quality analysis (docs/phases/PHASE_4.md).
+"""Phase 3-5 pipeline: decode and sanitise (as the stub), Persian/English OCR, the
+Phase 4 image quality analysis (docs/phases/PHASE_4.md), then the Phase 5 image
+classification (docs/phases/PHASE_5.md).
 
 ``load(options)`` runs in the worker before ``READY`` (worker_main step 6): it loads
 the Tesseract library and the models once per worker, so a missing library or model
@@ -7,7 +8,8 @@ file fails the worker start, not a user's job. ``run`` returns the image metadat
 the :class:`~image_inspector.ocr.result.OcrResult` and, unless disabled, the
 :class:`~image_inspector.quality.result.QualityResult`. A failure of the quality
 analysis never fails the job: the result then carries ``status: "failed"`` and the OCR
-result is delivered as usual.
+result is delivered as usual. The same holds for the classification, which runs last
+and reads the OCR and quality results; it is advisory only and never decides anything.
 
 Options are JSON primitives built by the bot from settings
 (:func:`image_inspector.bot.app.supervisor_config`). Nothing here logs: the worker
@@ -18,6 +20,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
+from image_inspector.classify import ClassificationResult, classify
 from image_inspector.errors import ErrorCode
 from image_inspector.ocr.engine import OcrConfig, TesseractOcr
 from image_inspector.ocr.layout import Tiers
@@ -37,6 +40,8 @@ _state: dict[str, TesseractOcr] = {}
 _ENGINE: Final[str] = "engine"
 _quality_enabled: dict[str, bool] = {"value": True}
 QUALITY_KEY: Final[str] = "quality_enabled"
+_classification_enabled: dict[str, bool] = {"value": True}
+CLASSIFICATION_KEY: Final[str] = "classification_enabled"
 
 
 _PATH_KEYS: Final[tuple[str, ...]] = ("tesseract_lib", "tessdata_dir")
@@ -84,7 +89,11 @@ def load(options: dict[str, object]) -> None:
     quality = options.pop(QUALITY_KEY, True)
     if type(quality) is not bool:
         raise ValueError("invalid quality option")
+    classification = options.pop(CLASSIFICATION_KEY, True)
+    if type(classification) is not bool:
+        raise ValueError("invalid classification option")
     _quality_enabled["value"] = quality
+    _classification_enabled["value"] = classification
     _state[_ENGINE] = TesseractOcr(config_from_options(options))
 
 
@@ -102,9 +111,12 @@ def run(input_path: Path, job_id: str, limits: dict[str, int]) -> WorkerMessage:
         except Exception:
             return Error(job_id, ErrorCode.OCR_FAILED)
         quality = assess(image.image, ocr, image.jpeg) if _quality_enabled["value"] else None
+        classification = (
+            categorise(image.image, ocr, quality) if _classification_enabled["value"] else None
+        )
     finally:
         image.image.close()
-    return Result(job_id, metadata, ocr, quality)
+    return Result(job_id, metadata, ocr, quality, classification)
 
 
 def assess(
@@ -117,3 +129,14 @@ def assess(
     except Exception:
         elapsed = int((time.monotonic() - started) * 1000)
         return QualityResult.failed(image.width, image.height, elapsed)
+
+
+def categorise(
+    image: "Image.Image", ocr: OcrResult | None, quality: QualityResult | None
+) -> ClassificationResult:
+    """Classification that cannot fail the job: an exception gives ``status: failed``."""
+    started = time.monotonic()
+    try:
+        return classify(image, ocr, quality)
+    except Exception:
+        return ClassificationResult.failed(int((time.monotonic() - started) * 1000))

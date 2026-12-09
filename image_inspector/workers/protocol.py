@@ -13,6 +13,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Final, Literal
 
+from image_inspector.classify.result import ClassificationResult, ClassificationResultError
 from image_inspector.errors import ErrorCode
 from image_inspector.ocr.result import OcrResult, OcrResultError
 from image_inspector.quality.result import QualityResult, QualityResultError
@@ -110,6 +111,8 @@ class Result:
     ocr: OcrResult | None = None  # None when OCR is disabled (stub pipeline)
     # Phase 4: image quality assessment; None when disabled (QUALITY_ENABLED) or stub.
     quality: QualityResult | None = None
+    # Phase 5: image classification; None when disabled (CLASSIFICATION_ENABLED) or stub.
+    classification: ClassificationResult | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,7 +166,7 @@ def encode_worker_message(msg: WorkerMessage) -> bytes:
     match msg:
         case Ready(worker_id):
             return _dump({"type": "READY", "worker_id": worker_id})
-        case Result(job_id, metadata, ocr, quality):
+        case Result(job_id, metadata, ocr, quality, classification):
             return _dump(
                 {
                     "type": "RESULT",
@@ -171,11 +174,19 @@ def encode_worker_message(msg: WorkerMessage) -> bytes:
                     "metadata": metadata.to_json(),
                     "ocr": None if ocr is None else ocr.to_json(),
                     "quality": None if quality is None else quality.to_json(),
+                    "classification": (
+                        None if classification is None else classification.to_json()
+                    ),
                 }
             )
         case Error(job_id, code):
             return _dump({"type": "ERROR", "job_id": job_id, "code": code.value})
     raise ProtocolError("unknown message")  # pragma: no cover - exhaustive
+
+
+_RESULT_KEYS: Final[frozenset[str]] = frozenset(
+    {"type", "job_id", "metadata", "ocr", "quality", "classification"}
+)
 
 
 def decode_worker_message(data: bytes) -> WorkerMessage:
@@ -186,17 +197,19 @@ def decode_worker_message(data: bytes) -> WorkerMessage:
         if type(worker_id) is not str or not _WORKER_ID_RE.fullmatch(worker_id):
             raise ProtocolError("invalid worker id")
         return Ready(worker_id)
-    if kind == "RESULT" and set(obj) == {"type", "job_id", "metadata", "ocr", "quality"}:
-        ocr = quality = None
+    if kind == "RESULT" and set(obj) == _RESULT_KEYS:
+        ocr = quality = classification = None
         try:
             if obj["ocr"] is not None:
                 ocr = OcrResult.from_json(obj["ocr"])
             if obj["quality"] is not None:
                 quality = QualityResult.from_json(obj["quality"])
-        except (OcrResultError, QualityResultError):
+            if obj["classification"] is not None:
+                classification = ClassificationResult.from_json(obj["classification"])
+        except (OcrResultError, QualityResultError, ClassificationResultError):
             raise ProtocolError("invalid result") from None
         metadata = ImageMetadata.from_json(obj["metadata"])
-        return Result(_job_id(obj["job_id"]), metadata, ocr, quality)
+        return Result(_job_id(obj["job_id"]), metadata, ocr, quality, classification)
     if kind == "ERROR" and set(obj) == {"type", "job_id", "code"}:
         code = obj["code"]
         try:

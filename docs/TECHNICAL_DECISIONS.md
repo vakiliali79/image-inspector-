@@ -60,7 +60,7 @@ The final engine, models and any two-engine combination strategy are chosen from
 - Methods differ from the OpenCV-based plan in ARCHITECTURE §7 where noted there (re-blur ratio instead of Laplacian variance; local-contrast ink mask and projection profile instead of Hough lines).
 - Revisit (with owner approval and a licence check: `opencv-python-headless` believed Apache-2.0 for 4.5+, NumPy believed BSD-3) only if a deferred metric (motion blur, noise, perspective, uneven illumination) is taken up and cannot be done reliably with Pillow.
 
-## TD-05 Classification — Proposed: rules always; ML optional, only after checkpoint verification
+## TD-05 Classification — Decided (Phase 5): rules only; ML optional, only after checkpoint verification and owner approval
 
 - **Rules-based classifier (own code)**: the guaranteed path. It must meet its acceptance criteria with no ML model or ML runtime installed. Default `CLASSIFIER=rules`.
 - **Optional zero-shot ML classifier**: candidates to *evaluate* (none is selected):
@@ -79,6 +79,13 @@ The final engine, models and any two-engine combination strategy are chosen from
 - If no checkpoint passes, or the owner does not approve, the ML classifier is not built into the image and the product ships with rules only.
 - **Rejected**: YOLO from Ultralytics (believed AGPL-3.0). ImageNet-only classifiers (their label sets don't match our classes, and we have no fine-tuning data).
 - PyTorch is not used at runtime. Any export or prompt-embedding precomputation happens in a separate build stage, and only for a verified checkpoint.
+
+**Phase 5 outcome (2026-12-09): rules only; no ML classifier shipped.** Model cards were read from the primary source (Hugging Face model repositories, raw README and LICENSE, fetched 2026-12-09); details in `docs/phases/PHASE_5.md` §3:
+- `openai/clip-vit-base-patch32`: the model card states that any deployed use case, commercial or not, is out of scope. **Rejected** for this deployed bot.
+- `laion/CLIP-ViT-B-32-laion2B-s34B-b79K`: weights tagged MIT, but the model card repeats that any deployed use case is out of scope and that the dataset is not recommended for industrial products. **Rejected.**
+- `apple/MobileCLIP-S0`: Apple AMLR licence, research purposes only. **Rejected.**
+- `google/siglip-base-patch16-224`: Apache-2.0, no deployment restriction found in the card; fp32 weights 812,672,320 bytes; training data (WebLi) not public. The **only candidate that passes the licence screen**. Not adopted in Phase 5: it would need an ONNX export (build-time PyTorch), `onnxruntime` and NumPy at runtime (the owner prefers no NumPy), several hundred MB of RAM per worker (not measured), the VPS CPU/RAM are unknown, and there is no real labelled set to show it beats the rules. Adopting it needs an owner decision, a `MANIFEST.json` entry with SHA-256, and measurements on the VPS.
+- No setting `CLASSIFIER=rules|ml` was added (one mode exists); the setting is `CLASSIFICATION_ENABLED`. The result's `mode` field (`rules`) is reserved for a future mode. No model file was added to `models/MANIFEST.json`.
 
 ## TD-06 Worker isolation and timeouts — Proposed
 

@@ -30,6 +30,7 @@ from aiogram.types import (
 from image_inspector.bot import messages_fa as fa
 from image_inspector.bot.intake import INPUT_NAME, download_to_job, precheck
 from image_inspector.bot.limits import AdmissionControl
+from image_inspector.classify.result import ClassificationResult
 from image_inspector.config import Settings
 from image_inspector.errors import ErrorCode, ImageRejectedError, StorageError
 from image_inspector.log_fields import (
@@ -106,6 +107,14 @@ declare_event(
     possible=IntField(0, 32),
     max_severity=EnumField({"none", "low", "medium", "high", "critical"}),
     quality_ms=IntField(0, 3_600_000),
+)
+# Phase 5: classification status, whether a class was decided, and timing. The label is
+# deliberately not logged: it describes what the image shows (PHASE_5.md §7).
+declare_event(
+    "classification_finished",
+    status=EnumField({"ok", "failed"}),
+    decided=BoolField(),
+    classify_ms=IntField(0, 3_600_000),
 )
 
 
@@ -408,7 +417,7 @@ def _result_texts(outcome: JobOutcome) -> list[str]:
         frame_count=meta.frame_count,
     )
     if outcome.ocr is not None:
-        return fa.ocr_result(outcome.ocr, facts, outcome.quality)
+        return fa.ocr_result(outcome.ocr, facts, outcome.quality, outcome.classification)
     return [fa.result(facts)]
 
 
@@ -485,6 +494,8 @@ async def process_image(
                 _log_ocr(outcome.ocr)
             if outcome.quality is not None:
                 _log_quality(outcome.quality)
+            if outcome.classification is not None:
+                _log_classification(outcome.classification)
             first, *rest = _result_texts(outcome)
             await _edit(status, message, first)
             for text in rest:
@@ -535,6 +546,18 @@ def _log_quality(quality: QualityResult) -> None:
         possible=sum(1 for i in quality.issues if i.status == "possible"),
         max_severity=quality.max_severity or "none",
         quality_ms=quality.duration_ms,
+    )
+
+
+def _log_classification(result: ClassificationResult) -> None:
+    """Status, decided flag and timing only: no label, scores, features or content."""
+    log_event(
+        logger,
+        logging.INFO,
+        "classification_finished",
+        status=result.status,
+        decided=result.decided,
+        classify_ms=result.duration_ms,
     )
 
 

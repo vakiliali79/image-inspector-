@@ -143,12 +143,12 @@ def test_section_failed_and_disabled() -> None:
     assert "غیرفعال" in disabled
 
 
-def test_ocr_reply_puts_quality_before_text_and_keeps_classification_note() -> None:
+def test_ocr_reply_puts_quality_and_classification_before_text() -> None:
     ocr = make_result([[("مبلغ", 0.95), ("1250", 0.95)]])
     quality = result_with(issue("blur"))
     (text,) = fa.ocr_result(ocr, ["• قالب: PNG"], quality)
-    assert text.index("تاری تصویر") < text.index("📝 متن:")
-    assert "تشخیص نوع سند هنوز فعال نیست" in text
+    assert text.index("تاری تصویر") < text.index("تشخیص نوع تصویر") < text.index("📝 متن:")
+    assert "هنوز فعال نیست" not in text  # the Phase 4 placeholder is gone
     assert "تحلیل کیفیت و تشخیص نوع سند هنوز فعال نیست" not in text
     assert not NON_ASCII_DIGITS.search(text)
 
