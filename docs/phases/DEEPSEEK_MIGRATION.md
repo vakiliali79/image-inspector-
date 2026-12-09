@@ -87,6 +87,40 @@ At the owner's request, the answer is now free Persian text. The prompt (`vision
 
 The removed module `vision/schema.py` provided local digit normalisation and the card and Sheba check-digit warnings; with free text, these no longer exist.
 
+### HTTP 200 rejected as `E_VISION_BAD_RESPONSE` (fix, 2026-12-09)
+
+**Production evidence** (correlation `979735f55baa0e26`): `vision_request` with `http_status=200` and `E_VISION_BAD_RESPONSE` after 17 s.
+
+**Root cause:**
+
+- `deepseek-flash` runs in **thinking mode by default**; the docs say "Thinking mode is enabled by default".
+- In that mode the model writes its chain of thought to `message.reasoning_content`; `message.content` is documented as nullable.
+- The request set `max_tokens=4096` and did not disable thinking. The reasoning could use the output budget and return `content` as null or empty, with `finish_reason: length`.
+- The parser treated any non-string or blank `content` as a bad response. It logged nothing that would show which case occurred.
+- Whether this exact path, or another shape, produced `979735f55baa0e26` cannot be proven from the old logs. The new `vision_response_shape` event records the shape of every 200 response, so the next occurrence is diagnosable.
+
+**Fix:**
+
+1. The request sends `"thinking": {"type": "disabled"}`. This is documented to take precedence over `reasoning_effort`. Reading an image needs no reasoning, and it also makes `temperature: 0` effective.
+2. Parsing (`inspect_response`) follows the documented response contract:
+   - Accepted: string `content`, or an array of text parts (accepted defensively). Extra and unknown fields are tolerated.
+   - `content_filter` or a non-empty `refusal` → `E_VISION_REFUSED`.
+   - `aborted`, `insufficient_system_resource`, or an `error` object in a 200 body → `E_VISION_UNAVAILABLE`.
+   - Bad envelope (not UTF-8, not JSON, no choices, no message) → `E_VISION_BAD_RESPONSE`.
+   - No usable answer (null, empty, non-text, reasoning only, tool calls only) → `E_VISION_BAD_RESPONSE`.
+   - A non-empty answer cut by `length` is shown and marked as possibly incomplete.
+3. Each 200 response logs `vision_response_shape` with these fields only:
+   - `reason`;
+   - top-level key count and unknown-key count;
+   - `has_choices` and `choices_count`;
+   - `has_message`;
+   - `content_type` and `content_chars`;
+   - `reasoning_chars` and `reasoning_units`;
+   - `refusal_present`, `tool_calls_present` and `error_object`;
+   - `finish_reason`.
+
+   It never logs the content, the reasoning, the key, the image or the request.
+
 ## 4. Errors (Persian message, no fallback)
 
 | Condition | Code |

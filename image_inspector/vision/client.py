@@ -7,9 +7,12 @@ response schema (docs/phases/DEEPSEEK_MIGRATION.md §3).
 
 Failure handling: every failure becomes a :class:`~image_inspector.errors.VisionError`
 with a fixed code (401 → auth, 402 → balance, 429 → rate limit, 413 → image too
-large, 400/422 → rejected, 5xx → unavailable, timeout, network, an API envelope that is
-not valid Chat Completions JSON or an empty answer → bad response, a content-filter stop
-→ refused). The *content* of the answer is never rejected for its form or structure.
+large, 400/422 → rejected, 5xx → unavailable, timeout, network). A 200 response is
+classified by :func:`inspect_response`: a content-filter stop or a ``refusal`` →
+refused; ``aborted``, ``insufficient_system_resource`` or an API error object →
+unavailable; an envelope that is not Chat Completions JSON, or no usable answer text →
+bad response. The answer text is never rejected for its form or structure. Each 200
+response logs its shape (``vision_response_shape``), never its content.
 One retry, after a short pause, is made only for 500/503/504 and network errors. There
 is no OCR fallback and no other provider.
 
@@ -30,7 +33,7 @@ from typing import Any, Final
 import aiohttp
 
 from image_inspector.errors import ErrorCode, VisionError
-from image_inspector.log_fields import EnumField, IntField
+from image_inspector.log_fields import BoolField, EnumField, IntField
 from image_inspector.logging_setup import declare_event, log_event
 from image_inspector.vision.prompt import SYSTEM_PROMPT, USER_PROMPT
 
@@ -66,6 +69,59 @@ declare_event(
 )
 
 
+# Why a 200 response was accepted or rejected (diagnostics; never content).
+REASONS: Final[frozenset[str]] = frozenset(
+    {
+        "ok",
+        "too_large",  # body over MAX_RESPONSE_BYTES
+        "not_utf8",
+        "not_json",
+        "not_object",
+        "error_object",  # an API-level {"error": ...} in a 200 body
+        "no_choices",
+        "choice_not_object",
+        "no_message",
+        "content_null",
+        "content_empty",  # string/array content that is empty or only white space
+        "content_unsupported",  # neither text nor an array of text parts
+        "reasoning_only",  # thinking used the output budget; no answer was written
+        "tool_calls",
+        "content_filter",
+        "refusal",
+        "aborted",
+        "insufficient_system_resource",
+    }
+)
+FINISH_REASONS: Final[frozenset[str]] = frozenset(
+    {"stop", "length", "content_filter", "tool_calls", "insufficient_system_resource",
+     "aborted", "missing", "other"}
+)  # fmt: skip
+_KNOWN_TOP_KEYS: Final[frozenset[str]] = frozenset(
+    {"id", "object", "created", "model", "choices", "usage", "system_fingerprint", "error"}
+)
+_COUNT = IntField(0, 1_000_000_000)
+
+# One event per HTTP 200 response: its shape only. Never the content, the reasoning,
+# key names outside the documented set, the request or the image.
+declare_event(
+    "vision_response_shape",
+    reason=EnumField(REASONS),
+    top_keys=IntField(0, 1_000_000),
+    unknown_keys=IntField(0, 1_000_000),
+    has_choices=BoolField(),
+    choices_count=IntField(0, 1_000_000),
+    has_message=BoolField(),
+    content_type=EnumField({"string", "array", "null", "missing", "other"}),
+    content_chars=_COUNT,
+    reasoning_chars=_COUNT,
+    reasoning_units=_COUNT,
+    refusal_present=BoolField(),
+    tool_calls_present=BoolField(),
+    error_object=BoolField(),
+    finish_reason=EnumField(FINISH_REASONS),
+)
+
+
 @dataclass(frozen=True, slots=True)
 class VisionConfig:
     api_key: str | None
@@ -90,7 +146,11 @@ class _Reply:
 
 
 def build_request(model: str, image_jpeg: bytes, max_tokens: int) -> dict[str, Any]:
-    """The Chat Completions request body (no secrets in it)."""
+    """The Chat Completions request body (no secrets in it).
+
+    Thinking mode is disabled explicitly: ``deepseek-flash`` thinks by default, its
+    reasoning tokens then consume ``max_tokens`` and the answer (``content``) can come
+    back empty with ``finish_reason: length``. Reading an image needs no reasoning."""
     data_url = "data:image/jpeg;base64," + base64.b64encode(image_jpeg).decode("ascii")
     return {
         "model": model,
@@ -104,36 +164,167 @@ def build_request(model: str, image_jpeg: bytes, max_tokens: int) -> dict[str, A
                 ],
             },
         ],
+        "thinking": {"type": "disabled"},
         "temperature": 0,
         "max_tokens": max_tokens,
         "stream": False,
     }
 
 
-def parse_response(body: bytes) -> tuple[VisionResult, int, int]:
-    """Read a 200 response; returns the answer text and token counts.
+@dataclass(slots=True)
+class ResponseShape:
+    """Safe facts about a 200 response, for the diagnostic log event."""
 
-    Only the API envelope must be valid JSON. The answer itself is any text: it is not
-    parsed, validated against a schema or rewritten (only trimmed). Non-streaming
-    responses may start with blank keep-alive lines; they are skipped."""
+    reason: str = "ok"
+    top_keys: int = 0
+    unknown_keys: int = 0
+    has_choices: bool = False
+    choices_count: int = 0
+    has_message: bool = False
+    content_type: str = "missing"
+    content_chars: int = 0
+    reasoning_chars: int = 0
+    reasoning_units: int = 0
+    refusal_present: bool = False
+    tool_calls_present: bool = False
+    error_object: bool = False
+    finish_reason: str = "missing"
+
+    def fields(self) -> dict[str, object]:
+        return {name: getattr(self, name) for name in self.__slots__}
+
+
+def _text_of(content: object) -> tuple[str, str | None]:
+    """``(content_type, text)``; text is ``None`` when the type carries no text.
+
+    Documented: a string or null. Also accepted, defensively: an array of text parts
+    (``"text"`` strings, or ``{"type": "text"|"output_text", "text": "..."}``)."""
+    if content is None:
+        return "null", None
+    if isinstance(content, str):
+        return "string", content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for part in content:
+            if isinstance(part, str):
+                parts.append(part)
+            elif (
+                isinstance(part, dict)
+                and part.get("type") in ("text", "output_text")
+                and isinstance(part.get("text"), str)
+            ):
+                parts.append(part["text"])
+            else:
+                return "array", None
+        return "array", "".join(parts)
+    return "other", None
+
+
+def _int(value: object) -> int:
+    return value if type(value) is int and value >= 0 else 0
+
+
+def inspect_response(body: bytes) -> tuple[ResponseShape, VisionResult | None, ErrorCode]:
+    """Classify a 200 response. Returns the shape, the result (``None`` on failure) and
+    the error code to raise on failure. Only the envelope is parsed; the answer text is
+    never parsed, validated against a schema or rewritten (only trimmed)."""
+    shape = ResponseShape()
+    bad = ErrorCode.VISION_BAD_RESPONSE
+
+    def fail(reason: str, code: ErrorCode = bad) -> tuple[ResponseShape, None, ErrorCode]:
+        shape.reason = reason
+        return shape, None, code
+
     try:
-        payload = json.loads(body.decode("utf-8").strip())
-        choice = payload["choices"][0]
-        finish = choice.get("finish_reason")
-        content = choice["message"]["content"]
-    except (UnicodeDecodeError, json.JSONDecodeError, KeyError, IndexError, TypeError):
-        raise VisionError(ErrorCode.VISION_BAD_RESPONSE) from None
+        decoded = body.decode("utf-8")
+    except UnicodeDecodeError:
+        return fail("not_utf8")
+    try:
+        payload = json.loads(decoded.strip())  # blank keep-alive lines are skipped
+    except json.JSONDecodeError:
+        return fail("not_json")
+    if not isinstance(payload, dict):
+        return fail("not_object")
+    shape.top_keys = len(payload)
+    shape.unknown_keys = sum(1 for k in payload if k not in _KNOWN_TOP_KEYS)
+    shape.error_object = payload.get("error") is not None
+    usage = payload.get("usage")
+    if isinstance(usage, dict):
+        details = usage.get("completion_tokens_details")
+        if isinstance(details, dict):
+            shape.reasoning_units = _int(details.get("reasoning_tokens"))
+    choices = payload.get("choices")
+    shape.has_choices = isinstance(choices, list)
+    shape.choices_count = len(choices) if isinstance(choices, list) else 0
+    if not isinstance(choices, list) or not choices:
+        # A 200 carrying an API error object is a provider failure, not a bad answer.
+        if shape.error_object:
+            return fail("error_object", ErrorCode.VISION_UNAVAILABLE)
+        return fail("no_choices")
+    choice = choices[0]
+    if not isinstance(choice, dict):
+        return fail("choice_not_object")
+    finish = choice.get("finish_reason")
+    if finish is None:
+        shape.finish_reason = "missing"
+    else:
+        shape.finish_reason = finish if finish in FINISH_REASONS else "other"
+    message = choice.get("message")
+    shape.has_message = isinstance(message, dict)
+    if not isinstance(message, dict):
+        return fail("no_message")
+    shape.content_type, text = (
+        _text_of(message["content"]) if "content" in message else ("missing", None)
+    )
+    shape.content_chars = len(text) if text is not None else 0
+    reasoning = message.get("reasoning_content")
+    shape.reasoning_chars = len(reasoning) if isinstance(reasoning, str) else 0
+    refusal = message.get("refusal")
+    shape.refusal_present = isinstance(refusal, str) and bool(refusal.strip())
+    shape.tool_calls_present = bool(message.get("tool_calls"))
+
+    # Failures the provider reports, whatever the content holds.
     if finish == "content_filter":
-        raise VisionError(ErrorCode.VISION_REFUSED)
-    if not isinstance(content, str) or not content.strip():
-        raise VisionError(ErrorCode.VISION_BAD_RESPONSE)  # empty answer
-    usage = payload.get("usage") if isinstance(payload, dict) else None
+        return fail("content_filter", ErrorCode.VISION_REFUSED)
+    if shape.refusal_present:  # the image failed the provider's safety review
+        return fail("refusal", ErrorCode.VISION_REFUSED)
+    if finish == "aborted":
+        return fail("aborted", ErrorCode.VISION_UNAVAILABLE)
+    if finish == "insufficient_system_resource":
+        return fail("insufficient_system_resource", ErrorCode.VISION_UNAVAILABLE)
+    # The answer itself.
+    if text is None:
+        if shape.content_type in ("array", "other"):
+            return fail("content_unsupported")
+        if shape.reasoning_chars or shape.reasoning_units:
+            return fail("reasoning_only")
+        if shape.tool_calls_present:
+            return fail("tool_calls")
+        return fail("content_null")
+    if not text.strip():
+        if shape.reasoning_chars or shape.reasoning_units:
+            return fail("reasoning_only")
+        return fail("content_empty")
+    return shape, VisionResult(text.strip(), truncated=finish == "length"), bad
+
+
+def log_shape(shape: ResponseShape) -> None:
+    level = logging.INFO if shape.reason == "ok" else logging.WARNING
+    log_event(logger, level, "vision_response_shape", **shape.fields())
+
+
+def parse_response(body: bytes) -> tuple[VisionResult, int, int]:
+    """Read a 200 response; returns the answer text and token counts, or raises
+    :class:`VisionError`. Logs the response shape (never its content)."""
+    shape, result, code = inspect_response(body)
+    log_shape(shape)
+    if result is None:
+        raise VisionError(code)
+    usage = json.loads(body.decode("utf-8").strip()).get("usage")
     prompt_tokens = completion_tokens = 0
     if isinstance(usage, dict):
-        p, c = usage.get("prompt_tokens"), usage.get("completion_tokens")
-        prompt_tokens = p if type(p) is int and p >= 0 else 0
-        completion_tokens = c if type(c) is int and c >= 0 else 0
-    result = VisionResult(content.strip(), truncated=finish == "length")
+        prompt_tokens = _int(usage.get("prompt_tokens"))
+        completion_tokens = _int(usage.get("completion_tokens"))
     return result, prompt_tokens, completion_tokens
 
 
@@ -172,6 +363,7 @@ class DeepSeekVision:
         ) as response:
             data = await response.content.read(MAX_RESPONSE_BYTES + 1)
             if len(data) > MAX_RESPONSE_BYTES:
+                log_shape(ResponseShape(reason="too_large"))
                 raise VisionError(ErrorCode.VISION_BAD_RESPONSE)
             return _Reply(response.status, data)
 

@@ -25,6 +25,9 @@ def test_request_carries_the_image_and_no_json_mode() -> None:
     body = vc.build_request("deepseek-flash", JPEG, 4096)
     assert body["model"] == "deepseek-flash"
     assert "response_format" not in body  # free text, no enforced structure
+    # Root cause of E_VISION_BAD_RESPONSE on HTTP 200: deepseek-flash thinks by default,
+    # reasoning can use the whole max_tokens budget and leave content empty.
+    assert body["thinking"] == {"type": "disabled"}
     content = body["messages"][1]["content"]
     image = next(part for part in content if part["type"] == "image_url")
     assert image["image_url"]["url"].startswith("data:image/jpeg;base64,/9j/")
@@ -85,6 +88,148 @@ def test_empty_or_broken_responses_are_errors(body: bytes, code: ErrorCode) -> N
     with pytest.raises(VisionError) as info:
         vc.parse_response(body)
     assert info.value.code is code
+
+
+# ------------------------------------------------------------------ response contract
+
+
+def _envelope(message: dict[str, object], finish: object = "stop", **extra: object) -> bytes:
+    """A documented non-streaming Chat Completions response."""
+    payload: dict[str, object] = {
+        "id": "x",
+        "object": "chat.completion",
+        "created": 1,
+        "model": "deepseek-flash",
+        "system_fingerprint": "fp",
+        "choices": [
+            {"index": 0, "message": {"role": "assistant", **message},
+             "logprobs": None, "finish_reason": finish}
+        ],
+        "usage": {"prompt_tokens": 1000, "completion_tokens": 4096, "total_tokens": 5096},
+    }  # fmt: skip
+    payload.update(extra)
+    return json.dumps(payload).encode()
+
+
+def _shape(body: bytes) -> vc.ResponseShape:
+    return vc.inspect_response(body)[0]
+
+
+def test_regression_reasoning_exhausted_budget_is_diagnosed() -> None:
+    """The production failure: HTTP 200, thinking text, null/empty content, length."""
+    usage = {"prompt_tokens": 1000, "completion_tokens": 4096,
+             "completion_tokens_details": {"reasoning_tokens": 4096}}  # fmt: skip
+    for content in (None, ""):
+        body = _envelope(
+            {"content": content, "reasoning_content": "تحلیل " * 500}, "length", usage=usage
+        )
+        with pytest.raises(VisionError) as info:
+            vc.parse_response(body)
+        assert info.value.code is ErrorCode.VISION_BAD_RESPONSE
+        shape = _shape(body)
+        assert shape.reason == "reasoning_only"
+        assert shape.finish_reason == "length"
+        assert shape.reasoning_units == 4096
+        assert shape.reasoning_chars == len("تحلیل " * 500)
+
+
+def test_answer_with_reasoning_content_alongside_is_accepted() -> None:
+    body = _envelope({"content": PERSIAN, "reasoning_content": "فکر"})
+    result, _, _ = vc.parse_response(body)
+    assert result.text == PERSIAN
+    shape = _shape(body)
+    assert (shape.reason, shape.content_type, shape.content_chars) == ("ok", "string", len(PERSIAN))
+
+
+def test_documented_optional_fields_do_not_break_parsing() -> None:
+    body = _envelope(
+        {"content": PERSIAN, "refusal": None, "annotations": [], "title": "x"},
+        newer_top_level_key={"a": 1},
+    )
+    assert vc.parse_response(body)[0].text == PERSIAN
+    assert _shape(body).unknown_keys == 1
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        [{"type": "text", "text": "مبلغ: "}, {"type": "text", "text": "۱۰۰ ریال"}],
+        [{"type": "output_text", "text": "مبلغ: ۱۰۰ ریال"}],
+        ["مبلغ: ", "۱۰۰ ریال"],
+    ],
+)
+def test_array_of_text_parts_is_accepted(content: list[object]) -> None:
+    result, _, _ = vc.parse_response(_envelope({"content": content}))
+    assert result.text == "مبلغ: ۱۰۰ ریال"
+
+
+@pytest.mark.parametrize(
+    ("body", "reason", "code"),
+    [
+        (b"\xff\xfe", "not_utf8", ErrorCode.VISION_BAD_RESPONSE),
+        (b"<html>gateway</html>", "not_json", ErrorCode.VISION_BAD_RESPONSE),
+        (b"[1, 2]", "not_object", ErrorCode.VISION_BAD_RESPONSE),
+        (b'{"error": {"message": "x", "type": "server_error"}}', "error_object",
+         ErrorCode.VISION_UNAVAILABLE),
+        (b'{"choices": []}', "no_choices", ErrorCode.VISION_BAD_RESPONSE),
+        (b'{"choices": ["x"]}', "choice_not_object", ErrorCode.VISION_BAD_RESPONSE),
+        (b'{"choices": [{"finish_reason": "stop"}]}', "no_message",
+         ErrorCode.VISION_BAD_RESPONSE),
+        (_envelope({"content": None}), "content_null", ErrorCode.VISION_BAD_RESPONSE),
+        (_envelope({}), "content_null", ErrorCode.VISION_BAD_RESPONSE),
+        (_envelope({"content": "   \n "}), "content_empty", ErrorCode.VISION_BAD_RESPONSE),
+        (_envelope({"content": []}), "content_empty", ErrorCode.VISION_BAD_RESPONSE),
+        (_envelope({"content": [{"type": "image_url"}]}), "content_unsupported",
+         ErrorCode.VISION_BAD_RESPONSE),
+        (_envelope({"content": 5}), "content_unsupported", ErrorCode.VISION_BAD_RESPONSE),
+        (_envelope({"content": None, "tool_calls": [{"id": "t"}]}, "tool_calls"),
+         "tool_calls", ErrorCode.VISION_BAD_RESPONSE),
+        (_envelope({"content": PERSIAN}, "content_filter"), "content_filter",
+         ErrorCode.VISION_REFUSED),
+        (_envelope({"content": "", "refusal": "image 1"}), "refusal",
+         ErrorCode.VISION_REFUSED),
+        (_envelope({"content": PERSIAN}, "aborted"), "aborted", ErrorCode.VISION_UNAVAILABLE),
+        (_envelope({"content": PERSIAN}, "insufficient_system_resource"),
+         "insufficient_system_resource", ErrorCode.VISION_UNAVAILABLE),
+    ],
+)  # fmt: skip
+def test_unusable_responses_keep_their_classification(
+    body: bytes, reason: str, code: ErrorCode
+) -> None:
+    with pytest.raises(VisionError) as info:
+        vc.parse_response(body)
+    assert info.value.code is code
+    assert _shape(body).reason == reason
+
+
+def test_unknown_finish_reason_with_text_is_accepted_and_reported_as_other() -> None:
+    body = _envelope({"content": PERSIAN}, "something_new")
+    assert vc.parse_response(body)[0].text == PERSIAN
+    assert _shape(body).finish_reason == "other"
+
+
+def test_shape_log_never_contains_content_or_reasoning(
+    capsys: pytest.CaptureFixture[str], valid_env: Path
+) -> None:
+    from image_inspector.config import load_settings
+    from image_inspector.logging_setup import configure_logging
+
+    configure_logging(load_settings())
+    secret_answer = "شماره کارت 6037991234567890"
+    secret_reasoning = "REASONING-SECRET-123"
+    with pytest.raises(VisionError):
+        vc.parse_response(
+            _envelope({"content": "", "reasoning_content": secret_reasoning}, "length")
+        )
+    vc.parse_response(_envelope({"content": secret_answer, "refusal": None}))
+    err = capsys.readouterr().err
+    lines = [line for line in err.splitlines() if '"event":"vision_response_shape"' in line]
+    assert len(lines) == 2
+    assert '"reason":"reasoning_only"' in lines[0]
+    assert '"finish_reason":"length"' in lines[0]
+    assert '"content_type":"string"' in lines[1]
+    for leaked in (secret_answer, "6037991234567890", secret_reasoning, "deepseek-flash"):
+        assert leaked not in err
 
 
 # ------------------------------------------------------------------ rendering

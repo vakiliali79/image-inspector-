@@ -118,7 +118,7 @@ def global_stats(
 
 RECEIVING: Final[str] = "📥 در حال دریافت تصویر…"
 PROCESSING: Final[str] = "⏳ در حال پردازش…"
-ANALYSING: Final[str] = "🔎 در حال تحلیل تصویر با DeepSeek… (ممکن است کمی طول بکشد)"
+ANALYSING: Final[str] = "🔎 در حال تحلیل تصویر با پردازشگر تصویر… (ممکن است کمی طول بکشد)"
 PHOTO_HINT: Final[str] = (
     f"💡 این تصویر به{Z}صورت عکس فشرده ارسال شد. برای نتیجهٔ بهتر، آن را به{Z}صورت فایل بفرستید."
 )

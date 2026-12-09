@@ -321,6 +321,8 @@ async def test_photo_end_to_end_with_status_feedback(make_harness: Factory) -> N
     assert texts[1] == fa.RECEIVING
     assert texts[2] == fa.PROCESSING
     assert texts[3] == fa.ANALYSING
+    assert "پردازشگر تصویر" in texts[3]
+    assert "DeepSeek" not in texts[3]  # the processing message names no provider
     assert texts[4].startswith("<b>🧾")
     assert "private caption text" not in "".join(texts)
     assert h.runner.inputs == [data]  # the largest photo size was downloaded
