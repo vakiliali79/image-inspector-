@@ -157,6 +157,9 @@ class Settings(BaseSettings):
     ocr_norm_percent: bool = True
     ocr_norm_yeh_kaf: bool = False
     ocr_norm_strip_marks: bool = True
+    # Image quality analysis (Phase 4, docs/phases/PHASE_4.md). Runs in the OCR worker after
+    # recognition; needs OCR_ENABLED. Assessment only: it never blocks or approves anything.
+    quality_enabled: bool = True
 
     @field_validator("allowed_user_ids", "admin_user_ids", mode="before")
     @classmethod
@@ -259,6 +262,7 @@ class Settings(BaseSettings):
             "n3_percent": self.ocr_norm_percent,
             "n4_yeh_kaf": self.ocr_norm_yeh_kaf,
             "n5_strip_marks": self.ocr_norm_strip_marks,
+            "quality_enabled": self.quality_enabled,
         }
 
     @property
@@ -291,6 +295,7 @@ class Settings(BaseSettings):
             "worker_max_jobs": self.worker_max_jobs,
             "worker_rss_limit_mb": self.worker_rss_limit_mb,
             "ocr_enabled": self.ocr_enabled,
+            "quality_enabled": self.quality_enabled and self.ocr_enabled,
             "ocr_target_line_height": self.ocr_target_line_height,
             # Counts only: raw Telegram IDs are never logged.
             "allowed_user_count": len(self.allowed_user_ids),

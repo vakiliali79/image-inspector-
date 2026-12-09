@@ -46,6 +46,7 @@ from image_inspector.logging_setup import (
     log_event,
 )
 from image_inspector.ocr.result import OcrResult
+from image_inspector.quality.result import QualityResult
 from image_inspector.security.pseudonym import Pseudonymizer
 from image_inspector.security.tempfiles import TempStorage
 from image_inspector.storage.db import AsyncDatabase, EventStatus, UserSettings
@@ -95,6 +96,16 @@ declare_event(
     text_detected=BoolField(),
     truncated=BoolField(),
     ocr_ms=IntField(0, 3_600_000),
+)
+# Phase 4: quality counts, the highest severity and timing (quality/result.py limits).
+declare_event(
+    "quality_finished",
+    status=EnumField({"ok", "failed"}),
+    issues=IntField(0, 32),
+    detected=IntField(0, 32),
+    possible=IntField(0, 32),
+    max_severity=EnumField({"none", "low", "medium", "high", "critical"}),
+    quality_ms=IntField(0, 3_600_000),
 )
 
 
@@ -397,7 +408,7 @@ def _result_texts(outcome: JobOutcome) -> list[str]:
         frame_count=meta.frame_count,
     )
     if outcome.ocr is not None:
-        return fa.ocr_result(outcome.ocr, facts)
+        return fa.ocr_result(outcome.ocr, facts, outcome.quality)
     return [fa.result(facts)]
 
 
@@ -472,6 +483,8 @@ async def process_image(
             await _record(ctx, user_key, "ok", None, outcome.duration_ms or _ms(started))
             if outcome.ocr is not None:
                 _log_ocr(outcome.ocr)
+            if outcome.quality is not None:
+                _log_quality(outcome.quality)
             first, *rest = _result_texts(outcome)
             await _edit(status, message, first)
             for text in rest:
@@ -507,6 +520,21 @@ def _log_ocr(ocr: OcrResult) -> None:
         text_detected=ocr.text_detected,
         truncated=ocr.truncated,
         ocr_ms=ocr.duration_ms,
+    )
+
+
+def _log_quality(quality: QualityResult) -> None:
+    """Counts, the highest severity and timing only: no boxes, metrics or content."""
+    log_event(
+        logger,
+        logging.INFO,
+        "quality_finished",
+        status=quality.status,
+        issues=len(quality.issues),
+        detected=sum(1 for i in quality.issues if i.status == "detected"),
+        possible=sum(1 for i in quality.issues if i.status == "possible"),
+        max_severity=quality.max_severity or "none",
+        quality_ms=quality.duration_ms,
     )
 
 

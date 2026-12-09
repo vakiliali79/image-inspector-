@@ -4,16 +4,21 @@ A self-hosted Telegram bot that inspects images locally (no paid AI APIs). It
 extracts Persian and English text, flags unreadable regions, detects image
 quality problems and returns a Persian report with ASCII digits.
 
-**Status:** Phase 3 (Persian and English OCR) implemented; the owner's decisions are
-recorded and one accuracy criterion (exact text, 9/12) remains outstanding. Phase 4 has
-not started.
+**Status:** Phase 4 (image quality analysis) implemented on synthetic evidence and
+awaiting owner review; Phase 3 (Persian and English OCR) is closed with one accuracy
+criterion (exact text, 9/12) outstanding. Phase 5 has not started.
 The bot answers `/start`, `/help`, `/settings` and `/stats` in Persian. It accepts photos
 and image files, validates them, and processes them in isolated, killable worker
 processes, which run **local OCR** (Tesseract 5.3.4 with Persian and English models,
 CPU only, no network): it returns basic image facts and the extracted text with ASCII
 digits, marking low-confidence words with «(?)» and unreadable parts as «[ناخوانا]».
-The reply is an interim plain-text format. **No quality analysis, classification or
-report engine yet** (Phases 4–6). Details, benchmark, test results and limitations:
+It also checks image quality locally (blur, exposure, contrast, resolution and text
+size, rotation, skew, glare, cut-off text or page edges, JPEG compression) and lists each
+problem with severity, a heuristic confidence, where it is, and what to do, separating
+detected problems from uncertain indications. Quality analysis only assesses the image:
+it never approves or records anything. The reply is an interim plain-text format. **No
+classification or report engine yet** (Phases 5–6). Details:
+[docs/phases/PHASE_4.md](docs/phases/PHASE_4.md),
 [docs/phases/PHASE_3.md](docs/phases/PHASE_3.md); earlier phases:
 [PHASE_2.md](docs/phases/PHASE_2.md), [PHASE_1.md](docs/phases/PHASE_1.md).
 

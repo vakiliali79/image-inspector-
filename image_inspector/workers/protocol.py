@@ -15,6 +15,7 @@ from typing import Any, Final, Literal
 
 from image_inspector.errors import ErrorCode
 from image_inspector.ocr.result import OcrResult, OcrResultError
+from image_inspector.quality.result import QualityResult, QualityResultError
 
 # Phase 3: a RESULT carries the OCR result (text, boxes, confidences). Its own limits
 # (ocr/result.py: 400 lines, 20000 characters, 400 unreadable regions) keep a legal
@@ -107,6 +108,8 @@ class Result:
     job_id: str
     metadata: ImageMetadata
     ocr: OcrResult | None = None  # None when OCR is disabled (stub pipeline)
+    # Phase 4: image quality assessment; None when disabled (QUALITY_ENABLED) or stub.
+    quality: QualityResult | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,13 +163,14 @@ def encode_worker_message(msg: WorkerMessage) -> bytes:
     match msg:
         case Ready(worker_id):
             return _dump({"type": "READY", "worker_id": worker_id})
-        case Result(job_id, metadata, ocr):
+        case Result(job_id, metadata, ocr, quality):
             return _dump(
                 {
                     "type": "RESULT",
                     "job_id": job_id,
                     "metadata": metadata.to_json(),
                     "ocr": None if ocr is None else ocr.to_json(),
+                    "quality": None if quality is None else quality.to_json(),
                 }
             )
         case Error(job_id, code):
@@ -182,14 +186,17 @@ def decode_worker_message(data: bytes) -> WorkerMessage:
         if type(worker_id) is not str or not _WORKER_ID_RE.fullmatch(worker_id):
             raise ProtocolError("invalid worker id")
         return Ready(worker_id)
-    if kind == "RESULT" and set(obj) == {"type", "job_id", "metadata", "ocr"}:
-        ocr = None
-        if obj["ocr"] is not None:
-            try:
+    if kind == "RESULT" and set(obj) == {"type", "job_id", "metadata", "ocr", "quality"}:
+        ocr = quality = None
+        try:
+            if obj["ocr"] is not None:
                 ocr = OcrResult.from_json(obj["ocr"])
-            except OcrResultError:
-                raise ProtocolError("invalid result") from None
-        return Result(_job_id(obj["job_id"]), ImageMetadata.from_json(obj["metadata"]), ocr)
+            if obj["quality"] is not None:
+                quality = QualityResult.from_json(obj["quality"])
+        except (OcrResultError, QualityResultError):
+            raise ProtocolError("invalid result") from None
+        metadata = ImageMetadata.from_json(obj["metadata"])
+        return Result(_job_id(obj["job_id"]), metadata, ocr, quality)
     if kind == "ERROR" and set(obj) == {"type", "job_id", "code"}:
         code = obj["code"]
         try:

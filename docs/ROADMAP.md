@@ -52,7 +52,7 @@ Scope:
 
 ## Phase 3 — Persian and English OCR (size: L) — implemented; owner decisions recorded 2026-12-08
 
-Implementation notes, benchmark, owner decisions and limitations: `docs/phases/PHASE_3.md`. Outstanding: the exact-text accuracy criterion (9/12). Not done from the scope below: basic table detection (could-have). Phase 4 starts only on the owner's explicit approval.
+Implementation notes, benchmark, owner decisions and limitations: `docs/phases/PHASE_3.md`. Outstanding: the exact-text accuracy criterion (9/12). Not done from the scope below: basic table detection (could-have).
 
 Scope:
 - Build the labelled synthetic + small real benchmark set (Persian, English, mixed; clean and degraded).
@@ -64,7 +64,9 @@ Scope:
 - Confidence tiers, low-confidence and unreadable region identification.
 - Model files pinned with checksums, fetched in the Docker build stage.
 
-## Phase 4 — Image quality analysis (size: M)
+## Phase 4 — Image quality analysis (size: M) — implemented; awaiting owner review
+
+Implementation notes, schema, synthetic benchmark, limitations and deferred checks: `docs/phases/PHASE_4.md`. Pure Pillow (TD-04 revised). Not done from the scope below: the checks deferred in PHASE_4.md §2.3. Phase 5 starts only on the owner's explicit approval.
 
 Scope:
 - All checks in ARCHITECTURE §7 as pure functions returning `QualityIssue`.

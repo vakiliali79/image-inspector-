@@ -54,10 +54,11 @@ The final engine, models and any two-engine combination strategy are chosen from
 
 **Persian handwriting**: assumed weak for all free CPU options (risk R-03). Best effort only, always low confidence.
 
-## TD-04 Image processing: OpenCV (headless) + NumPy + Pillow — Proposed (licences to verify)
+## TD-04 Image processing: Pillow only (Phase 4) — Implemented; OpenCV/NumPy not added
 
-- `opencv-python-headless` (believed Apache-2.0 for 4.5+): no GUI dependencies. NumPy (believed BSD-3). Pillow (believed MIT-CMU/HPND) for safe decoding, EXIF and format detection.
-- scikit-image (believed BSD-3) only if OpenCV is insufficient for a metric.
+- **Phase 4 deviation from the original proposal** (OpenCV headless + NumPy + Pillow): the quality checks are implemented with **Pillow 13.0.0 (already pinned) and the standard library only**, like `ocr/segment.py`. Every metric maps onto Pillow C operations (filters, channel arithmetic, statistics, histograms, resizing); runtime on a 12 MP image is within the 1.5 s target (PHASE_4.md §5). Reasons: no new native code in the worker, no extra licence review or wheel size, no new attack surface on decoded pixels.
+- Methods differ from the OpenCV-based plan in ARCHITECTURE §7 where noted there (re-blur ratio instead of Laplacian variance; local-contrast ink mask and projection profile instead of Hough lines).
+- Revisit (with owner approval and a licence check: `opencv-python-headless` believed Apache-2.0 for 4.5+, NumPy believed BSD-3) only if a deferred metric (motion blur, noise, perspective, uneven illumination) is taken up and cannot be done reliably with Pillow.
 
 ## TD-05 Classification — Proposed: rules always; ML optional, only after checkpoint verification
 

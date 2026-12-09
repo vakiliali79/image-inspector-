@@ -656,3 +656,34 @@ async def test_metadata_reply_when_ocr_disabled(make_harness: Factory) -> None:
     final = h.session.texts()[-1]
     assert final.startswith("✅ تصویر دریافت و بررسی اولیه شد.")
     assert "استخراج متن غیرفعال است" in final
+
+
+# ------------------------------------------------------------------ Phase 4: quality report
+
+
+async def test_quality_report_sent_and_logged_as_counts_only(
+    make_harness: Factory, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from image_inspector.quality.result import CHECKS, QualityCheck, QualityIssue, QualityResult
+
+    h = await _h(make_harness)
+    configure_logging(h.ctx.settings)
+    checks = tuple(QualityCheck(c, "possible" if c == "glare" else "ok") for c in CHECKS)
+    glare = QualityIssue(
+        "glare", "possible", "high", 0.5, "glare_text", "glare", ((3, 4, 30, 40),), {"area": 0.1}
+    )
+    quality = QualityResult(1, "ok", 40, 80, checks, (glare,), 17)
+    ocr = make_result([[("محرمانه", 0.95)]])
+    h.runner.outcome = JobOutcome("ok", metadata=META, duration_ms=12, ocr=ocr, quality=quality)
+    h.session.files["d"] = images.make_image("PNG")
+    await h.feed(message_update(document=("d", "image/png", None, "x.png")))
+    final = h.session.texts()[-1]
+    assert "احتمال بازتاب نور" in final
+    assert "قطعی نیست" in final
+    err = capsys.readouterr().err
+    line = next(x for x in err.splitlines() if '"event":"quality_finished"' in x)
+    for fragment in ('"issues":1', '"detected":0', '"possible":1', '"max_severity":"high"',
+                     '"quality_ms":17', '"status":"ok"'):  # fmt: skip
+        assert fragment in line
+    assert "glare" not in line
+    assert "0.1" not in line

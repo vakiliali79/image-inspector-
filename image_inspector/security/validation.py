@@ -28,6 +28,8 @@ from image_inspector.errors import ErrorCode, ImageRejectedError
 if TYPE_CHECKING:
     from PIL import Image
 
+    from image_inspector.quality.jpeg import JpegQuality
+
 ImageFormat = Literal["JPEG", "PNG", "WEBP", "BMP", "TIFF"]
 ALLOWED_FORMATS: Final[frozenset[str]] = frozenset({"JPEG", "PNG", "WEBP", "BMP", "TIFF"})
 SNIFF_BYTES: Final[int] = 16
@@ -69,6 +71,8 @@ class SanitizedImage:
     exif_orientation: int  # 1 (none) .. 8; 0 when absent
     had_metadata: bool
     frame_count: int
+    # Estimated IJG quality of a JPEG's luminance table (Phase 4); None for other formats.
+    jpeg: "JpegQuality | None" = None
 
 
 def decode_and_sanitize(path: Path, *, max_pixels: int, min_side: int) -> SanitizedImage:
@@ -102,6 +106,7 @@ def decode_and_sanitize(path: Path, *, max_pixels: int, min_side: int) -> Saniti
                 exif = opened.getexif()
                 orientation = int(exif.get(_EXIF_ORIENTATION, 0) or 0)
                 had_metadata = bool(exif) or bool(opened.info)
+                jpeg = _jpeg_quality(opened) if fmt == "JPEG" else None
                 opened.load()
                 oriented = ImageOps.exif_transpose(opened)
                 rgb = _to_rgb(oriented)
@@ -124,7 +129,18 @@ def decode_and_sanitize(path: Path, *, max_pixels: int, min_side: int) -> Saniti
         exif_orientation=orientation if 1 <= orientation <= 8 else 0,
         had_metadata=had_metadata,
         frame_count=frame_count,
+        jpeg=jpeg,
     )
+
+
+def _jpeg_quality(opened: "Image.Image") -> "JpegQuality | None":
+    """Quality estimate from the quantisation tables; only numbers leave the file."""
+    from image_inspector.quality.jpeg import estimate
+
+    tables = getattr(opened, "quantization", None)
+    if not isinstance(tables, dict):
+        return None
+    return estimate(tables)
 
 
 def _to_rgb(image: "Image.Image") -> "Image.Image":

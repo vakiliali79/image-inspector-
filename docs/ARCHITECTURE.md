@@ -60,7 +60,7 @@ Why processes rather than threads: native OCR/CV code cannot be interrupted from
 | 2 | Decode and sanitise (worker) | bytes → RGB `ndarray` | Pillow decode, check `MAX_IMAGE_PIXELS`, `exif_transpose`, drop metadata, first frame only, convert to RGB (alpha flattened on white). Decoding happens in the worker, so a decoder crash cannot take down the bot. |
 | 3 | Working copies | → `orig_meta`, `work_img` | Keep original dimensions for the resolution metrics. Downscale to the OCR working size. |
 | 4 | Orientation | → rotated image + angle | Phase 3: Tesseract OSD (`osd.traineddata`), 0/90/180/270, plus deskew within ±6° in the line segmenter. |
-| 5 | Quality analysis | image → `[QualityIssue]`, `metrics{}` | Global metrics first. Region metrics (glare blobs, edge crops) after OCR boxes are known. |
+| 5 | Quality analysis | image + OCR result → `QualityResult` | Phase 4: runs in the worker **after** OCR (stage 6) on the same decoded image, so region checks can use OCR boxes, line heights and the OSD orientation. Schema v1 (PHASE_4.md §3). A failure gives `status: failed`, never a job error. |
 | 6 | OCR | image → `[TextLine]` with `text_raw`, box, confidence | Phase 3: own line segmentation, then recognition per line (Tesseract, in-process via ctypes, no temp files). Script detection per line (Persian/Latin/mixed/digits). Result: `OcrResult` schema v1 (PHASE_3.md §4). |
 | 7 | Layout | lines → blocks, reading order | Geometric ordering of lines, blocks and segments. No character reordering (§6.3). |
 | 8 | Unreadable regions | det boxes + rec conf → `[Region]` | Boxes detected but recognised with very low confidence or empty text. |
@@ -253,7 +253,9 @@ Configurable thresholds (`OCR_CONFIDENT_THRESHOLD`, `OCR_UNREADABLE_THRESHOLD`),
 
 ## 7. Quality analysis design (metric → method)
 
-| Check | Method (OpenCV/NumPy) | Output nature |
+Phase 4 implementation (Pillow only, TD-04): see the table at the end of this section and PHASE_4.md. The table below is the original plan.
+
+| Check | Method (OpenCV/NumPy, original plan) | Output nature |
 |---|---|---|
 | Blur | Variance of Laplacian plus Tenengrad, normalised by image size. Also computed on text regions when OCR boxes exist. | Estimate |
 | Motion blur | FFT spectrum anisotropy / directional gradient energy ratio | Estimate, lower confidence |
@@ -270,6 +272,23 @@ Configurable thresholds (`OCR_CONFIDENT_THRESHOLD`, `OCR_UNREADABLE_THRESHOLD`),
 | Uneven illumination | Large-kernel background estimate (morphological / Gaussian), variance across tiles | Estimate |
 
 Thresholds live in a single configuration file with references. They are calibrated in Phase 7 on the test set.
+
+**As implemented in Phase 4** (`image_inspector/quality/`, thresholds in `quality/thresholds.py`):
+
+| Check | Method | Not applicable when |
+|---|---|---|
+| Content (blank) | p99 − p1 on a 128 px copy (sensor noise averages out) | — |
+| Blur | Re-blur ratio (Crété-Roffet et al. 2007) on the whole image and on the OCR text region rescaled to ~32 px line height | blank |
+| Exposure | Luminance mean and p1/p99; overexposure needs clipped highlights | blank (a dark blank frame is also underexposed) |
+| Contrast | p99 − p1 spread; not reported again when exposure already explains it | blank |
+| Resolution | Exact short side; median OCR line height | — |
+| Rotation | Tesseract OSD from the OCR stage | no OCR, no text, OSD unsure |
+| Skew | Projection-profile search ±20° on a local-contrast ink mask, inside the page if one is visible | blank, no text, not text-like |
+| Glare | Saturated low-saturation blobs (HSV) on a cell grid, compared with the page background; regions | blank, not text-like, background near white |
+| Cropping | OCR words at an edge with ink cut by the edge; page region (light page on darker surround) running off a side; regions | blank, not text-like |
+| JPEG quality | IJG quality from the luminance quantisation table, read during decoding | not JPEG |
+
+Deferred (PHASE_4.md §2.3): motion blur, noise, perspective, uneven illumination, 8×8 blockiness.
 
 ## 8. Classification design
 

@@ -235,6 +235,7 @@ def test_startup_schema_mirrors_settings_constraints() -> None:
         "worker_rss_limit_mb",
         "ocr_enabled",
         "ocr_target_line_height",
+        "quality_enabled",
     }
     derived = {"allowed_user_count", "admin_user_count", "access_mode"}
     assert set(schema) == public | derived | {"version"}

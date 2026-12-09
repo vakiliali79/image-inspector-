@@ -108,6 +108,7 @@ See [`docs/phases/PHASE_3.md`](phases/PHASE_3.md) for the engine, models, measur
 | `OCR_NORM_PERCENT` | boolean | `true` | N3: `٪` (U+066A) → `%` in `text_norm`. Owner-approved default. |
 | `OCR_NORM_YEH_KAF` | boolean | `false` | N4: `ي` (U+064A) → `ی`, `ك` (U+0643) → `ک` in `text_norm`. Off by owner decision: genuine Arabic text must not be silently converted. |
 | `OCR_NORM_STRIP_MARKS` | boolean | `true` | N5: remove LRM/RLM/ALM marks the engine inserts, in `text_norm` only; `text_raw` is never modified. Owner-approved default. |
+| `QUALITY_ENABLED` | boolean | `true` | Phase 4 image quality analysis (blur, exposure, contrast, resolution, rotation, skew, glare, cropping, JPEG quality) in the OCR worker after recognition. Needs `OCR_ENABLED=true`; with OCR disabled no quality analysis runs. Assessment only: it never blocks, approves or creates anything. Thresholds are code constants (`quality/thresholds.py`), not settings (docs/phases/PHASE_4.md §4). |
 
 ## Invalid combinations (rejected at startup)
 

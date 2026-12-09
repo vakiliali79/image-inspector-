@@ -20,6 +20,7 @@
 
 import asyncio
 import contextlib
+import dataclasses
 import enum
 import logging
 import os
@@ -39,6 +40,7 @@ from image_inspector.errors import ErrorCode, WorkerError
 from image_inspector.log_fields import BoolField, EnumField, IntField
 from image_inspector.logging_setup import declare_event, log_event
 from image_inspector.ocr.result import OcrResult
+from image_inspector.quality.result import QualityResult
 from image_inspector.security.tempfiles import TempStorage
 from image_inspector.workers import protocol
 from image_inspector.workers.procutil import ProcessInspector, kill_group
@@ -99,6 +101,7 @@ class JobOutcome:
     error_code: ErrorCode | None = None
     duration_ms: int = 0
     ocr: OcrResult | None = None
+    quality: QualityResult | None = None
 
 
 class SlotState(enum.Enum):
@@ -293,9 +296,7 @@ class WorkerSupervisor:
 
     def _finish(self, outcome: JobOutcome, started: float) -> JobOutcome:
         duration = max(0, int((self._clock() - started) * 1000))
-        final = JobOutcome(
-            outcome.status, outcome.metadata, outcome.error_code, duration, outcome.ocr
-        )
+        final = dataclasses.replace(outcome, duration_ms=duration)
         log_event(logger, logging.INFO, "job_finished", status=final.status, duration_ms=duration)
         return final
 
@@ -396,7 +397,7 @@ class WorkerSupervisor:
             self._begin_terminate(worker, "protocol")
             return
         if isinstance(msg, protocol.Result):
-            outcome = JobOutcome("ok", metadata=msg.metadata, ocr=msg.ocr)
+            outcome = JobOutcome("ok", metadata=msg.metadata, ocr=msg.ocr, quality=msg.quality)
         else:
             outcome = JobOutcome("rejected", error_code=msg.code)
         worker.job = None

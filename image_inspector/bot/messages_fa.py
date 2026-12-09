@@ -14,6 +14,7 @@ from image_inspector.errors import ErrorCode
 
 if TYPE_CHECKING:
     from image_inspector.ocr.result import OcrLine, OcrResult
+    from image_inspector.quality.result import QualityResult
 
 Z: Final[str] = chr(0x200C)  # zero-width non-joiner (never literal in source)
 
@@ -26,8 +27,8 @@ def welcome() -> str:
         "من «بازرس تصویر» هستم. "
         f"تصویر سند، رسید یا صفحه{Z}ای را برایم بفرستید تا آن را بررسی کنم.\n\n"
         f"📎 برای بهترین نتیجه، تصویر را «به{Z}صورت فایل» بفرستید، نه به{Z}صورت عکس فشرده.\n\n"
-        f"در این نسخه فقط دریافت، اعتبارسنجی و بررسی اولیهٔ تصویر انجام می{Z}شود. "
-        f"استخراج متن، تحلیل کیفیت و تشخیص نوع سند در نسخه{Z}های بعدی اضافه می{Z}شود.\n\n"
+        f"متن فارسی و انگلیسی تصویر استخراج و کیفیت تصویر بررسی می{Z}شود. "
+        f"تشخیص نوع سند در نسخه{Z}های بعدی اضافه می{Z}شود.\n\n"
         "راهنما: /help   تنظیمات: /settings   آمار: /stats"
     )
 
@@ -157,7 +158,8 @@ def result(facts: list[str]) -> str:
     """Reply when OCR is disabled (``OCR_ENABLED=false``): image facts only."""
     lines = ["✅ تصویر دریافت و بررسی اولیه شد.", *facts, ""]
     lines.append(
-        f"ℹ️ استخراج متن غیرفعال است. تحلیل کیفیت و تشخیص نوع سند در نسخه{Z}های بعدی اضافه می{Z}شود."
+        f"ℹ️ استخراج متن غیرفعال است و تحلیل کیفیت هم اجرا نمی{Z}شود. "
+        f"تشخیص نوع سند در نسخه{Z}های بعدی اضافه می{Z}شود."
     )
     return "\n".join(lines)
 
@@ -195,8 +197,14 @@ def _display_line(line: "OcrLine") -> str:
     return " ".join(parts)
 
 
-def ocr_result(ocr: "OcrResult", facts: list[str]) -> list[str]:
-    """The OCR reply, split into messages of at most ``MESSAGE_LIMIT`` characters."""
+def ocr_result(
+    ocr: "OcrResult", facts: list[str], quality: "QualityResult | None" = None
+) -> list[str]:
+    """The OCR reply with the quality report, split into messages of at most
+    ``MESSAGE_LIMIT`` characters. The quality report comes first: it tells the user
+    whether to retake the photo before they read the text."""
+    from image_inspector.bot.quality_fa import quality_section
+
     head: list[str] = []
     not_recognised = sum(1 for u in ocr.unreadable if u.reason == "not_recognised")
     if ocr.text_detected:
@@ -224,9 +232,9 @@ def ocr_result(ocr: "OcrResult", facts: list[str]) -> list[str]:
     if ocr.truncated:
         head.append(f"• متن بیش از حد طولانی بود و فقط بخشی از آن نمایش داده می{Z}شود.")
     head.append("")
-    head.append(
-        f"ℹ️ تحلیل کیفیت و تشخیص نوع سند هنوز فعال نیست و در نسخه{Z}های بعدی اضافه می{Z}شود."
-    )
+    head.extend(quality_section(quality))
+    head.append("")
+    head.append(f"ℹ️ تشخیص نوع سند هنوز فعال نیست و در نسخه{Z}های بعدی اضافه می{Z}شود.")
     if not ocr.text_detected:
         return ["\n".join(head)]
 
