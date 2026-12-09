@@ -122,9 +122,9 @@ Scope:
 
 Approved: D2 (architecture), D5 (hosting deferred), D6, Q1–Q12, and the capabilities added on
 2026-12-09 (export, concurrent processing, manual editing, cost and usage controls, duplicate
-prevention and reliability, the engineering and Mini App quality requirements). Pending: the
-detailed design of D1, D3, D4, D7, the revised order D8 and decisions D9–D16
-(CATEGORIZATION_PLAN §24).
+prevention and reliability, the engineering and Mini App quality requirements), the phase
+order D8 and decisions D9–D16 (CATEGORIZATION_PLAN §24). D1, D3, D4 and D7 are the design
+baseline. Pending: the closure step and the owner's approval to start P7.
 
 | Phase | Name | Size |
 |---|---|---|
@@ -161,7 +161,7 @@ Scope:
 
 ## Dependency map
 
-Current plan (revision 4, 2026-12-09; P3–P6 retired or superseded by the DeepSeek migration):
+Current plan (approved 2026-12-09; P3–P6 retired or superseded by the DeepSeek migration):
 
 ```
 C closure ─► P7 storage ─► P8 queue+limits ─► P9 pass 2 ─► P10 editing ─► P11 API ─► P12 export ─► P13 Mini App UI ─► P14 hardening ─► P15 deploy

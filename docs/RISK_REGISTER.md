@@ -59,20 +59,20 @@ These apply once the corresponding phase is implemented. Details and mitigations
 | ID | Risk | Main mitigation | Phase |
 |---|---|---|---|
 | R-31 | Breach of stored financial data and images (database, blobs or backups copied). | Envelope encryption with AAD, master key outside the data volume and backups, encrypted backups, least-privilege processes, no public URLs. | 7, 11 |
-| R-32 | Loss of the master key makes all history unreadable. | One offline copy, key-custody record, rotation and restore drills. | 7, 14 |
+| R-32 | Loss of the KMS account or its current key versions makes all history unreadable. | KMS durability guarantees, owner's KMS account recovery, KMS-side protection of current versions, alerts on unexpected destruction, restore drills. | 7, 14, 15 |
 | R-33 | Cross-user access (IDOR) through the API or exports. | Composite foreign keys, scoped repository layer, random IDs, 404 for foreign IDs, IDOR suites. | 7, 11, 12, 14 |
 | R-34 | Pass 2 or a user edit silently changes financial values. | Prompt rules, deterministic checks, immutable pass 1, AI version 1 kept permanently, AI and user values shown separately. | 9, 10 |
 | R-35 | Labels, reviews or exports taken as proof (for example "incoming transfer", "reviewed"). | Descriptive wording, disclaimers, no operational routes or services, allow-list tests. | 9–13 |
 | R-36 | Cost growth from two passes and retries; storage growth from originals. | Per-pass and per-attempt usage, limits and ceilings, quotas, measurement in P14. | 7, 8, 9, 14 |
 | R-37 | Attack surface of the public HTTPS endpoint. | `initData` validation, sessions, rate limits, strict CSP, reverse proxy, one authorised port. | 11, 15 |
-| R-38 | Purged data persists in rotating backups or as physical residue (SSD wear-levelling, snapshots). | Cryptographic erasure, not overwriting: backup sets deleted and verified within 7 days; residue undecryptable at master-key retirement; no application or admin path reads backups (CP §8.0). | 7 |
+| R-38 | Purged data persists in rotating backups or as physical residue (SSD wear-levelling, snapshots). | Cryptographic erasure, not overwriting: backup sets deleted and verified within 7 days; residue undecryptable within 7 days through destruction of epoch-key versions in the external KMS, independent of master-key rotation; no application or admin path reads backups (CP §8.0). | 7 |
 | R-39 | A restore resurrects permanently deleted content. | Deletion ledger kept outside the database, in two locations and in every backup; applied by the restore tool and at every start; fail closed without it; tested. | 7 |
 | R-40 | Stored original metadata (GPS, device) leaks. | Metadata exists only inside the encrypted original; never extracted, logged or served; derivatives stripped; scan tests. | 7, 10 |
 | R-41 | The vendored Telegram WebApp script is outdated or tampered with. | Pinned SHA-256 test; documented source, licence, review; monthly update check. | 11 |
-| R-42 | Retired master-key copies survive on host storage, so residue of deleted data stays decryptable. | External key custody option (D10); custody record and attestation; residual risk documented (CP §8.0). | 7, 15 |
+| R-42 | The KMS does not destroy a key version as requested, or a KMS outage delays epoch rolls, so residue of deleted data stays decryptable longer than 7 days. | Independent KMS chosen against documented requirements; daily verification of version destruction; outage alerts; G1 and G2 unaffected (CP §8.0). | 7, 15 |
 | R-43 | Deletion ledger lost, truncated or tampered with. | MAC chain, head recorded in the database, two locations plus a copy per backup, fail closed (CP §8.2). | 7 |
-| R-44 | Exported files leak after download (outside our control). | Explicit warnings, masked identifiers by default, originals only on explicit selection, optional passphrase (D12). | 12 |
-| R-45 | Export download token leaked or replayed. | 10-minute single-use tokens bound to the account, never logged, `no-store`. | 12 |
+| R-44 | Exported files leak after download (outside our control). | Explicit warnings, masked identifiers by default, cleaned images by default, originals only after a metadata warning and confirmation. | 12 |
+| R-45 | Export download link leaked or replayed. | Single-use links valid for 10 minutes bound to the account, never logged, `no-store`. | 12 |
 | R-46 | One user or a burst overloads the VPS or the provider. | Fair queue, per-user and global limits, back-pressure, circuit breaker, load tests. | 8, 14 |
 | R-47 | Duplicate provider charges from redelivered updates, retries or timeouts. | Idempotency keys, duplicate-image prompt, no automatic retry after a read timeout, per-attempt usage. | 8 |
 | R-48 | A crash or queue failure corrupts or loses completed results. | Single-transaction persistence, immutability triggers, start-up recovery, crash tests. | 8 |

@@ -1,6 +1,6 @@
 # Image Inspector — Architecture Plan: Secure History, Two-Pass Correction, Categorization, Review, Export and Mini App
 
-Status: **planning document, revision 4 (2026-12-09).**
+Status: **planning document, revision 5 (2026-12-09).**
 
 - Branch: `ccr-e53f2e54-nn9xuh`.
 - Revision 1 was commit `74f3aa8`; revision 2 was `6f1ecdb`. Revision 3 records the owner's
@@ -11,6 +11,9 @@ Status: **planning document, revision 4 (2026-12-09).**
   requirements, the Mini App quality requirements, and a **security correction** of the
   deletion lifecycle (§8.0: cryptographic erasure is the guarantee; physical overwriting is
   not). Contradictions found with revision 3 are listed in §25, not silently changed.
+- Revision 5 applies the owner's decisions D8–D16 (§24): external KMS with daily epoch keys so
+  that permanent deletion never waits for master-key rotation, local and off-site backups,
+  the approved limits, duplicate reuse, cancellation, and export rules.
 
 **Where each policy is defined (one authoritative place each):**
 
@@ -66,8 +69,8 @@ Contents:
 21. Manual editing and review
 22. Data export
 23. Image-processor abstraction
-24. Owner decisions added in revision 4
-25. Contradictions found in revision 3 and how they are resolved
+24. Owner decisions D8–D16
+25. Contradictions found in earlier revisions and how they are resolved
 
 ---
 
@@ -92,14 +95,14 @@ Contents:
 
 | ID | Decision | Status |
 |---|---|---|
-| D1 | One additional request per image (pass 2) for correction, structuring, classification and quality assessment. The report has two separate sections: the original extraction, then «نتیجه بازبینی و اصلاح هوشمند» at the end. | **Direction set by the owner; Q1, Q3 and Q4 approved.** Remaining detailed design §3–§4: *proposed, pending approval.* |
+| D1 | One additional request per image (pass 2) for correction, structuring, classification and quality assessment. The report has two separate sections: the original extraction, then «نتیجه بازبینی و اصلاح هوشمند» at the end. | **Design baseline** (applied on the owner's instruction of 2026-12-09 to use the established recommendations; confirmed per phase at approval). |
 | D2 | Encrypted, private, per-user storage of original images, raw text, corrected text and structured records. Access only through authorised backend endpoints. | **APPROVED (architecture only)**, with Q2, Q5 and Q6 approved. Implementation design §7–§8: proposed, pending phase approval. |
-| D3 | The Mini App is defined from scratch: iOS-style glassmorphism, Persian RTL, mobile first. | **Specification §12: proposed, pending approval.** |
-| D4 | Authentication with Telegram WebApp `initData`, validated on the backend, mapped to the existing `user_key`, with per-user authorization on every endpoint. | **Proposed, pending approval** (§11). Session limits (Q10) and admin scope (Q11) approved. |
+| D3 | The Mini App is defined from scratch: iOS-style glassmorphism, Persian RTL, mobile first. | **Design baseline** (applied on the owner's instruction of 2026-12-09 to use the established recommendations; confirmed per phase at approval). |
+| D4 | Authentication with Telegram WebApp `initData`, validated on the backend, mapped to the existing `user_key`, with per-user authorization on every endpoint. | **Design baseline** (applied on the owner's instruction of 2026-12-09 to use the established recommendations; confirmed per phase at approval). |
 | D5 | Public HTTPS hosting is required for the Mini App, but **no VPS, port, DNS or TLS change now**. | **Approved as deferred to the deployment phase (now P15).** Hosting design: proposed (§14.3). |
 | D6 | Active history is kept until deleted; Recently Deleted for 30 days, then permanent purge; delete-all stays immediate. | **Approved by the owner**, with Q5 (7-day backup window) and Q8 (aggregates) approved. Exact lifecycle §8. |
-| D7 | Lightweight stack: `aiohttp.web` (already present), hand-written SQL migrations, the `cryptography` library, a vanilla ES-module frontend without a build step. | **Proposed, pending approval** (§14). The pinned Telegram script copy (Q7) is approved with documentation conditions. |
-| D8 | Phase order (revised in revision 4): closure, P7 storage, P8 queue and cost controls, P9 pass 2 and categories, P10 editing and review, P11 API, P12 export, P13 frontend, P14 integration and hardening, P15 deployment. | **Proposed, pending approval** (see `DELIVERY_PLAN.md`). The numbers become final only after the reconciliation in §15.0. |
+| D7 | Lightweight stack: `aiohttp.web` (already present), hand-written SQL migrations, the `cryptography` library, a vanilla ES-module frontend without a build step. | **Design baseline** (applied on the owner's instruction of 2026-12-09 to use the established recommendations; confirmed per phase at approval). |
+| D8 | Phase order: closure, P7 storage, P8 queue and cost controls, P9 pass 2 and categories, P10 editing and review, P11 API, P12 export, P13 frontend, P14 integration and hardening, P15 deployment. | **APPROVED 2026-12-09** (`DELIVERY_PLAN.md`). The closure step precedes P7. |
 
 ## 3. Processing pipeline and the two-section report (D1)
 
@@ -389,12 +392,14 @@ EXIF. It exists only inside the encrypted original blob.
 
   | Key | Protects | Stored | Wrapped by | Destroyed |
   |---|---|---|---|---|
-  | **Master key (KEK)**, `DATA_ENCRYPTION_KEY`, with a `key_id` (epoch) | every per-user key, the ledger MAC key, every backup-set key | secret file on the host, **outside the data volume and outside every backup set**; one offline copy held by the owner | — | at master-key retirement (§8.4): removed from the host, offline copy destroyed, attested |
-  | **Per-user key** | that user's per-image keys and per-export keys | `key_store` table | master key | at delete-all; replaced by a new key at every master-key rotation |
-  | **Per-image key** | that image's blobs (original, prepared, thumbnail), pass-1 and pass-2 texts, structured fields and field versions, content-bearing audit values | `key_store` table | per-user key | at the image's permanent purge |
-  | **Per-export key** | one temporary export file while it waits for download | `exports` table | per-user key | when the export expires, is downloaded the allowed number of times, or its data is deleted |
-  | **Backup-set key** | one backup set (database copy, blobs, ledger copy) | in the backup set's header | master key in force when the backup was made | when the backup set is deleted (≤ 7 days); unrecoverable for stray copies at master-key retirement |
-  | **Ledger MAC key** | integrity of the deletion ledger (§8.2) | ledger header | master key | never while the ledger exists; re-wrapped at rotation |
+  | **Master key** | the epoch keys | inside an **independent external KMS** (§7.3); non-exportable; never on the VPS, never in a backup | — | one **key version per daily epoch**; each version is destroyed in the KMS when the backup set of its epoch expires (≤ 7 days, §8.4). The key object itself is replaced every 30 days. |
+  | **Epoch key** (random, one per day) | the per-user keys, the ledger MAC key and the backup-set key of that epoch | wrapped copy in the `epoch_keys` table and in that epoch's backup set; plaintext only in process memory (never swapped, never logged) | master-key version of the epoch | unusable everywhere once its master-key version is destroyed |
+  | **Per-user key** | that user's per-image and per-export keys | `key_store` table | epoch key | a **new generation at every daily epoch roll**; the user's row is deleted at delete-all (G1) |
+  | **Per-image key** | that image's blobs (original, prepared, thumbnail), pass-1 and pass-2 texts, structured fields and field versions, content-bearing audit values | `key_store` table | current per-user key generation | row deleted at permanent purge (G1); any leftover copy is undecryptable once the epoch versions it was wrapped under are destroyed (G3, ≤ 7 days) |
+  | **Per-export key** | one temporary export file while it waits for download | `exports` table | current per-user key generation | when the export link is used or expires (10 minutes), or its data is deleted |
+  | **Backup-set key** | one backup set (database copy, blobs, ledger copy) | in the backup set's header | epoch key of the set's epoch | the set is deleted at ≤ 7 days (G2); copies anywhere become undecryptable when the epoch's master-key version is destroyed (G3) |
+  | **Ledger MAC key** | integrity of the deletion ledger (§8.2) | ledger header | current epoch key (re-wrapped at every roll) | never while the ledger exists |
+  | **KMS access credential** | permission for this service to use (not export) its master key | host secret, least privilege, restricted by KMS policy to the VPS | — | revoked on compromise or decommissioning |
 
 - **Associated data (AAD)** binds each ciphertext to the internal account ID, `image_id`, table, column and row ID. A ciphertext copied to another row or another user fails to decrypt.
 - **Nonces** are 96-bit random; a fresh one is used for every encryption.
@@ -412,20 +417,60 @@ EXIF. It exists only inside the encrypted original blob.
 
 ### 7.3 Key management
 
-- **Secrets.** `DATA_ENCRYPTION_KEY` is separate from `BOT_TOKEN`, `PSEUDONYM_KEY` and `DEEPSEEK_API_KEY`; equality is rejected at startup. It is never logged; it is registered with the log scrubber.
-- **Key backups.**
-  - Per-user, per-image and per-export keys are never exported or backed up individually. They exist only wrapped, inside the database and inside database backups.
-  - The master key is never placed in a backup set. Its only copies are the host secret file and **one offline copy** kept by the owner (for disaster recovery). During a rotation the previous master key is also kept until it is retired.
-  - Every master-key copy is listed in a key-custody record in `OPERATIONS.md` (location, created, retired, destroyed, by whom). The record contains no key material.
-- **Rotation** (scheduled, interval decision D9; and immediately on suspected compromise):
-  1. A new master key with a new `key_id` is provisioned by the owner; the offline copy is replaced.
-  2. An offline tool generates **new per-user keys**, re-wraps every surviving per-image and per-export key under them, wraps the new per-user keys under the new master key, re-wraps the ledger MAC key, and deletes the old per-user key rows, in one transaction.
-  3. New backups use the new master key. Backup sets made under the old master key keep it until they expire (≤ 7 days).
-  4. **Retirement:** when the last backup set under the old master key has been deleted, the old key is removed from the host and its offline copy is destroyed; the custody record is updated and the owner attests the destruction.
-  - Re-keying the per-user keys matters: without it, a surviving user's key could unwrap leftover copies of that user's deleted image keys.
-- **Loss.** Losing every copy of the current master key makes all stored images and records **permanently unreadable**. That is why one offline copy exists.
-- **`PSEUDONYM_KEY`.** Rotating it would unlink users from their stored history, so rotation becomes an emergency-only operation with a documented re-keying procedure.
-- **Honest limit.** Someone with root on the VPS **and** the current master key can read live (not deleted) data. The design protects every application and admin path, copies of the data volume or backups without the master key, and — after retirement — residual bytes of deleted data (§8.4). It is not a defence against a fully compromised host.
+- **External KMS (production requirement).** The master key lives in an independent key
+  management service, not on the VPS and not in a plain secret file. The KMS must:
+  - keep keys **non-exportable** and support **versioned keys with destruction of individual
+    versions**, with any provider-imposed pending period of at most 24 hours;
+  - be operated by a party independent of the VPS hosting provider;
+  - provide durability guarantees, an audit log of key use, and access policies that
+    restrict the service's credential to wrap/unwrap and version management from the VPS;
+  - be reachable over TLS from the VPS (one allowed outbound host).
+  The service talks to it through a small `KeyManager` adapter. A software emulator of the
+  adapter exists **only** for development and tests; the production profile refuses to start
+  with it. The concrete KMS is selected against these requirements in P15 and recorded in
+  `OPERATIONS.md`; P7 builds and tests the adapter interface with the emulator.
+- **Daily epoch roll** (immediately before each daily backup, and before every other backup
+  such as the pre-migration backup):
+  1. create a new master-key version in the KMS and a new random epoch key, wrapped by it;
+  2. generate a **new per-user key generation** for every user, re-wrap every surviving
+     per-image and per-export key under it, wrap the new per-user keys under the new epoch
+     key, re-wrap the ledger MAC key, and delete the previous generation's rows — in one
+     transaction;
+  3. only then take the backup, so each backup set belongs to exactly one epoch.
+  Re-keying the per-user keys every epoch is what makes deletion independent of master-key
+  rotation: a leftover copy of a deleted image key is wrapped by a per-user key generation
+  whose only path to plaintext runs through a master-key version that is destroyed within
+  7 days.
+- **Version destruction:** the master-key version of epoch *e* is scheduled for destruction
+  so that it is destroyed no later than the expiry of epoch *e*'s backup set (7 days after the
+  epoch began). If the KMS imposes a pending period, that set cannot be restored during it
+  (the 7-day retention is a maximum, not a minimum).
+- **30-day master-key rotation:** every 30 days a new master-key object replaces the old one
+  for new epochs (credential and cryptographic hygiene). The old object is deleted after its
+  last version has been destroyed. **No deletion guarantee waits for this rotation.**
+- **Key backups.** No offline or exported copy of the master key exists (it would defeat
+  version destruction). Disaster recovery after the loss of the VPS uses the KMS from a new
+  server with a newly issued credential (§8.5). Per-user, per-image, per-export and epoch keys
+  exist only wrapped, inside the database and its backups.
+- **Secrets.** The KMS credential and `PSEUDONYM_KEY`, `BOT_TOKEN`, `DEEPSEEK_API_KEY` are
+  separate; equality is rejected at startup; none is ever logged (log scrubber).
+- **Loss.** Losing the KMS account or its current key versions makes all stored history
+  **permanently unreadable**. Mitigations: the KMS's durability guarantees, the owner's account
+  recovery set up with the KMS, KMS-side protection against destroying the current versions,
+  and alerts on any unexpected version destruction.
+- **KMS unavailable.** Unwrapped epoch and per-user keys are held only in memory while the
+  services run, so a running service keeps working. At start-up without the KMS, stored
+  content cannot be decrypted: the bot answers with a Persian maintenance message and stores
+  nothing new until the KMS is back. A missed epoch roll postpones the backup and raises an
+  alert; it can delay G3 (a version cannot be destroyed while live data still depends on
+  it) but never G1 or G2.
+- **`PSEUDONYM_KEY`.** Rotating it would unlink users from their stored history, so rotation
+  becomes an emergency-only operation with a documented re-keying procedure.
+- **Honest limit.** Someone controlling the running host can use the service's KMS access and
+  read live data, and residue of data deleted within the current 7-day window. The design
+  protects every application and admin path, copies of the disk or backups, and — after
+  version destruction — all residue of deleted data. It is not a defence against a fully
+  compromised running host.
 
 ### 7.4 Access
 
@@ -472,14 +517,26 @@ Deleted, 30-day expiry, or delete-all):
 |---|---|---|---|
 | G1 — inaccessible | at **T** (before the request returns, or before the purge job reports success) | No application path (bot, Mini App, API, export) and no normal administrative path can read the content. Its key row, rows and blobs are deleted; the ledger entry exists. | Tests (§8.7); content-free `purge` event. |
 | G2 — out of backups | **≤ T + 7 days** (approved Q5) | Every backup set that contained the content is deleted from every backup location, together with the backup-set key in its header. | Daily backup-inventory verifier (§8.5); tests. |
-| G3 — cryptographically unrecoverable residue | at the **retirement of the master key** in force at T (§8.4), ≤ T + rotation interval (D9) + 7 days | Any residual bytes (free pages, SSD blocks, snapshots, a stray backup copy) are undecryptable, because every key that could unwrap them has been destroyed. | Retirement checks and owner attestation (§8.4). |
+| G3 — cryptographically unrecoverable residue | **≤ T + 7 days**, independent of the 30-day master-key rotation | Any residual bytes (free pages, SSD blocks, snapshots, a stray backup copy) are undecryptable: the deleted key's last wrapping chain ends at the master-key version of the epoch in force at T, and that version is destroyed in the external KMS when that epoch's backup set expires (§7.3, §8.4). | KMS version-destruction records checked daily by the backup verifier (§8.5); tests with the KMS emulator (§8.7). |
 
-**Residual risk (documented, not hidden).** G3 assumes the retired master key's own copies are
-gone. The on-host copy is a file on the same kind of storage, so its destruction cannot be
-proven physically either. A stronger G3 needs key custody outside the VPS storage (an
-external KMS or HSM, or a key entered at start-up and held only in memory); that is owner
-decision D10. The approved user-facing promise is unchanged: inaccessible immediately,
-removed from backups within 7 days.
+**Why G3 ≤ T + 7 days holds.** Each epoch starts with a roll and its single backup set is taken
+right after the roll, i.e. *before* any deletion in that epoch. That set expires at most 7
+days after the epoch began, so at most 7 days after T, and the epoch's master-key version is
+destroyed then. Earlier epochs' versions are destroyed earlier. Because the per-user keys are
+regenerated at every roll, no surviving key can unwrap a leftover copy of a deleted image key.
+
+**Conditions this guarantee depends on (documented, not hidden):**
+- the external KMS really destroys a key version when asked, within its documented pending
+  period (≤ 24 hours, §7.3); this is trust in the KMS operator, which is independent of the
+  VPS provider;
+- epoch rolls keep happening: a KMS outage longer than the backup window delays G3 (not G1
+  or G2) and raises an alert;
+- copies outside this system are not covered: files a user exported and downloaded, images
+  and messages kept in the user's Telegram chat history, and data held by the external image
+  processor under its own retention terms.
+
+The approved user-facing promise is unchanged: inaccessible immediately, removed from backups
+within 7 days.
 
 ### 8.1 States
 
@@ -506,7 +563,7 @@ purged content back.
   (sequence and MAC) in the database. A ledger that is *behind* the head recorded in a
   database it is applied to has been truncated or rolled back.
 - **Locations.** Append-only file `ledger.db`, kept **outside** the main database, written
-  with fsync to the data volume **and** to a second location on separate storage (D11);
+  with fsync to the data volume **and** to the local backup volume (separate storage, §8.5);
   a copy is added to every backup set.
 - **Retention.** Entries are kept for **14 days** (longer than the 7-day backup window); a
   pruned prefix is replaced by a checkpoint entry that keeps the chain verifiable.
@@ -550,28 +607,35 @@ Per-user daily aggregates survive single-image purges (§8.8) and are removed by
 | Key | Event | Effect |
 |---|---|---|
 | Per-image key | Soft delete; restore within 30 days | No change. |
-| Per-image key | Permanent purge | Ledger entry first, then the key row is deleted (G1). Residue unrecoverable at G3. |
-| Per-user key | Delete-all | Ledger entry first, then deleted with all user rows (G1). |
-| Per-user key | Master-key rotation | Replaced by a new key; surviving image and export keys re-wrapped; old row deleted. |
-| Per-export key | Export expires, is downloaded the allowed number of times, or its data is deleted | Key row and file deleted. |
-| Backup-set key | Backup set deleted at expiry (≤ 7 days) | Deleted with the set (G2). Stray copies become unreadable at the retirement of the master key that wraps it (G3). |
-| Master key | Rotation (interval D9) | New key provisioned; re-wrap as in §7.3. |
-| Master key | Retirement (when no backup set under it remains, ≤ 7 days after rotation) | Removed from the host; offline copy destroyed; custody record updated; owner attests. A start-up check refuses to run if a retired `key_id` is still configured. |
+| Per-image key | Permanent purge | Ledger entry first, then the key row is deleted (G1). Leftover copies undecryptable ≤ 7 days (G3). |
+| Per-image key | Daily epoch roll | Re-wrapped under the user's new key generation; the previous wrapped row is deleted. |
+| Per-user key | Daily epoch roll | New generation; previous generation's rows deleted; previous generation unusable once its epoch version is destroyed. |
+| Per-user key | Delete-all | Ledger entry first, then deleted with all user rows (G1); leftover copies undecryptable ≤ 7 days (G3). |
+| Per-export key | Link used once, or 10 minutes passed, or its data deleted | Key row and file deleted. |
+| Epoch key | Created at the roll | Wrapped by a new master-key version; plaintext only in memory. |
+| Epoch key | Its backup set expires (≤ 7 days) | Its master-key version is destroyed in the KMS; every wrapped copy of the epoch key, and everything under it, becomes undecryptable. |
+| Backup-set key | Set deleted at expiry (≤ 7 days) | Deleted with the set (G2); stray copies undecryptable at the same moment through the epoch version destruction (G3). |
+| Master key | Every 30 days | New key object for new epochs; old object deleted after its last version is destroyed. No deletion guarantee depends on this. |
 
 ### 8.5 Backups and their expiry
 
 - **What is backed up.** A compact database copy made with `VACUUM INTO` (which leaves out
   free pages, so purged rows are not carried along), the live `blobs/` files and a ledger
-  copy. The set is encrypted with its backup-set key, whose wrapped copy is in the set header
-  (so a set can be restored after the loss of the server with the offline master key).
-- **Rotation.** Daily; 7 sets kept; a set older than 7 days is deleted from **every** backup
-  location (location decision D11).
-- **Inventory and verification.** Each set is recorded in a backup inventory (ID, created,
-  master `key_id`, location, expires). A daily verifier lists every backup location and
-  compares it with the inventory:
-  - a set older than 7 days that still exists is deleted and a content-free alert is raised;
-  - a set present but missing from the inventory is treated as a stray copy and reported;
-  - the verifier also confirms that no retired master `key_id` is still configured.
+  copy. The set is encrypted with its backup-set key, wrapped by the epoch key, which is
+  wrapped by that epoch's master-key version in the KMS. After the loss of the VPS, a set can
+  be restored on a new server with a newly issued KMS credential.
+- **Locations (approved):** a **local** backup volume on the VPS, separate from the data
+  volume, and an **encrypted off-site** copy of the same set. Both hold the same sets and
+  follow the same maximum **7-day** retention.
+- **Schedule.** Daily, each preceded by an epoch roll (§7.3); 7 sets kept; a set older than 7
+  days is deleted from **both** locations.
+- **Inventory and verification.** Each set is recorded in a backup inventory (ID, epoch,
+  created, locations, expires). A daily verifier:
+  - lists both locations; a set older than 7 days that still exists is deleted and a
+    content-free alert is raised;
+  - reports a set present but missing from the inventory as a stray copy;
+  - checks in the KMS that the master-key version of every expired epoch is destroyed (or
+    scheduled within the allowed pending period); anything else raises an alert.
 - **Restore** happens only through the restore tool and its staging area (§8.6).
 - **No access outside restore.** No bot command, API route or admin tool opens a backup.
 
@@ -580,9 +644,8 @@ Timeline for a deletion at time **T**:
 | Time | Live application | Backups | Residue |
 |---|---|---|---|
 | T | Content, its key and rows are gone (G1). | Sets made before T still hold the ciphertext and wrapped keys; readable only through the restore tool, which purges the item again first. | Possible ciphertext residue on disk. |
-| ≤ T + 7 days | — | Last set containing the item deleted with its backup-set key (G2). | — |
+| ≤ T + 7 days | — | Last set containing the item deleted from both locations (G2). | Master-key version of the epoch in force at T destroyed in the KMS: residue and any stray copy undecryptable (G3). |
 | T + 14 days | Ledger entry pruned (replaced by a checkpoint). | — | — |
-| next master-key rotation + ≤ 7 days | — | — | Master key in force at T retired and destroyed: residue undecryptable (G3). |
 
 ### 8.6 Restore staging and start-up replay
 
@@ -590,8 +653,10 @@ Restore (by the owner, documented in `OPERATIONS.md`):
 
 1. The bot and API are stopped or in maintenance mode (they answer only with a Persian
    maintenance message; no user data is served).
-2. The tool verifies the set's integrity (GCM tags) and decrypts it into a **staging
-   directory** on tmpfs or an encrypted staging volume, never into the live data path.
+2. The tool unwraps the set's key through the KMS (a set whose epoch version has been
+   destroyed cannot be restored — by design), verifies its integrity (GCM tags) and decrypts
+   it into a **staging directory** on tmpfs or an encrypted staging volume, never into the
+   live data path. Restored data is immediately re-keyed by an epoch roll.
 3. It loads every available ledger copy (live, second location, all backup sets), verifies
    the chains and merges the valid entries (§8.2). Missing or unusable ledger → stop.
 4. It applies every tombstone to the staging data: keys first, then rows, then blobs.
@@ -613,11 +678,17 @@ On **every** start, before serving anything, the bot repeats steps 3–5 against
 - Missing ledger → restore refused and start-up refused; a ledger with a broken chain is
   ignored; a truncated ledger (behind the recorded head) → fail closed; a forged entry is
   rejected.
-- A set older than 7 days is deleted by rotation and reported by the verifier if it
-  reappears; a set kept aside cannot be decrypted once its master key is removed from the
-  configuration (simulated retirement).
-- Rotation: per-user keys are replaced; a leftover wrapped image key of a deleted image can
-  no longer be unwrapped with any current key; start-up refuses a retired `key_id`.
+- A set older than 7 days is deleted from both locations and reported by the verifier if it
+  reappears; a set kept aside cannot be decrypted once its epoch version is destroyed (KMS
+  emulator).
+- Epoch roll: per-user key generations replaced; the copy of the database file taken before
+  a purge (simulating SSD or snapshot residue) cannot yield the deleted image key once the
+  epoch version is destroyed — with or without the current keys; version destruction is
+  scheduled at the set's expiry and verified; a 30-day master-key rotation changes nothing in
+  these results.
+- KMS unavailable: running services continue; start-up shows the maintenance message and
+  stores nothing; a missed roll postpones the backup and alerts; the production profile
+  refuses the KMS emulator.
 - Content markers are never found in plaintext in the database, WAL, blobs, backups,
   exports at rest, or logs (plaintext is never written; this does not depend on overwriting).
 
@@ -680,13 +751,14 @@ The row records:
 | Table | Key columns and purpose |
 |---|---|
 | `users` | `user_key` PK, `account_id` (random, used in AAD and in the deletion ledger), `created_at`, `deletion_state`. The raw Telegram ID is never stored. |
-| `key_store` | `scope` (`user` or `image`), `owner_id`, `wrapped_key`, `wrapping_key_id`, `created_at`. Deleting a row gives G1; cryptographic erasure of residue follows at master-key retirement (§8.0, §8.4). |
+| `key_store` | `scope` (`user` or `image`), `owner_id`, `wrapped_key`, `wrapping_key_id`, `created_at`. Deleting a row gives G1; cryptographic erasure of residue follows within 7 days through epoch-version destruction (§8.0, §8.4). |
 | `field_versions` | `field_id`, `version`, encrypted `value`, `source` (`ai_pass2`, `validation`, `user`), `actor`, `created_at`, `supersedes_version`, `restores_version`. Append-only (§21). |
 | `exports` | `id`, `user_key`, `created_at`, `filters_json` (no content), `parts`, `status`, `item_count`, `size`, wrapped per-export key, file ID, `expires_at`, `downloads_left`. File and key deleted at expiry (§22). |
 | `queue_state` | Persisted scheduler state: last processed Telegram `update_id`, circuit-breaker state (§19). |
 | `job_sources` | Unique keyed hash of (chat ID, message ID) per job, for idempotency (§19.5). |
 | `ledger_head` | Last applied deletion-ledger sequence and MAC (§8.2). |
-| Backup inventory (outside the database, beside the backups) | Set ID, created, master `key_id`, location, expiry (§8.5). |
+| `epoch_keys` | Epoch ID, master-key version reference, wrapped epoch key, created; old rows deleted at each roll (§7.3). |
+| Backup inventory (outside the database, beside the backups) | Set ID, epoch, created, locations, expiry (§8.5). |
 | `images` | `id`, `user_key`, `received_at`, `source` (photo or document), format, width, height, byte sizes, `content_hmac` (keyed, for duplicate hints), `wrapped_image_key`, blob IDs (original, prepared, thumb), `deleted_at`, `purge_after`. |
 | `processing_jobs` | `id`, `image_id`, `stage` (§19.1), `queued_at`, `started_at`, `finished_at`, `status` (§5.5), `technical_reason`, pass-1 and pass-2 states, `cancel_requested`. One image may have several jobs (re-analysis). |
 | `extraction_texts` | `job_id` PK, encrypted `raw_text` (pass 1, byte-exact), `received_at`. An immutability trigger rejects `UPDATE`. |
@@ -809,7 +881,7 @@ A bottom tab bar (iOS style), right to left:
 7. **Delete all my data.** A double confirmation, then an immediate permanent deletion (§8).
 8. **Processing queue.** Every image with its own stage (§19.1), queue position and progress; cancel for queued jobs (and «توقف پس از مرحلهٔ جاری» for in-flight jobs, §19.4); interrupted jobs with an explicit «تلاش دوباره» that states it may cost again.
 9. **Usage and cost.** Per request, per image, per day and per month: input, output and total tokens and estimated USD cost, pass 1 and pass 2 separately, unknown shown as «نامشخص»; remaining limits and warnings (§20).
-10. **Export center.** Build an export (§22) from filters or the current selection, choose parts and formats, see the sensitive-data warning and the "outside our control after download" notice; export history with status, expiry countdown and download.
+10. **Export center.** Build an export (§22) from filters or the current selection, choose parts and formats (cleaned images by default; exact originals only after the metadata warning and confirmation), see the sensitive-data warning and the "outside our control after download" notice; export history with status, expiry countdown and download.
 11. **Storage and account settings.** Quota used and available; report preferences; limits in force; links to privacy, retention and deletion controls (Recently Deleted, delete-all) with the backup and aggregate-retention disclosures.
 12. **Record details and manual review** are part of screens 3 and 4: field-level editing with version history, AI and user values side by side, undo and restore (§21).
 
@@ -835,7 +907,7 @@ Every user-facing reference to the provider is «پردازشگر تصویر». 
 | `POST {subject}/marks` | Review marks: reviewed, incorrect, uncertain, unreadable. |
 | `GET jobs?state`, `POST jobs/{id}/cancel`, `POST jobs/{id}/retry` | Processing queue (§19). |
 | `GET usage?range`, `GET limits` | Usage, cost and limits (§9, §20). |
-| `POST exports`, `GET exports`, `GET exports/{id}`, `POST exports/{id}/cancel`, `GET exports/download/{token}` | Export (§22); the download route is the only one authenticated by a short-lived token instead of the session. |
+| `POST exports`, `GET exports`, `GET exports/{id}`, `POST exports/{id}/cancel`, `GET exports/download/{token}` | Export (§22); the download route is the only one authenticated by a single-use, 10-minute token instead of the session. |
 | `GET me/storage`, `GET/POST me/settings` | Quota and settings. |
 
 There is no endpoint that creates, posts, settles, confirms or approves any financial operation. A test enumerates all routes against this allow-list.
@@ -867,7 +939,7 @@ UI wording is descriptive («درج‌شده در تصویر», «تأییدنش
 
 ## 14. Technology choices (D7) and hosting prerequisites (D5)
 
-### 14.1 Backend: `aiohttp.web` in a separate process (proposed)
+### 14.1 Backend: `aiohttp.web` in a separate process (design baseline)
 
 - `aiohttp` is **already a pinned dependency** (Apache-2.0); there is no new web framework. It is a mature async server, the same stack as the bot.
 - **Separation:**
@@ -880,7 +952,7 @@ UI wording is descriptive («درج‌شده در تصویر», «تأییدنش
 - **Migrations.** Hand-written numbered SQL files plus a small runner, with no ORM and no Alembic or SQLAlchemy dependency: the schema is explicit and reviewable, and its tests are what enforces isolation.
 - **Cryptography.** The `cryptography` package (Apache-2.0 or BSD-3-Clause, with a binary wheel); one new runtime dependency, justified because home-made cryptography is not acceptable.
 
-### 14.2 Frontend: vanilla ES modules, no build step (proposed)
+### 14.2 Frontend: vanilla ES modules, no build step (design baseline)
 
 - Plain HTML, CSS and JavaScript ES modules, typed with JSDoc and served as static files by the API process, with a strict CSP and no runtime CDN, analytics or third-party font.
 - **Why:** no Node toolchain in a Python repository, no framework lock-in, a small and auditable footprint.
@@ -898,8 +970,8 @@ UI wording is descriptive («درج‌شده در تصویر», «تأییدنش
 - A domain name and DNS record, a TLS certificate (for example ACME), and a reverse proxy (Caddy, Apache-2.0, or nginx, BSD-2-Clause) terminating HTTPS and forwarding only `/api/v1` and the static app to the API container.
 - One inbound HTTPS port opened on the VPS firewall.
 - The Mini App URL registered with BotFather (menu button or `web_app` button).
-- `DATA_ENCRYPTION_KEY` and the backup key provisioned, and the offline key copy made.
-- The backup job and restore test, monitoring, disk capacity for images (estimate in P14), per-user quotas (Q6), the backup locations and second deletion-ledger location (D11), the key-custody record (§7.3), host swap disabled or encrypted (§7.2), and separate development, test and production configurations (different bot tokens, keys and data directories; production refuses test keys).
+- The external KMS selected against §7.3, its master key created, the service's least-privilege credential provisioned, and its outbound host allowed.
+- The backup job and restore test, monitoring, disk capacity for images (estimate in P14), per-user quotas (Q6), the local backup volume and the off-site backup target (§8.5), the KMS account recovery set up by the owner (§7.3), host swap disabled or encrypted (§7.2), and separate development, test and production configurations (different bot tokens, keys and data directories; production refuses test keys).
 - **Every VPS change needs separate, explicit authorisation from the owner.** Unrelated services (including the separate Pacman VPS) are never touched.
 
 ## 15. Phase plan (moved)
@@ -918,7 +990,7 @@ implements it is accepted. Until then, the current text stays in force and is an
 
 | Existing safeguard | Conflict | Exact change (effective when) |
 |---|---|---|
-| **NFR-SEC-01**: original images and OCR text are not stored permanently. | D2 stores them. | Replace with: "Original images, extracted and corrected text and structured records are stored only encrypted at rest (AES-256-GCM, envelope keys), isolated per user, accessible only through authorised backend endpoints, retained until deletion, kept in Recently Deleted for 30 days and then permanently purged; delete-all is immediate; deletion relies on cryptographic erasure (key destruction), not physical overwriting: purged data is inaccessible to every application and administrative path at once, removed from backups within 7 days, and its residue becomes undecryptable at master-key retirement; restores apply the deletion ledger (CATEGORIZATION_PLAN §8). The exact original image (with embedded metadata) is kept encrypted and never shown; only metadata-stripped derivatives are displayed. Temporary job files are still deleted after each job." (Phase 7) |
+| **NFR-SEC-01**: original images and OCR text are not stored permanently. | D2 stores them. | Replace with: "Original images, extracted and corrected text and structured records are stored only encrypted at rest (AES-256-GCM, envelope keys), isolated per user, accessible only through authorised backend endpoints, retained until deletion, kept in Recently Deleted for 30 days and then permanently purged; delete-all is immediate; deletion relies on cryptographic erasure (key destruction), not physical overwriting: purged data is inaccessible to every application and administrative path at once, removed from backups within 7 days, and its residue becomes undecryptable within 7 days through destruction of the epoch key version in the external KMS; restores apply the deletion ledger (CATEGORIZATION_PLAN §8). The exact original image (with embedded metadata) is kept encrypted and never shown; only metadata-stripped derivatives are displayed. Temporary job files are still deleted after each job." (Phase 7) |
 | **ARCHITECTURE §5.2** "pseudonymous, non-content", the "Never stored" list, and `tests/test_storage.py` forbidding content columns. | Content tables are added. | §5.2 is split into non-content tables (rules unchanged, test kept) and encrypted content tables (new rules, new encryption and isolation tests). The never-stored list keeps: raw Telegram IDs, usernames and names from Telegram profiles, captions and message text, filenames, `file_id`s, **plaintext** content, and EXIF or metadata **outside** the encrypted original blob (never extracted into columns, logs or responses). (Phase 7) |
 | **FR-BOT-03 / FR-ADM-04**: delete my data removes settings, counters and events. | Scope must include all content. | Extend to images, blobs, texts, records, field versions, audit events, exports, queued jobs, usage, keys and the user row; still immediate (§8.1). (P7; extended as each phase adds data) |
 | **FR-BOT-13**: one active job per user at a time; **FR-BOT-08** queue position. | Concurrency becomes configurable. | Per-user concurrency limit with default 1, fair global queue, per-image status (§19). (P8) |
@@ -955,8 +1027,8 @@ Risks R-31 to R-50 for this plan are defined only in [`../RISK_REGISTER.md`](../
 | Q11 | Admins see only global, non-identifying aggregate statistics, never user content. | §7.4, §11 |
 | Q12 | Phase 6 is recorded as superseded by the DeepSeek migration; final acceptance depends on the owner's documented real Telegram test. | `DELIVERY_PLAN.md` closure step, `ROADMAP.md`, `PHASE_6.md`, `DEEPSEEK_MIGRATION.md` §8 |
 
-Still pending the owner's approval: the remaining detailed design of D1, D3, D4, D7, the
-revised phase order D8, decisions D9–D16 (§24), and approval to start Phase 7.
+D8–D16 were approved on 2026-12-09 (§24). Still required: the owner's approval to start
+Phase 7, after the closure step.
 
 ## 19. Processing queue, concurrency and reliability (approved capability B and E; phase P8)
 
@@ -988,7 +1060,7 @@ only IDs in memory, never image bytes or Telegram `file_id`s.
 ### 19.2 Concurrency and fairness
 
 - **Separate limits**, all configurable by environment variable without code changes
-  (defaults are proposals, D13):
+  (initial defaults approved 2026-12-09):
   - worker (decode) concurrency: `WORKER_COUNT` (exists today, default 1);
   - global provider-request concurrency: default 2;
   - per-user concurrent jobs: default 1 (consistent with today's FR-BOT-13);
@@ -1005,10 +1077,10 @@ only IDs in memory, never image bytes or Telegram `file_id`s.
 
 | Failure | Retried? |
 |---|---|
-| Connection error before the request was sent | Yes, up to 3 attempts, exponential backoff with jitter. |
-| HTTP 429 | Yes, honouring `Retry-After`; up to 3 attempts; a global cool-down pauses all provider requests when 429s repeat (circuit breaker). |
-| HTTP 5xx, `insufficient_system_resource`, `aborted` | Yes, up to 3 attempts with backoff; circuit breaker after repeated failures. |
-| Read timeout after the request was sent | **No automatic retry** (proposed, D13): the provider may have processed and billed it. The job ends `failed` (`api_timeout`), usage `unknown`; the user may retry explicitly, and is told that this may cost again. |
+| Connection error before the request was sent | Yes, up to **3 retries** (approved default; configurable), exponential backoff with jitter. |
+| HTTP 429 | Yes, honouring `Retry-After`; up to 3 retries; a global cool-down pauses all provider requests when 429s repeat (circuit breaker). |
+| HTTP 5xx, `insufficient_system_resource`, `aborted` | Yes, up to 3 retries with backoff; circuit breaker after repeated failures. |
+| Read timeout after the request was sent | **Not eligible for automatic retry**: the provider may have processed and billed it. The job ends `failed` (`api_timeout`), usage `unknown`; the user may retry explicitly, and is told that this may cost again. |
 | 400, 401, 402, 403, content filter, refusal, validation failures, quota or limit refusals, authorization failures | **Never retried.** |
 
 Every attempt is a separate `token_usage` row (attempt number, outcome, usage or unknown), so
@@ -1017,11 +1089,13 @@ retries are never hidden. Total time per pass is bounded by a configurable deadl
 ### 19.4 Cancellation
 
 - **Queued** (not yet sent): cancelled immediately; no provider request; no cost.
-- **Pass 1 or pass 2 in flight:** a sent request cannot be recalled. The cancellation is
-  recorded; the in-flight request is allowed to finish so that its usage can be recorded and
-  its cost shown; **no further request** (no pass 2, no retry) is started. A completed pass-1
-  result is stored and shown marked «لغوشده پس از استخراج اولیه» so that the user can see
-  what was paid for and delete it (proposed, D15).
+- **Pass 1 or pass 2 in flight (approved):** a sent request cannot be recalled, and the
+  system **never assumes the provider stopped processing or billing**. The cancellation is
+  recorded; the service keeps waiting for the response up to the normal deadline; the
+  eventual result and its usage and estimated cost are recorded and displayed, marked
+  «لغوشده — نتیجهٔ درخواستِ در جریان» so the user sees what was paid for and can delete it.
+  If no response arrives, usage and cost are shown as unknown («نامشخص»), never as zero.
+  **No subsequent stage is started** (no pass 2, no retry).
 - **Persisting / completed:** cannot be cancelled; the user deletes instead.
 
 ### 19.5 Idempotency and duplicates
@@ -1032,12 +1106,17 @@ retries are never hidden. Total time per pass is bounded by a configurable deadl
 - **Upload retries** of the same Telegram message map to the same source key.
 - **Concurrent duplicates:** the unique constraint is checked in the same transaction that
   creates the job, so two simultaneous deliveries create one job.
-- **Duplicate-image policy** (proposed, D14): an image is identified per user by a keyed
-  content hash of the original bytes (`content_hmac`, already planned in `images`).
+- **Duplicate-image policy (approved):** an image is identified per user by a keyed content
+  hash of the original bytes (`content_hmac`, already planned in `images`).
   - Same message delivered again → the same job (never charged twice).
-  - A **different** message with identical bytes → a legitimate separate submission, but
-    the user is first shown «این تصویر قبلاً تحلیل شده است» with two buttons: show the
-    existing result (no request, no cost) or analyse again (charged, explicit).
+  - A different message with identical bytes, while the user has an **active** (not deleted)
+    result for it → the existing result is **reused and shown with no provider request and
+    no charge**, with the note «این تصویر قبلاً تحلیل شده است». A «تحلیل دوباره» button
+    starts a re-analysis only on that explicit action (charged, stated on the button).
+  - Identical bytes while the first job is still running → the second upload waits for and
+    reuses that job's result.
+  - An image whose earlier result is in Recently Deleted or purged is processed as a new
+    submission (reuse never revives deleted data).
   - The hash is per-user keyed, so identical images of different users are not linkable.
 - Provider-side idempotency keys are not known to exist for this API (to be verified in P8);
   duplicate charges after a read timeout are therefore prevented by the no-retry rule above.
@@ -1060,10 +1139,11 @@ user per day, and globally (§9). Missing usage is `unknown`, never zero.
 
 ## 20. Cost and usage controls (approved capability D; phase P8, extended in P9)
 
-Authoritative definition of limits and ceilings. All values are configurable; defaults are
-owner decision D13.
+Authoritative definition of limits and ceilings. All values are configurable by environment
+variable; the initial defaults were approved on 2026-12-09 (concurrency and queue defaults are
+in §19.2, retries in §19.3).
 
-| Control | Scope | Default (proposed) | On reaching it |
+| Control | Scope | Initial default | On reaching it |
 |---|---|---|---|
 | Images per day | per user | 50 | refuse new uploads with a Persian message |
 | Images per month | per user | 1,000 | refuse |
@@ -1126,7 +1206,12 @@ Authoritative definition of the export feature.
   corrections; structured records and categories; field versions with AI and user values
   side by side; review marks and audit history; timestamps and processing metadata (job
   states, technical reasons, prompt versions — never provider credentials); token usage and
-  estimated cost per request; **images only when explicitly selected** (see D16 for originals).
+  estimated cost per request; **images only when explicitly selected**:
+  - the default image export is the **cleaned** (metadata-stripped) full-resolution copy;
+  - the **exact original bytes** are exported only after the user explicitly selects
+    «تصویر اصلی (با فراداده)», reads a clear warning that the file may contain location,
+    device and capture-time metadata, and confirms (approved 2026-12-09; this is the only
+    user-initiated exception to Q2's rule against exposing that metadata).
 - **Package:** one ZIP file:
   - `records.json` — UTF-8 JSON preserving structure and relationships (image → job →
     records → fields → versions; IDs are export-local), each value with `source`
@@ -1153,20 +1238,20 @@ Authoritative definition of the export feature.
 - **Generation:** a bounded background job (one export per user at a time, size and item
   caps), streaming into a tmpfs working directory, then encrypted with a per-export key to
   `DATA_DIR/exports/` (mode `0600`, random name).
-- **Download access** (delivery decision D12): a random, single-use (or small fixed count)
-  download token valid for **10 minutes** (proposed), bound to the account; served through
+- **Download access (approved):** delivered through the Mini App with a random,
+  **single-use** download link valid for **10 minutes**, bound to the account; served through
   the API with `Cache-Control: no-store` and `Content-Disposition: attachment`; never a
-  permanent or public URL; the token is never logged.
-- **Expiry and cleanup:** the file and its key are deleted at token expiry, after the allowed
-  downloads, when the user cancels, when any included item is deleted, or at delete-all; a
+  permanent or public URL; the token is never logged. The export is never sent as a chat
+  message.
+- **Expiry and cleanup:** the file and its key are deleted when the link is used, at link
+  expiry, when the user cancels, when any included item is deleted, or at delete-all; a
   sweeper deletes anything older than 1 hour regardless. Export history (time, filters,
   counts, status — no content) is shown in the Mini App and removed by delete-all.
 - **Sensitive data:** the export dialog states that the file contains financial data. Full
   card, account and IBAN numbers are included only if the user ticks «شامل شماره‌های کامل»;
   otherwise structured identifier columns show the masked form, and raw text is excluded
   unless selected (so masking never alters a raw value — it chooses which representation is
-  exported, and the manifest says which). Optional passphrase protection of the ZIP is
-  decision D12.
+  exported, and the manifest says which).
 - **Outside our control after download:** the dialog, `README_FA.txt` and help say plainly
   that a downloaded file is outside the application's deletion and retention controls
   (Recently Deleted, delete-all and backup expiry do not reach it).
@@ -1183,28 +1268,32 @@ Authoritative definition of the export feature.
   version and adapter tests — not rewriting the queue, storage, review, export or UI.
 - User-facing text always says «پردازشگر تصویر» whatever the adapter.
 
-## 24. Owner decisions added in revision 4 (pending)
+## 24. Owner decisions D8–D16 (approved 2026-12-09)
 
-| ID | Decision | Recommendation |
+| ID | Decision | Where applied |
 |---|---|---|
-| D8 (revised) | Phase order and numbering P7–P15 (`DELIVERY_PLAN.md`). | Approve. |
-| D9 | Master-key rotation interval (sets the G3 bound, §8.0). | 30 days (G3 ≤ 37 days); 7 days if the owner accepts weekly offline-copy replacement (G3 ≤ 14 days). |
-| D10 | Master-key custody: host secret file (baseline) vs external KMS/HSM or start-up unlock. | Host secret file outside the data volume now; revisit before P15. |
-| D11 | Backup locations and the second ledger location: same VPS (separate volume) only, or also off-site. | Local volume plus an off-site encrypted copy; both under the same 7-day expiry and verifier. |
-| D12 | Export delivery and protection: Telegram `downloadFile` with a 10-minute single-use token vs sending the ZIP as a bot document (which stays in Telegram's cloud); optional ZIP passphrase. | `downloadFile` with token; optional AES passphrase (needs a licence-reviewed library) deferred to P12 review. |
-| D13 | Default limits, concurrency, queue sizes, retry counts, and no automatic retry after a read timeout (§19–§20). | Approve the proposed defaults. |
-| D14 | Duplicate-image policy (§19.5). | Approve. |
-| D15 | Cancellation of in-flight requests (§19.4). | Approve. |
-| D16 | Export of exact original image bytes, which contain location and device metadata — conflicts with Q2 ("never expose embedded location/device metadata in user-facing output"). | Export the metadata-stripped full-resolution copy by default; exact originals only if the owner grants an explicit exception with a separate warning and opt-in. Until decided: stripped copy only. |
+| D8 | Phase order C, P7–P15. | `DELIVERY_PLAN.md` |
+| D9 | Master-key rotation every **30 days**; no deletion guarantee waits for it (daily epoch keys, §7.3). | §7.3, §8.0, §8.4 |
+| D10 | Master key held in an **independent external KMS**, non-exportable, with per-epoch version destruction; a plain VPS secret file is not the production design (only the least-privilege KMS credential is a host secret). | §7.2, §7.3 |
+| D11 | **Local and encrypted off-site** backups, maximum **7-day** retention, verified daily. | §8.5 |
+| D12 | Export through the Mini App with a **single-use download link valid for 10 minutes**. | §22.2 |
+| D13 | Initial limits, all configurable: 50 images per user per day; 1,000 per user per month; 1 concurrent job per user; 2 concurrent provider requests globally; 50 jobs in the global queue; 10 queued jobs per user; up to 3 retries for eligible transient failures. | §19.2, §19.3, §20 |
+| D14 | Identical uploads reuse the existing result with no provider charge; re-analysis only on explicit user action. | §19.5 |
+| D15 | Cancelling an in-flight request never assumes the provider stopped; its eventual result and cost are recorded and shown; no later stage starts. | §19.4 |
+| D16 | Cleaned images are the default export; exact originals only after explicit selection, a metadata and privacy warning, and confirmation. | §22.1 |
 
-## 25. Contradictions found in revision 3 and how they are resolved
+D1, D3, D4 and D7 are applied as the design baseline on the owner's instruction (2026-12-09)
+to use the recommendations already established; each phase's approval confirms its part.
+
+## 25. Contradictions found in earlier revisions and how they are resolved
 
 | # | Revision 3 said | Problem | Resolution (no approved policy weakened) |
 |---|---|---|---|
 | C1 | Purge step "commit with `secure_delete` and a WAL `TRUNCATE` checkpoint"; test "no plaintext remains in the database, WAL or files after a purge". | Reads as physical erasure, which SSDs, snapshots and journals make impossible to guarantee. | Kept as hygiene only; the guarantee is cryptographic erasure with tiers G1–G3 (§8.0). Tests check that plaintext is never written (§8.7). |
-| C2 | "From this moment the content is cryptographically inaccessible" at key-row deletion. | Deleting a row does not destroy the bytes of the wrapped key; with the master key, leftover bytes could still be unwrapped. | G1 (inaccessible to every application and admin path) holds at once; full cryptographic unrecoverability of residue (G3) is reached at master-key retirement, with per-user re-keying at rotation (§7.3, §8.4). |
-| C3 | Per-backup keys kept in a separate server directory and destroyed at 7 days, so "a stray copy is then undecryptable". | After the loss of the server, backups could not be restored (the keys were only on the server), and leftover bytes of that directory have the same physical-erasure problem. | Backup-set keys are wrapped by the master key in the set header (disaster recovery works with the offline master key); sets are deleted and verified at ≤ 7 days (G2, unchanged); stray copies become unreadable at master-key retirement (G3). |
+| C2 | "From this moment the content is cryptographically inaccessible" at key-row deletion. | Deleting a row does not destroy the bytes of the wrapped key; with the master key, leftover bytes could still be unwrapped. | G1 (inaccessible to every application and admin path) holds at once; full cryptographic unrecoverability of residue (G3) follows within 7 days through epoch-version destruction and daily per-user re-keying (revision 5, §7.3, §8.4). |
+| C3 | Per-backup keys kept in a separate server directory and destroyed at 7 days, so "a stray copy is then undecryptable". | After the loss of the server, backups could not be restored (the keys were only on the server), and leftover bytes of that directory have the same physical-erasure problem. | Backup-set keys are wrapped by the epoch key in the set header (disaster recovery works through the KMS from a new server); sets are deleted from both locations and verified at ≤ 7 days (G2, unchanged); stray copies become unreadable when the epoch version is destroyed, ≤ 7 days (G3). |
 | C4 | Ledger integrity was not specified; only "no ledger → refuse". | A tampered or truncated ledger could let a restore resurrect deleted data. | MAC-chained entries, head recorded in the database, merge of valid copies, fail closed (§8.2). |
-| C5 | Q2: never expose embedded location or device metadata in user-facing output. The new export capability includes "original uploaded images". | Exporting exact original bytes would hand that metadata to the user. | Owner decision D16; until then exports include only the metadata-stripped copy. Q2 storage of exact originals is unchanged. |
+| C5 | Q2: never expose embedded location or device metadata in user-facing output. The new export capability includes "original uploaded images". | Exporting exact original bytes would hand that metadata to the user. | Resolved by D16: cleaned copy by default; exact originals only after explicit selection, a metadata and privacy warning, and confirmation. Q2 storage of exact originals is unchanged. |
 | C6 | §6 limited user corrections to labels; field values were not editable. | Capability C requires field-level value editing. | Extended in §21 with a permanent AI version 1 and append-only versions; raw and corrected text stay immutable. |
 | C7 | Phase numbering P7–P13. | The new capabilities would overload phases. | Revised to P7–P15 (`DELIVERY_PLAN.md`); approved decisions keep their meaning, only phase numbers move. |
+| C8 | Revision 4: residue of deleted data became undecryptable only at master-key retirement (up to 37 days), with the master key in a host secret file plus an offline copy. | Permanent deletion depended on master-key rotation; an offline copy and an on-host key file cannot be reliably destroyed. | Revision 5: master key in an external KMS without offline copies; daily epoch keys with per-epoch version destruction and per-user re-keying give G3 ≤ 7 days, independent of the 30-day rotation (§7.3, §8.0). |

@@ -8,7 +8,7 @@ exclusions, dependencies, security and privacy implications, database, API and U
 tests, documentation and exit criteria. Policies are defined once in
 [`CATEGORIZATION_PLAN.md`](CATEGORIZATION_PLAN.md) (the architecture plan, cited below as
 "Plan §n"); this document assigns them to phases and does not restate them. The phase order
-is decision D8 (pending approval).
+is decision D8, **approved on 2026-12-09**.
 
 ## Gate rules (apply to every phase)
 
@@ -98,14 +98,19 @@ frontend needs every API including export; integration and hardening precede dep
   - threat model v1 (`docs/THREAT_MODEL.md`): assets, actors, trust boundaries, abuse cases;
   - schema and forward-only migrations for Plan §10 (all tables, including those first
     filled in later phases); migration runner; automatic pre-migration backup;
-  - encryption and key hierarchy (Plan §7.2), key management and rotation tooling (Plan §7.3);
+  - encryption and key hierarchy (Plan §7.2); the `KeyManager` adapter for the external KMS
+    with a development/test emulator (production refuses the emulator); daily epoch roll with
+    per-user re-keying, epoch-version destruction scheduling, 30-day master-key rotation
+    tooling (Plan §7.3);
   - encrypted blob store: exact original bytes with metadata, stripped prepared image and
     thumbnail (Plan §7.1);
   - persistence of every processed image, pass-1 text stored **exactly as received** (the
     current `strip()` moves to the presentation layer), pass-1 usage per attempt, technical
     failures;
   - Recently Deleted, purge sequence, deletion ledger, start-up replay, restore staging tool,
-    backups with `VACUUM INTO`, backup inventory and verifier (Plan §8);
+    backups with `VACUUM INTO` to a local backup volume and an encrypted off-site target
+    (tested locally with a stand-in target), 7-day expiry, backup inventory and verifier
+    including KMS version-destruction checks (Plan §8);
   - pricing versions and cost estimate for pass 1 (Plan §9); per-pass usage line in Telegram
     (Q4) for pass 1;
   - storage quota (Plan §7.5); aggregates and their retention (Plan §8.8);
@@ -115,7 +120,8 @@ frontend needs every API including export; integration and hardening precede dep
 - **Exclusions:** queue changes, pass 2, editing, API, export, frontend, deployment.
 - **Dependencies:** closure step C.
 - **Security and privacy:** first stored content; privacy texts change in the same commit
-  that enables storage (Plan §16); new secret `DATA_ENCRYPTION_KEY`; key-custody record.
+  that enables storage (Plan §16); new secret: the least-privilege KMS credential (the master
+  key itself never leaves the KMS).
 - **Database:** all Plan §10 tables, triggers, composite foreign keys. **API/UI:** none
   (bot `/help` and delete confirmations updated; Persian quota and storage-failure messages).
 - **Automated tests:**
@@ -130,17 +136,20 @@ frontend needs every API including export; integration and hardening precede dep
   - isolation: user B cannot list, count, read, search, delete, restore or purge user A's
     items (including a property test with random IDs);
   - all deletion tests of Plan §8.7 (G1, crash per purge step, restore cannot resurrect,
-    missing/broken/truncated/forged ledger, backup expiry and verifier, rotation and
-    retirement);
+    missing/broken/truncated/forged ledger, backup expiry in both locations and verifier,
+    epoch roll and version destruction making pre-purge residue undecryptable within 7 days
+    independently of the 30-day rotation);
   - quota, aggregates, pricing and unknown-usage handling; log scans; environment-profile
-    refusal tests.
+    refusal tests;
+  - KMS behaviour with the emulator: outage at start-up (maintenance, nothing stored),
+    outage while running (continues), missed roll (backup postponed, alert).
 - **Manual acceptance:** the owner sends images in a test bot (test profile), checks
   `/help`, deletes one image, restores it, purges it, runs delete-all, and runs the restore
   tool on a backup made before a deletion.
 - **Failure and recovery tests:** kill the bot during persistence and during each purge step;
   corrupt a blob; remove a ledger copy; fill the quota; start with a missing or wrong key.
-- **Documentation:** `PHASE_7.md`, `THREAT_MODEL.md`, key-custody and backup/restore
-  procedures (draft `OPERATIONS.md` sections), migration and rollback strategy, privacy
+- **Documentation:** `PHASE_7.md`, `THREAT_MODEL.md`, KMS requirements and key-management,
+  backup and restore procedures (draft `OPERATIONS.md` sections), migration and rollback strategy, privacy
   texts, updates to ARCHITECTURE §5.2, REQUIREMENTS, PROJECT_VISION, README.
 - **Exit criteria:** every automated test above passes and is recorded; the owner's manual
   checks are recorded; no plaintext found by the scans; the full gate is green; no
@@ -152,10 +161,16 @@ frontend needs every API including export; integration and hardening precede dep
   - persistent queue with stages, fair round-robin scheduling, global and per-user
     concurrency and capacity limits, back-pressure, memory protection;
   - per-image Telegram status message with queue position, progress and a cancel button;
-  - retry policy, `Retry-After`, circuit breaker, deadlines; no automatic retry after a read
-    timeout (D13);
+  - approved initial limits (D13, all configurable): 50 images per user per day, 1,000 per
+    month, 1 concurrent job per user, 2 concurrent provider requests globally, 50 jobs in
+    the global queue, 10 queued jobs per user, up to 3 retries for eligible transient
+    failures;
+  - retry policy, `Retry-After`, circuit breaker, deadlines; a read timeout after sending is
+    not eligible for automatic retry;
   - idempotency for repeated updates and upload retries; concurrent-duplicate handling;
-    duplicate-image policy (D14); cancellation (D15); crash recovery and `interrupted` jobs;
+    identical uploads reuse the existing result with no charge, re-analysis only on explicit
+    action (D14); in-flight cancellation records and shows the eventual result and cost and
+    starts no later stage (D15); crash recovery and `interrupted` jobs;
   - per-user daily/monthly limits, optional per-user cost ceiling, global request and cost
     limits, 80 % warnings, cost reservation for limits, unknown usage never zero;
   - intake hardening: MIME sniffing against magic bytes, size limits before download,
@@ -269,8 +284,10 @@ frontend needs every API including export; integration and hardening precede dep
 - **Scope:** Plan §22: export builder (JSON, UTF-8 CSV with BOM, ZIP, manifest, Persian
   README), filters, parts selection, AI and user values separated, CSV formula
   neutralisation in CSV only, sensitive-data option, background generation with caps,
-  per-export key, expiring download tokens (D12), cleanup sweeper, export history, export
-  routes. Original images only as metadata-stripped copies unless D16 grants an exception.
+  per-export key, single-use download links valid for 10 minutes delivered through the Mini
+  App (D12), cleanup sweeper, export history, export routes. Images: the cleaned copy by
+  default; exact originals only after explicit selection, the metadata and privacy warning
+  and confirmation (D16).
 - **Exclusions:** frontend export center (P13).
 - **Dependencies:** P11.
 - **Security and privacy:** exports leave the system; the "outside our control after
@@ -280,7 +297,7 @@ frontend needs every API including export; integration and hardening precede dep
   relationships; CSV opens as UTF-8 with Persian text (BOM present); formula neutralisation
   only in CSV; AI versus user columns; filters and caps; IDOR and filter manipulation
   (foreign IDs, injected filter values, oversized ranges) never include another user's data;
-  token expiry, single use, replay; file and key deleted at expiry, at item deletion and at
+  link expiry at 10 minutes, single use, replay rejected; original-image export only after the warning and confirmation; file and key deleted at expiry, at item deletion and at
   delete-all; nothing in logs.
 - **Manual acceptance:** owner opens a CSV in a spreadsheet application (Persian text and
   digits correct) and inspects a JSON export.
@@ -331,8 +348,9 @@ frontend needs every API including export; integration and hardening precede dep
   the owner's Android device.
 - **Manual acceptance:** owner runs the end-to-end checklist on Android, iOS and Desktop.
 - **Failure and recovery tests:** kill each process under load; disk full; provider outage
-  (circuit breaker); restore from backup after a simulated server loss with the offline
-  master key; master-key rotation and retirement drill.
+  (circuit breaker); KMS outage; restore from the off-site backup after a simulated server
+  loss using the KMS from a fresh host; 30-day master-key rotation drill; verification that
+  expired epoch versions are destroyed.
 - **Documentation:** `PHASE_14.md`, consolidated `THREAT_MODEL.md` and security review,
   disaster-recovery runbook, measured cost and storage per image.
 - **Exit criteria:** all results recorded honestly (no accuracy claims without
@@ -348,7 +366,9 @@ frontend needs every API including export; integration and hardening precede dep
 - **Exclusions:** anything touching unrelated services or the separate Pacman VPS.
 - **Dependencies:** P14 accepted, plus the separate deployment authorisation.
 - **Security and privacy:** production keys provisioned only by the owner; production
-  refuses test keys; host swap disabled or encrypted; key-custody record started.
+  refuses test keys and the KMS emulator; external KMS selected against Plan §7.3 and its
+  account recovery set up by the owner; one outbound KMS host allowed; host swap disabled or
+  encrypted; local backup volume and off-site target configured with 7-day expiry.
 - **Database/API/UI:** none beyond configuration.
 - **Automated tests:** self-check and smoke tests in production; backup verifier.
 - **Manual acceptance:** owner's production checklist (bot, Mini App on Android and iOS,

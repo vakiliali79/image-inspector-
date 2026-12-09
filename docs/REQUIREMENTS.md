@@ -259,7 +259,7 @@ requirements by phase").
 | NFR-ENG-07 | Performance and load tests; queue and worker failure tests. |
 | NFR-ENG-08 | Backup and restore drills; deletion-ledger and backup-expiry verification. |
 | NFR-ENG-09 | Health checks and monitoring; structured, privacy-safe technical logging (declared events only). |
-| NFR-ENG-10 | Disaster-recovery documentation, including master-key custody. |
+| NFR-ENG-10 | Disaster-recovery documentation, including external-KMS key management (CP §7.3). |
 | NFR-ENG-11 | Separate development, test and production configurations; production refuses test keys and vice versa. |
 | NFR-ENG-12 | Dependency pinning with hashes, licence review of every new dependency, a documented security-update process. |
 | NFR-ENG-13 | Accessibility, responsive layout, Telegram Android/iOS compatibility and Persian RTL verified. |

@@ -173,8 +173,9 @@ InspectionResult : image_meta(w,h,format,orig_w,orig_h), orientation, issues[], 
 > displayed. Pass-1 text is stored byte-exact; display transforms are presentation-only.
 > Deletion relies on **cryptographic erasure** (destroying keys), not on physical overwriting:
 > purged items are inaccessible to every application and admin path at once, backup sets
-> containing them are deleted within 7 days, and residual bytes become undecryptable when the
-> master key in force is retired; a MAC-chained deletion ledger is applied on every restore and
+> containing them are deleted within 7 days, and residual bytes become undecryptable within 7
+> days through destruction of daily epoch-key versions in an external KMS (independent of the
+> 30-day master-key rotation); a MAC-chained deletion ledger is applied on every restore and
 > start, so a backup cannot restore deleted content. The authoritative definition is
 > [CATEGORIZATION_PLAN.md](phases/CATEGORIZATION_PLAN.md) §8; it is not restated here. Per-user daily counts: 400 days (removed by delete-all); global
 > statistics: 365 days; quota 2 GB per user. Until Phase 7 is accepted,
