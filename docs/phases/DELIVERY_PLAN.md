@@ -106,6 +106,10 @@ frontend needs every API including export; integration and hardening precede dep
     credential, peer-checked local socket, no export operation, core dumps disabled and
     non-dumpable, daily in-memory hand-over, hard lifetime limits with watchdogs; bot and API
     key caches with TTL and daily process recycling; the API never receives an epoch key;
+  - the four-phase daily roll of Plan §7.3 (re-wrap in one transaction, key-holder
+    confirmation of the committed epoch state through a read-only connection before the
+    previous epoch key is retired, hand-over by committed state, invariant and repair
+    check), and restores that re-key only after tombstones (Plan §8.6);
   - encrypted blob store: exact original bytes with metadata, stripped prepared image and
     thumbnail (Plan §7.1);
   - persistence of every processed image, pass-1 text stored **exactly as received** (the
@@ -116,7 +120,7 @@ frontend needs every API including export; integration and hardening precede dep
     (tested locally with a stand-in target), the exact schedule of Plan §8.5 (sets deleted
     and expired off-site at 6 days, KMS destruction starting at 6 days and complete by
     7 days including the 24-hour maximum delay), backup inventory and verifier including KMS
-    destruction-state checks, failure handling F1–F9 (Plan §8.9);
+    destruction-state checks, failure handling F1–F10 (Plan §8.9);
   - pricing versions and cost estimate for pass 1 (Plan §9); per-pass usage line in Telegram
     (Q4) for pass 1;
   - storage quota (Plan §7.5); aggregates and their retention (Plan §8.8);
@@ -148,9 +152,12 @@ frontend needs every API including export; integration and hardening precede dep
     maximum, independently of the 30-day rotation);
   - quota, aggregates, pricing and unknown-usage handling; log scans; environment-profile
     refusal tests;
-  - the key-availability acceptance criteria AC-K1–AC-K6 of Plan §8.7 (KMS outage, process
+  - the key-availability acceptance criteria AC-K1–AC-K11 of Plan §8.7 (KMS outage, process
     restart, server restart, expired key material, attempted recovery after key destruction,
-    extraction protection), with real processes, the emulator and a fake clock;
+    extraction protection, interrupted re-wrapping, partial database update, key-holder
+    hand-over failure, restoring backups from each retained epoch from the local and the
+    off-site copy, persistent roll failure), with real processes, the emulator and a fake
+    clock;
   - every failure case of Plan §8.9 with the emulator and a fake clock: KMS unreachable while
     the key holder runs (rolls continue from the in-memory pool; alerts); key-holder or
     server restart during the outage (maintenance; destruction on schedule); failed
@@ -168,7 +175,7 @@ frontend needs every API including export; integration and hardening precede dep
 - **Documentation:** `PHASE_7.md`, `THREAT_MODEL.md`, KMS requirements and key-management,
   backup and restore procedures (draft `OPERATIONS.md` sections), migration and rollback strategy, privacy
   texts, updates to ARCHITECTURE §5.2, REQUIREMENTS, PROJECT_VISION, README.
-- **Exit criteria:** every automated test above passes and is recorded, including AC-K1–AC-K6;
+- **Exit criteria:** every automated test above passes and is recorded, including AC-K1–AC-K11;
   the owner's manual checks are recorded; no plaintext and no key material found by the
   scans; the full gate is green; no deployment.
 
@@ -371,7 +378,8 @@ frontend needs every API including export; integration and hardening precede dep
   7 days; a KMS-access outage drill longer than one day showing that rolls continue from the
   in-memory pool while the key holder runs and the alerts fire; a key-holder restart and a
   server reboot during the outage drill showing maintenance mode and recovery once the KMS
-  returns; a check that no key-holding process exceeds its lifetime limit.
+  returns; a check that no key-holding process exceeds its lifetime limit; restores of
+  sets from two different daily epochs, one from each location, on a fresh host.
 - **Documentation:** `PHASE_14.md`, consolidated `THREAT_MODEL.md` and security review,
   disaster-recovery runbook, measured cost and storage per image.
 - **Exit criteria:** all results recorded honestly (no accuracy claims without

@@ -1,6 +1,6 @@
 # Image Inspector — Architecture Plan: Secure History, Two-Pass Correction, Categorization, Review, Export and Mini App
 
-Status: **planning document, revision 7 (2026-12-09).**
+Status: **planning document, revision 8 (2026-12-09).**
 
 - Branch: `ccr-e53f2e54-nn9xuh`.
 - Revision 1 was commit `74f3aa8`; revision 2 was `6f1ecdb`. Revision 3 records the owner's
@@ -21,6 +21,10 @@ Status: **planning document, revision 7 (2026-12-09).**
   in-memory hand-over and has a hard lifetime limit; offline operation therefore survives
   only while that process (or its successor) lives, and a restart or reboot during a KMS
   outage is a maintenance case (§7.3, §8.4, §8.5, §8.9; contradiction C10 in §25).
+- Revision 8 makes the daily roll exact: which key is re-wrapped under which, a two-phase
+  roll in which the previous epoch key is dropped only after the new state is committed,
+  crash and partial-update handling, the hand-over rule when a roll fails, and restores that
+  apply tombstones before re-keying (§7.3, §8.4–§8.7, §8.9, §10; C11 in §25).
 
 **Where each policy is defined (one authoritative place each):**
 
@@ -403,7 +407,7 @@ EXIF. It exists only inside the encrypted original blob.
   | **Epoch key** (random, one per day) | the per-user keys, the ledger MAC key and the backup-set key of that epoch | wrapped copy in the `epoch_keys` table and in that epoch's backup set (usable only through a KMS unwrap); plaintext **only in the memory of the key-holder process** (§7.3), never in a file, a tmpfs, a log or another process. The next 5 epoch keys are **pre-provisioned** (§7.3) | master-key version of the epoch | plaintext dropped with the key-holder process at the first hand-over after the next roll (hard limit `S_e + 6 days`); every wrapped copy unusable once its master-key version is destroyed (≤ `S_e + 7 days`) |
   | **Per-user key** | that user's per-image and per-export keys | `key_store` table; plaintext only in short-lived caches of the bot and API processes (§7.3) | epoch key | a **new generation at every daily epoch roll**; the user's row is deleted at delete-all (G1) |
   | **Per-image key** | that image's blobs (original, prepared, thumbnail), pass-1 and pass-2 texts, structured fields and field versions, content-bearing audit values | `key_store` table; plaintext only in short-lived caches of the bot and API processes (§7.3) | current per-user key generation | row deleted at permanent purge (G1); any leftover copy is undecryptable once the epoch versions it was wrapped under are destroyed (G3, ≤ 7 days) |
-  | **Per-export key** | one temporary export file while it waits for download | `exports` table | current per-user key generation | when the export link is used or expires (10 minutes), or its data is deleted |
+  | **Per-export key** | one temporary export file while it waits for download | `key_store` table (scope `export`) | current per-user key generation | when the export link is used or expires (10 minutes), or its data is deleted |
   | **Backup-set key** | one backup set (database copy, blobs, ledger copy) | in the backup set's header | epoch key of the set's epoch | the set is deleted at ≤ 7 days (G2); copies anywhere become undecryptable when the epoch's master-key version is destroyed (G3) |
   | **Ledger MAC key** | integrity of the deletion ledger (§8.2) | ledger header | current epoch key (re-wrapped at every roll) | never while the ledger exists |
   | **KMS access credential** | permission for this service to use (not export) its master key | host secret readable only by the key-holder process and the restore tool (never by the bot, API or workers); least privilege, restricted by KMS policy to the VPS | — | revoked on compromise or decommissioning |
@@ -475,8 +479,11 @@ EXIF. It exists only inside the encrypted original blob.
     checked by peer credentials (`SO_PEERCRED`) against the bot and API user IDs. Workers and
     every other process have no access. Operations: wrap and unwrap of per-user keys, the
     ledger MAC key and backup-set keys under the **current** epoch key; the roll; status.
-    There is **no operation that returns an epoch key** and none that accepts an epoch other
-    than the current one (old epochs are refused, §8.4).
+    There is **no operation that returns an epoch key**. Outside a roll, every operation uses
+    the current epoch only; during a roll, the retiring epoch is accepted for unwrapping and
+    the incoming epoch for wrapping, and nothing else (retired epochs are refused, §8.4). The
+    key holder reads the committed epoch state through a read-only database connection (it
+    already reads the wrapped copies in `epoch_keys` at start).
   - **Extraction protection:** core dumps disabled (`RLIMIT_CORE = 0`) and the process marked
     non-dumpable (`PR_SET_DUMPABLE = 0`, which also blocks `ptrace` by non-root processes);
     key buffers locked in memory and excluded from dumps where the platform allows
@@ -488,8 +495,12 @@ EXIF. It exists only inside the encrypted original blob.
     by an in-memory hand-over: it starts a fresh process, passes the current and the
     pre-provisioned epoch keys over an inherited `socketpair` (never through the filesystem),
     the successor verifies each key against its stored key-check value, takes over the
-    socket, and the old process exits. The old process drops the previous epoch's key at the
-    roll and does not pass it on. Process exit — not in-process zeroization, which Python
+    socket, and the old process exits. **Hand-over rule:** exactly the key of the epoch that
+    the committed database state marks `current`, plus pool keys of later epochs, are passed;
+    a `retired` epoch key is never passed. After a committed roll this means the previous
+    day's key is not handed over; if the roll has not committed, the previous key is still
+    the current one and is handed over (otherwise stored history would become unreadable),
+    still bounded by the hard limit. Process exit — not in-process zeroization, which Python
     cannot guarantee — is what removes plaintext; key buffers are still overwritten before
     exit as best effort. **Hard limit:** a key-holder process must exit before
     `S_e + 6 days` of the oldest epoch key it has ever held (with daily hand-over it exits
@@ -521,15 +532,53 @@ EXIF. It exists only inside the encrypted original blob.
 - **Restore tool.** A separate, short-lived process. It unwraps a set's epoch key through the
   KMS, holds it only in memory, refuses sets past `S_e + 6 days`, and exits when the restore
   ends (§8.6).
+- **What is encrypted under what (the invariant the roll keeps).** Stored content is
+  never re-encrypted: each image's blobs and texts stay encrypted under that image's
+  **per-image key `K_i`**, which never changes. Only small wrapped keys change. Between rolls,
+  for the current epoch *c*, every live wrapped key is under the current epoch's chain:
+
+  | Key material in the live database | Wrapped by | That key is protected by |
+  |---|---|---|
+  | per-image key `K_i` (live and Recently Deleted items) | user's generation `g_c(u)` | `E_c` |
+  | per-export key (pending exports) | user's generation `g_c(u)` | `E_c` |
+  | per-user generation `g_c(u)` | epoch key `E_c` | KMS version `v_c` |
+  | ledger MAC key | `E_c` | `v_c` |
+  | epoch key `E_c` (row `current`) and pool keys `E_{c+1..c+5}` (rows `pool`) | KMS versions `v_c`, `v_{c+1..c+5}` | KMS (non-exportable) |
+
+  Each wrapped row records its generation and epoch, and the AAD binds them (§10). An
+  existing record from any earlier day therefore stays decryptable after the key holder that
+  served that day exits, because its `K_i` has been re-wrapped at every roll since:
+  `v_c → E_c → g_c(u) → K_i → content`, and `E_c` is in the current key holder's memory.
 - **Daily epoch roll** at a fixed time `R` (default 00:00 UTC, configurable), immediately
-  before each daily backup, and before every other backup such as the pre-migration backup:
-  1. take the next pre-provisioned epoch (or, if the pool is empty and the KMS is
-     reachable, create one as above);
-  2. generate a **new per-user key generation** for every user, re-wrap every surviving
-     per-image and per-export key under it, wrap the new per-user keys under the new epoch
-     key, re-wrap the ledger MAC key, and delete the previous generation's rows — in one
-     transaction;
-  3. only then take the backup, so each backup set belongs to exactly one epoch.
+  before each daily backup, and before every other backup such as the pre-migration backup.
+  The incoming epoch *n* is the epoch whose planned interval contains the present time
+  (normally *c* + 1; epochs whose planned start has passed are skipped, never used later).
+  The roll has four phases:
+  1. **Prepare (key holder).** `E_n` is taken from the pool (or, if the pool lacks it and the
+     KMS is reachable, created with the destruction time of epoch *n*'s planned start,
+     §8.5). The key holder enters the roll state: `E_c` retiring (unwrap only), `E_n`
+     incoming (wrap only).
+  2. **Re-wrap (bot, one SQLite transaction** opened with `BEGIN IMMEDIATE`, `synchronous =
+     FULL`, holding the same lock as purges, §8.3): for every user, unwrap `g_c(u)` under
+     `E_c` and generate `g_n(u)`, wrap it under `E_n`; unwrap every per-image and per-export
+     key with `g_c(u)` and wrap it with `g_n(u)` (local, in the bot's memory); a key whose
+     image or user ID is in the deletion ledger is purged instead of re-wrapped; re-wrap the
+     ledger MAC key from `E_c` to `E_n`; delete every row of generation *c*; mark epoch *n*
+     `current` and delete the `epoch_keys` row of *c*; check inside the transaction that no
+     wrapped row of another generation or epoch remains; commit.
+  3. **Confirm (key holder).** The key holder reads the committed state. Only when it shows
+     *n* `current` does it mark `E_c` retired (every request for *c* is refused from then
+     on). If the bot or the key holder fails before the commit, SQLite rolls the
+     transaction back, the database is entirely in epoch *c*, `E_c` is still current, and the
+     roll is retried every 15 minutes with a content-free alert (F10, §8.9).
+  4. **Back up and recycle.** Backup set *n* is taken, then the key holder is replaced by
+     hand-over (without `E_c`) and the bot and API restart, which removes every remaining
+     plaintext of `E_c` and of generation *c* (target: within 1 hour of the roll).
+  **Start-up and post-roll invariant check:** a wrapped row of another generation or epoch,
+  or a `retired` epoch row (for example after a database file was copied by hand), triggers
+  a repair roll if that epoch key can still be loaded (before its `S_e + 6 days`); otherwise
+  the affected items are shown as damaged, a content-free alert is raised, and nothing is
+  ever served from a half-wrapped state or in plaintext.
   Re-keying the per-user keys every epoch is what makes deletion independent of master-key
   rotation: a leftover copy of a deleted image key is wrapped by a per-user key generation
   whose only path to plaintext runs through a master-key version that is destroyed within
@@ -705,13 +754,15 @@ Per-user daily aggregates survive single-image purges (§8.8) and are removed by
 |---|---|---|
 | Per-image key | Soft delete; restore within 30 days | No change. |
 | Per-image key | Permanent purge | Ledger entry first, then the key row is deleted (G1). Leftover copies undecryptable ≤ 7 days (G3). |
-| Per-image key | Daily epoch roll | Re-wrapped under the user's new key generation; the previous wrapped row is deleted. |
+| Per-image key | Daily epoch roll | Re-wrapped under the user's new key generation in the roll transaction; the previous wrapped row is deleted in the same transaction; a key in the deletion ledger is purged, never re-wrapped. The content itself is never re-encrypted. |
 | Per-user key | Daily epoch roll | New generation; previous generation's rows deleted; previous generation unusable once its epoch version is destroyed. |
 | Per-user key | Delete-all | Ledger entry first, then deleted with all user rows (G1); leftover copies undecryptable ≤ 7 days (G3). |
 | Per-export key | Link used once, or 10 minutes passed, or its data deleted | Key row and file deleted. |
 | Epoch key | Pre-provisioned (up to 5 epochs ahead) | Generated locally by the key holder; wrapped by a new master-key version whose destruction time is fixed at creation; wrapped copy stored; plaintext only in key-holder memory. |
 | Epoch key | Roll at `S_e` (becomes current) | Used by the key holder to wrap the new per-user generation, the ledger MAC key and backup-set key *e*. |
-| Epoch key | Next roll at `S_{e+1}` | Key holder stops using it at once (requests for epoch *e* are refused); its plaintext leaves memory when the old key-holder process exits at the hand-over that follows the roll and is not passed to the successor. |
+| Epoch key | Next roll (phases 1–2) | Retiring: used only to unwrap generation *e* and the ledger MAC key inside the roll transaction. |
+| Epoch key | Roll commit confirmed by the key holder (phase 3) | Retired: every request for epoch *e* refused; its `epoch_keys` row was deleted in the commit; its plaintext leaves memory when the old key-holder process exits at the hand-over that follows (target ≤ 1 hour) and is never passed to the successor. |
+| Epoch key | Roll fails or is interrupted | Stays current (the database is entirely in epoch *e*); handed over as current at the daily hand-over; the roll is retried every 15 minutes; never held past `S_e + 6 days` (F10, §8.9). |
 | Epoch key | `S_e + 6 days` (hard limit) | No process may still hold its plaintext: any key-holder process that ever held it has exited (watchdog); it is never loaded again, even if the KMS could still unwrap it. |
 | Per-user / per-image key (plaintext cache) | TTL 10 minutes; roll; purge; delete-all; process restart after the roll | Cache entry dropped; the bot and API processes restart after each roll; hard limit: no process holds a key of generation *e* after `S_e + 6 days`. |
 | Key-holder process | Unplanned exit (crash, container restart, server reboot) | All plaintext epoch keys lost; reloaded only through the KMS; while the KMS is unreachable this is F4 (§8.9). |
@@ -723,9 +774,15 @@ Per-user daily aggregates survive single-image purges (§8.8) and are removed by
 
 - **What is backed up.** A compact database copy made with `VACUUM INTO` (which leaves out
   free pages, so purged rows are not carried along), the live `blobs/` files and a ledger
-  copy. The set is encrypted with its backup-set key, wrapped by the epoch key, which is
-  wrapped by that epoch's master-key version in the KMS. After the loss of the VPS, a set can
-  be restored on a new server with a newly issued KMS credential.
+  copy, taken right after the roll commit of epoch *e*, so every wrapped key in it is under
+  generation *e* and `E_e`. The set is encrypted with its backup-set key, wrapped by `E_e`;
+  the set's header also carries `E_e` wrapped by KMS version `v_e`. **Each set is
+  self-contained:** restoring it needs only `v_e` through the KMS — not the key holder's
+  memory, not another set and not any other epoch key. `v_e` is destroyed only from
+  `S_e + 6 days`, the moment the set itself expires, so a set is restorable through its whole
+  retention, from either the local or the off-site copy alone. After the loss of the VPS, a
+  set can be restored on a new server with a newly issued KMS credential. While the KMS is
+  unreachable no set can be restored (§8.9).
 - **Locations (approved):** a **local** backup volume on the VPS, separate from the data
   volume, and an **encrypted off-site** copy of the same set.
 - **Off-site expiry is enforced by the storage itself:** each object is written with a
@@ -740,7 +797,7 @@ destruction delay.
 | Time | Event | Enforced by |
 |---|---|---|
 | `S_e` | Epoch roll; backup set *e* written to the local volume and off-site. Its master-key version already carries its destruction time (`S_e + 6 days`), fixed at creation (pre-provisioning, §7.3). | service |
-| `S_{e+1}` (next roll), plus the hand-over | Epoch key *e* is no longer used; its plaintext leaves memory when the key-holder process that held it exits at the hand-over (target: within 1 hour of the roll). Bot and API processes restart, dropping caches of generation *e*. | service (key holder, process recycling) |
+| `S_{e+1}` (next roll), plus the hand-over | After the roll commit is confirmed, epoch key *e* is retired; its plaintext leaves memory when the key-holder process that held it exits at the hand-over (target: within 1 hour of the roll). Bot and API processes restart, dropping caches of generation *e*. If the roll has not committed, *e* stays current (F10). | service (key holder, process recycling) |
 | `S_e + 6 days` | Backup set *e* deleted from the local volume (service) and expires off-site (storage lifecycle). Destruction of master-key version *e* starts; the service also sends an explicit destruction request if it can reach the KMS. **Hard limit:** no process holds plaintext of epoch key *e* or of generation *e* keys (watchdogs; the key holder refuses epoch *e*). | storage provider, KMS provider, service |
 | `S_e + 6 days + d_KMS` ≤ `S_e + 7 days` | Master-key version *e* destroyed. | KMS provider |
 | `S_e + 7 days` | The verifier confirms: set *e* absent from both locations; version *e* reported destroyed. Anything else raises an alert (§8.9). | service |
@@ -775,17 +832,25 @@ Restore (by the owner, documented in `OPERATIONS.md`):
 
 1. The bot and API are stopped or in maintenance mode (they answer only with a Persian
    maintenance message; no user data is served).
-2. The tool (a separate short-lived process, §7.3) unwraps the set's key through the KMS
-   (only sets that still exist — at most 6 days old — can be restored; a set whose epoch
-   version has been destroyed cannot be restored, by design), verifies its integrity (GCM tags) and decrypts
-   it into a **staging directory** on tmpfs or an encrypted staging volume, never into the
-   live data path. Restored data is immediately re-keyed by an epoch roll.
-3. It loads every available ledger copy (live, second location, all backup sets), verifies
-   the chains and merges the valid entries (§8.2). Missing or unusable ledger → stop.
+2. The tool (a separate short-lived process, §7.3) unwraps the set's epoch key `E_e` through
+   the KMS (only sets that still exist — at most 6 days old — can be restored; a set whose
+   epoch version has been destroyed cannot be restored, by design), verifies its integrity
+   (GCM tags) and removes the backup-set layer into a **staging directory** on tmpfs or an
+   encrypted staging volume, never into the live data path. Inside, every key is still
+   wrapped under generation *e* and `E_e`; **nothing is re-wrapped yet.**
+3. It loads every available ledger copy (live, second location, all backup sets it can
+   open), verifies the chains and merges the valid entries (§8.2). Missing or unusable
+   ledger → stop.
 4. It applies every tombstone to the staging data: keys first, then rows, then blobs.
 5. It verifies that no tombstoned ID remains, that the database's recorded ledger head is
    not ahead of the merged ledger, and runs `PRAGMA integrity_check`.
-6. Only then does it swap the staging data into place and allow the services to start.
+6. **Only now** it re-keys the staging data directly from epoch *e* to the current epoch *c*
+   by a roll (§7.3, phase 2) in staging: `E_c` is unwrapped through the KMS from the live or
+   the restored `epoch_keys` (the restored pool covers *c* ≤ *e* + 5), or, if absent,
+   created with the destruction time of epoch *c*'s planned start; pool rows for epochs
+   before *c* are removed. A purged key is therefore never wrapped under a newer epoch.
+7. It runs the invariant check, swaps the staging data into place, exits (dropping `E_e`
+   and `E_c`), and allows the services to start.
 
 On **every** start, before serving anything, the bot repeats steps 3–5 against the live data
 (start-up replay). This also covers a backup copied over the live data by hand. Start-up
@@ -815,7 +880,7 @@ these copies do not reach the recorded head, it fails closed (§8.2).
   epoch version is destroyed — with or without the current keys; version destruction is
   scheduled at the set's expiry and verified; a 30-day master-key rotation changes nothing in
   these results.
-- Failure cases F1–F9 of §8.9, each with the expected outcome, including: rolls continue
+- Failure cases F1–F10 of §8.9, each with the expected outcome, including: rolls continue
   from the pre-provisioned pool for 5 days without the KMS while the key holder runs; a
   stopped service misses rolls and the deadline still holds; pool exhaustion makes the
   affected stored data unreadable on schedule rather than extending the deadline; alerts
@@ -830,6 +895,11 @@ these copies do not reach the recorded head, it fails closed (§8.2).
   | AC-K3 — server restart | All containers and the tmpfs volumes recreated during the outage (simulated reboot). | Same as AC-K2 (c); with the KMS reachable, normal start through KMS unwrap. |
   | AC-K4 — expired key material | Clock advanced past `S_e + 6 days` for a held epoch and for a cached generation; a stale wrapped epoch key offered to the key holder while the emulator's destruction delay is still running. | Each process that held them has exited (watchdog) or is refused by the key holder and restarted; the key holder refuses to load or use epoch *e* even though the emulator can still unwrap it; the production check for process age reports nothing older than its limit. |
   | AC-K6 — extraction protection | Key holder sent `SIGABRT`; `/proc/<pid>` dumpable flag read. | No core file anywhere; process non-dumpable; non-root `ptrace` refused. |
+  | AC-K7 — interrupted re-wrapping | Bot killed at each step of roll phase 2 (property test over random kill points, including mid-commit); key holder killed during phases 1–3; disk-full error during the commit. | The database is entirely in epoch *c* or entirely in *n*; every stored item decrypts; the key holder still has `E_c` until it has read the committed state; the retry succeeds; no item is lost or duplicated. |
+  | AC-K8 — partial database update | Rows of an older generation or a `retired` epoch row injected (a hand-copied database file); one wrapped row corrupted. | Invariant check detects it at start and after the roll; repair roll while that epoch is loadable; otherwise items shown as damaged with a content-free alert; nothing served half-wrapped or in plaintext. |
+  | AC-K9 — key-holder hand-over failure | Successor crashes; successor's key-check fails; socket takeover fails; hand-over after a failed roll. | Old process keeps serving and retries hourly with an alert; it exits at its hard limit (then KMS reload or F4); after a committed roll the retired key is absent from the successor; after a failed roll the still-current key is handed over and history stays readable. |
+  | AC-K10 — restoring backups from different epochs | For each retained set *e* = *c*−5 … *c*: restore from the local copy only and from the off-site copy only, with a fresh key holder that has no keys in memory; a set containing an image purged after the set was taken; a set past `S_e + 6 days`. | Each set restores using only `v_e` and `v_c` through the KMS; the purged image is tombstoned before any re-wrap and no copy of its key exists under generation *c* in the staging or live database or WAL; the result is entirely in epoch *c*; the expired set is refused; while the KMS is unreachable, restore is refused with a clear message. |
+  | AC-K11 — persistent roll failure | Roll made to fail from `S_{c+1}` on, KMS reachable. | `E_c` stays current and readable; alerts from the first failure, escalation every 6 hours from day 5; at `S_c + 6 days` the key is dropped and the version destroyed by `S_c + 7 days` (F10); the deadline is never extended. |
   | AC-K5 — attempted recovery after key destruction | An image purged at T; attacker material at `S_e + 7 days`: a copy of the database and WAL taken before the purge, every backup file ever written, the current `epoch_keys` table, a memory dump of the running key holder, bot and API (test hook), and the KMS credential. | The deleted image key cannot be unwrapped: the dumps contain no epoch key older than the current one and no key of a generation older than the current one; the emulator refuses to unwrap with destroyed version *e*; no combination yields the image's plaintext; same result with the 30-day rotation on or off. |
 
 - Content markers are never found in plaintext in the database, WAL, blobs, backups,
@@ -870,8 +940,9 @@ reliably by the deadline.
 | F5 — the off-site target is unreachable | Expiry happens on the storage side by lifecycle, independent of the service; the verifier alerts. | Kept. |
 | F6 — the KMS provider fails to enforce an accepted destruction, or its own service is down at the destruction time | Outside this system's control. The verifier detects that a version past `S_e + 7 days` is not destroyed, alerts, and repeats explicit destruction requests until the provider confirms. | **Not guaranteed.** The documented promise is limited to: "cryptographically unrecoverable within 7 days, provided the KMS provider enforces the destruction it accepted". G1 and G2 are unaffected. |
 | F7 — the bot or API restarts (any time, including a KMS outage) | Caches are empty; the process re-registers with the key holder and resumes without the KMS. Start-up replay runs first (§8.6). | Kept. |
-| F8 — the daily key-holder hand-over fails | The old process keeps serving (without the previous epoch key, which it dropped at the roll) and retries hourly with an alert. If no hand-over succeeds before its hard limit, it exits: with the KMS reachable the new process loads keys through the KMS; otherwise F4. | Kept (the hard limit is never extended). |
+| F8 — the daily key-holder hand-over fails | The old process keeps serving (without any retired epoch key) and retries hourly with an alert. If no hand-over succeeds before its hard limit, it exits: with the KMS reachable the new process loads keys through the KMS; otherwise F4. | Kept (the hard limit is never extended). |
 | F9 — key material reaches its limit | At `S_e + 6 days` any process still holding a key of epoch *e* or generation *e* exits (watchdog) or is refused by the key holder and restarted; the key holder refuses to load epoch *e* even while the KMS destruction delay runs. | Kept. |
+| F10 — the daily roll fails or is interrupted (crash, disk full, key-holder exit mid-roll) | The roll transaction rolls back; the database stays entirely in epoch *c*; `E_c` stays current and is handed over as current; stored history stays readable; the roll is retried every 15 minutes with a content-free alert, escalating to the owner every 6 hours from 5 days. No backup is taken until a roll succeeds. If no roll succeeds before `S_c + 6 days`, `E_c` is dropped at its hard limit and `v_c` is destroyed by `S_c + 7 days`: stored history then becomes unreadable, as in F2, and the service says so in Persian. | Kept — the documented trade-off; never extended and never silent. |
 
 **Proof that no cached or locally retained key makes deleted data recoverable after the
 deadline.** Take an image purged at T in epoch *e* (`S_e` ≤ T < `S_{e+1}`). Its key `K` is
@@ -889,6 +960,13 @@ is deleted at T, so no later generation ever wrapped `K`).
    set), which needs KMS version *e'*, destroyed by `S_{e'} + 7 days` ≤ `S_e + 7 days` ≤ T + 7 days.
 4. Pre-provisioned future keys never wrapped `K` (it was purged before their epochs began),
    and the restore tool obeys the same limits and refuses expired sets.
+5. Re-wrapping never creates a newer copy of `K`. A roll re-wraps only rows present at its
+   commit; purges and rolls hold the same lock, so a roll after T never sees `K`, and a roll
+   that commits before T leaves `K` under generation *e* of the epoch containing T; keys in
+   the ledger are purged, not re-wrapped. Copies written by a roll that later rolled back
+   (WAL residue) use the incoming epoch *n*, whose planned start precedes the attempt, so a
+   later deletion at T still meets `S_n + 7 days` ≤ T + 7 days. A restore applies tombstones
+   before re-keying (§8.6), so a restored purged key is never wrapped under the current epoch.
 
 Hence, after T + 7 days, no key held by any process, cache, file or backup can recover `K`.
 The proof's assumptions are stated, not hidden: the KMS enforces destruction (F6); the host
@@ -953,15 +1031,15 @@ The row records:
 | Table | Key columns and purpose |
 |---|---|
 | `users` | `user_key` PK, `account_id` (random, used in AAD and in the deletion ledger), `created_at`, `deletion_state`. The raw Telegram ID is never stored. |
-| `key_store` | `scope` (`user` or `image`), `owner_id`, `wrapped_key`, `wrapping_key_id`, `created_at`. Deleting a row gives G1; cryptographic erasure of residue follows within 7 days through epoch-version destruction (§8.0, §8.4). |
+| `key_store` | `scope` (`user`, `image` or `export`), `owner_id`, `wrapped_key`, `generation`, `epoch`, `created_at`; the only place where per-image and per-export keys are stored wrapped (the AAD binds scope, owner, generation and epoch). Deleting a row gives G1; cryptographic erasure of residue follows within 7 days through epoch-version destruction (§8.0, §8.4). |
 | `field_versions` | `field_id`, `version`, encrypted `value`, `source` (`ai_pass2`, `validation`, `user`), `actor`, `created_at`, `supersedes_version`, `restores_version`. Append-only (§21). |
-| `exports` | `id`, `user_key`, `created_at`, `filters_json` (no content), `parts`, `status`, `item_count`, `size`, wrapped per-export key, file ID, `expires_at`, `downloads_left`. File and key deleted at expiry (§22). |
+| `exports` | `id`, `user_key`, `created_at`, `filters_json` (no content), `parts`, `status`, `item_count`, `size`, file ID (its wrapped per-export key is in `key_store`), `expires_at`, `downloads_left`. File and key deleted at expiry (§22). |
 | `queue_state` | Persisted scheduler state: last processed Telegram `update_id`, circuit-breaker state (§19). |
 | `job_sources` | Unique keyed hash of (chat ID, message ID) per job, for idempotency (§19.5). |
 | `ledger_head` | Last applied deletion-ledger sequence and MAC (§8.2). |
-| `epoch_keys` | Epoch ID, master-key version reference, wrapped epoch key, created; old rows deleted at each roll (§7.3). |
+| `epoch_keys` | Epoch ID, master-key version reference, wrapped epoch key, key-check value, planned start, `state` (`current` or `pool`), created. Exactly one `current` row; the previous `current` row is deleted in the roll transaction (§7.3). |
 | Backup inventory (outside the database, beside the backups) | Set ID, epoch, created, locations, expiry (§8.5). |
-| `images` | `id`, `user_key`, `received_at`, `source` (photo or document), format, width, height, byte sizes, `content_hmac` (keyed, for duplicate hints), `wrapped_image_key`, blob IDs (original, prepared, thumb), `deleted_at`, `purge_after`. |
+| `images` | `id`, `user_key`, `received_at`, `source` (photo or document), format, width, height, byte sizes, `content_hmac` (keyed, for duplicate hints), blob IDs (the wrapped per-image key is in `key_store`) (original, prepared, thumb), `deleted_at`, `purge_after`. |
 | `processing_jobs` | `id`, `image_id`, `stage` (§19.1), `queued_at`, `started_at`, `finished_at`, `status` (§5.5), `technical_reason`, pass-1 and pass-2 states, `cancel_requested`. One image may have several jobs (re-analysis). |
 | `extraction_texts` | `job_id` PK, encrypted `raw_text` (pass 1, byte-exact), `received_at`. An immutability trigger rejects `UPDATE`. |
 | `correction_results` | `job_id` PK, encrypted `corrected_text`, `corrections_json`, `uncertain_json`, `suspicious_json`, `prompt_version`, `status` (`ok`, `failed`, `unusable`). Immutable. |
@@ -1209,7 +1287,7 @@ implements it is accepted. Until then, the current text stays in force and is an
 
 ## 17. Risks
 
-Risks R-31 to R-52 for this plan are defined only in [`../RISK_REGISTER.md`](../RISK_REGISTER.md)
+Risks R-31 to R-53 for this plan are defined only in [`../RISK_REGISTER.md`](../RISK_REGISTER.md)
 (section "Planned risks for the inserted phases").
 
 ## 18. Owner decisions Q1–Q12 (all approved, 2026-12-09)
@@ -1501,3 +1579,4 @@ to use the recommendations already established; each phase's approval confirms i
 | C9 | Revision 5: "a KMS outage longer than the backup window delays G3"; KMS destruction "pending period of at most 24 hours" while sets expired at 7 days. | Both allowed deletion to exceed the approved 7-day maximum. | Revision 6: destruction times fixed at version creation and enforced by the KMS; pre-provisioned epochs; backup expiry and destruction start at 6 days, completion by 7 days including the 24-hour delay (§8.5); failure cases F1–F6 with the one uncontrollable case (F6) stated explicitly (§8.9). |
 | C8 | Revision 4: residue of deleted data became undecryptable only at master-key retirement (up to 37 days), with the master key in a host secret file plus an offline copy. | Permanent deletion depended on master-key rotation; an offline copy and an on-host key file cannot be reliably destroyed. | Revision 5: master key in an external KMS without offline copies; daily epoch keys with per-epoch version destruction and per-user re-keying give G3 ≤ 7 days, independent of the 30-day rotation (§7.3, §8.0). |
 | C10 | Revision 6: the next 5 epoch keys are pre-provisioned, "plaintext kept only in process memory", so rolls and backups continue "without contacting the KMS for up to 5 days"; §11 and §14.1 gave the API process "the KEK". | Did not say which process holds plaintext keys, how they survive restarts, or how cached keys end; wrapped copies cannot be used without the KMS, so after any restart during an outage the claim was false; a KEK in the API contradicted the KMS design. | Revision 7: a dedicated key-holder process is the only holder of plaintext epoch keys and of the KMS credential, with daily in-memory hand-over and hard lifetime limits; bot and API caches and processes have the same limits; offline operation is claimed only while the key holder runs, and a restart during an outage is F4; proof and tests in §8.9 and §8.7 (AC-K1–AC-K6). |
+| C11 | Revision 7: "the old process drops the previous epoch's key at the roll and does not pass it on"; §8.6 re-keyed restored data "immediately" (step 2) before applying tombstones (step 4); §10 kept the wrapped per-image key both in `images` and in `key_store`. | Dropping the key before the roll is known to have committed would make history unreadable after an interrupted roll; re-keying before tombstones would wrap a purged key under the current epoch and keep it recoverable past T + 7 days; two copies of a wrapped key could diverge at a roll. | Revision 8: explicit wrapping table, four-phase roll with key-holder confirmation of the committed state, hand-over rule by committed state, F10, invariant and repair check, restore re-keys only after tombstones, a single `key_store` with generation and epoch; tests AC-K7–AC-K11 (§7.3, §8.4–§8.7, §8.9, §10). Architectural change for P7: the key holder reads the epoch state read-only; no change to D8–D16 or the 7-day maximum. |
