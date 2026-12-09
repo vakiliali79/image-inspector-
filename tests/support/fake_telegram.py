@@ -14,10 +14,12 @@ from aiogram.methods import (
     EditMessageText,
     GetFile,
     SendChatAction,
+    SendDocument,
     SendMessage,
     TelegramMethod,
 )
 from aiogram.types import (
+    BufferedInputFile,
     CallbackQuery,
     Chat,
     Document,
@@ -41,6 +43,7 @@ class FakeSession(BaseSession):
         self.reported_sizes: dict[str, int | None] = {}
         self.stream_urls: list[str] = []
         self.fail_methods: set[type] = set()
+        self.documents: list[tuple[str, bytes, str | None]] = []  # name, data, caption
         self.download_error: Exception | None = None
         self.download_hang: asyncio.Event | None = None
         self._ids = itertools.count(1000)
@@ -70,6 +73,16 @@ class FakeSession(BaseSession):
             ).as_(bot)
         if isinstance(method, AnswerCallbackQuery | SendChatAction):
             return True
+        if isinstance(method, SendDocument):
+            document = method.document
+            assert isinstance(document, BufferedInputFile)
+            self.documents.append((document.filename or "", document.data, method.caption))
+            return Message(
+                message_id=next(self._ids),
+                date=NOW,
+                chat=Chat(id=int(str(method.chat_id)), type="private"),
+                caption=method.caption,
+            ).as_(bot)
         if isinstance(method, GetFile):
             if method.file_id not in self.files:
                 raise TelegramBadRequest(method=method, message="file not found")

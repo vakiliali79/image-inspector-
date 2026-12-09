@@ -85,7 +85,10 @@ Scope:
 - Fusion logic, uncertainty threshold, fallback when the model is missing.
 - Evaluation on a labelled category set: confusion matrix, latency, RAM. Decision on the default mode per VPS tier.
 
-## Phase 6 — Intelligent report engine (size: M) — not started; requires the owner's explicit authorisation
+## Phase 6 — Intelligent report engine (size: M) — implemented, awaiting the owner's review
+
+Implementation, scores, layout, splitting, TXT, tests and open items: `docs/phases/PHASE_6.md`. A typed report (`report/`) built from the unchanged OCR, quality and classification results, with a quality score and a readability score (heuristic estimates with factors, built from the accepted Phase 4 severities), Persian short and full templates, ASCII digits, Telegram HTML escaping, deterministic splitting, and a UTF-8 `.txt` when the report needs more than 3 messages or the user asks for it. If report generation fails, the bot falls back to the Phase 5 reply. Open: the manual Telegram rendering test on real clients (so no directional marks are inserted yet); the score weights are not calibrated on real images (Phase 7); the TXT ends with verbatim `text_norm` and `text_raw` sections (owner decision, 2026-12-09). Phase 7 starts only on the owner's explicit authorisation.
+
 
 Scope:
 - Quality score and readability score (ARCHITECTURE §9) with factor explanations.

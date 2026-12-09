@@ -45,6 +45,10 @@ ignore = []
 "image_inspector/bot/messages_fa.py" = ["RUF001"]
 "image_inspector/bot/quality_fa.py" = ["RUF001"]
 "image_inspector/bot/classify_fa.py" = ["RUF001"]
+"image_inspector/bot/report_fa.py" = ["RUF001"]
+"tests/test_report*.py" = ["RUF001", "RUF003"]
+# pytest fixture imported from test_bot and requested by name.
+"tests/test_bot_report.py" = ["RUF001", "F811"]
 "tests/test_quality*.py" = ["RUF001", "S311"]
 # Synthetic quality fixtures: a seeded RNG for reproducible images, not for security.
 "tests/support/quality_images.py" = ["S311"]

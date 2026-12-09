@@ -18,6 +18,7 @@ from aiogram.enums import ChatAction, ChatType
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandStart
 from aiogram.types import (
+    BufferedInputFile,
     CallbackQuery,
     Chat,
     InlineKeyboardButton,
@@ -28,6 +29,7 @@ from aiogram.types import (
 )
 
 from image_inspector.bot import messages_fa as fa
+from image_inspector.bot import report_fa
 from image_inspector.bot.intake import INPUT_NAME, download_to_job, precheck
 from image_inspector.bot.limits import AdmissionControl
 from image_inspector.classify.result import ClassificationResult
@@ -48,6 +50,7 @@ from image_inspector.logging_setup import (
 )
 from image_inspector.ocr.result import OcrResult
 from image_inspector.quality.result import QualityResult
+from image_inspector.report.model import build_report
 from image_inspector.security.pseudonym import Pseudonymizer
 from image_inspector.security.tempfiles import TempStorage
 from image_inspector.storage.db import AsyncDatabase, EventStatus, UserSettings
@@ -116,6 +119,15 @@ declare_event(
     decided=BoolField(),
     classify_ms=IntField(0, 3_600_000),
 )
+# Phase 6: report shape only (detail level, message count, why a TXT was attached).
+# Never the report, its text, scores or the label.
+declare_event(
+    "report_built",
+    detail=EnumField({"short", "full"}),
+    messages=IntField(1, 50),
+    txt=EnumField({"none", "long", "requested"}),
+)
+declare_event("report_failed", error_type=BOT_ERROR_TYPE_FIELD)
 
 
 def _error_type(exc: BaseException) -> str:
@@ -155,12 +167,12 @@ async def _reply(message: Message, text: str, **kwargs: Any) -> Message | None:
     return result if isinstance(result, Message) else None
 
 
-async def _edit(status: Message | None, chat: Message, text: str) -> None:
+async def _edit(status: Message | None, chat: Message, text: str, **kwargs: Any) -> None:
     if status is not None:
-        ok = await _safe(status.edit_text(text))
+        ok = await _safe(status.edit_text(text, **kwargs))
         if ok is not None:
             return
-    await _reply(chat, text)
+    await _reply(chat, text, **kwargs)
 
 
 # ------------------------------------------------------------------ middlewares
@@ -401,12 +413,20 @@ async def _record(
         log_event(logger, logging.ERROR, "storage_failed", error_code=exc.code.value)
 
 
-def _result_texts(outcome: JobOutcome) -> list[str]:
-    """Reply messages for a successful job: the OCR text if OCR ran, else image facts."""
+@dataclass(frozen=True, slots=True)
+class ReplyPlan:
+    """What to send for a successful job (Phase 6): messages, their parse mode, and an
+    optional ``.txt`` attachment. Built in memory only; never stored."""
+
+    messages: list[str]
+    parse_mode: str | None = None
+    txt: bytes | None = None
+
+
+def _facts(outcome: JobOutcome) -> list[str]:
     meta = outcome.metadata
-    if meta is None:  # pragma: no cover - "ok" always carries metadata
-        return [fa.error(ErrorCode.INTERNAL, get_correlation_id())]
-    facts = fa.image_facts(
+    assert meta is not None  # noqa: S101 - "ok" always carries metadata
+    return fa.image_facts(
         fmt=meta.format,
         width=meta.width,
         height=meta.height,
@@ -416,9 +436,52 @@ def _result_texts(outcome: JobOutcome) -> list[str]:
         had_metadata=meta.had_metadata,
         frame_count=meta.frame_count,
     )
-    if outcome.ocr is not None:
-        return fa.ocr_result(outcome.ocr, facts, outcome.quality, outcome.classification)
-    return [fa.result(facts)]
+
+
+def _result_plan(outcome: JobOutcome, prefs: UserSettings) -> ReplyPlan:
+    """The Phase 6 report when OCR ran (HTML, maybe a TXT), else the image facts.
+
+    If building or rendering the report fails, the accepted Phase 5 plain-text reply is
+    sent instead: the report reads the stage results and never modifies them, so the
+    OCR, quality and classification results are still intact (PHASE_6.md §4)."""
+    if outcome.metadata is None:  # pragma: no cover - "ok" always carries metadata
+        return ReplyPlan([fa.error(ErrorCode.INTERNAL, get_correlation_id())])
+    facts = _facts(outcome)
+    if outcome.ocr is None:
+        return ReplyPlan([fa.result(facts)])
+    try:
+        report = build_report(
+            metadata=outcome.metadata,
+            ocr=outcome.ocr,
+            quality=outcome.quality,
+            classification=outcome.classification,
+            facts=facts,
+            detail=prefs.detail,
+            list_uncertain=prefs.low_conf_list,
+        )
+        rendered = report_fa.render(report, attach_txt=prefs.attach_txt)
+    except Exception as exc:
+        log_event(logger, logging.ERROR, "report_failed", error_type=_error_type(exc))
+        fallback = fa.ocr_result(outcome.ocr, facts, outcome.quality, outcome.classification)
+        return ReplyPlan(fallback)
+    log_event(
+        logger,
+        logging.INFO,
+        "report_built",
+        detail=prefs.detail,
+        messages=len(rendered.messages),
+        txt=rendered.txt_reason,
+    )
+    return ReplyPlan(rendered.messages, "HTML", rendered.txt)
+
+
+async def _prefs(ctx: BotContext, user_key: str) -> UserSettings:
+    """The user's report settings; defaults if storage is unavailable."""
+    try:
+        return await ctx.db.get_settings(user_key)
+    except StorageError as exc:
+        log_event(logger, logging.ERROR, "storage_failed", error_code=exc.code.value)
+        return UserSettings()
 
 
 async def process_image(
@@ -496,10 +559,18 @@ async def process_image(
                 _log_quality(outcome.quality)
             if outcome.classification is not None:
                 _log_classification(outcome.classification)
-            first, *rest = _result_texts(outcome)
-            await _edit(status, message, first)
+            plan = _result_plan(outcome, await _prefs(ctx, user_key))
+            first, *rest = plan.messages
+            await _edit(status, message, first, parse_mode=plan.parse_mode)
             for text in rest:
-                await _reply(message, text)
+                await _reply(message, text, parse_mode=plan.parse_mode)
+            if plan.txt is not None:
+                await _safe(
+                    message.answer_document(
+                        BufferedInputFile(plan.txt, filename=report_fa.TXT_NAME),
+                        caption=report_fa.TXT_CAPTION,
+                    )
+                )
             return
         code = outcome.error_code or ErrorCode.INTERNAL
         log_event(logger, logging.INFO, "image_rejected", stage="worker", error_code=code.value)

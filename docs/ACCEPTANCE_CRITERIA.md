@@ -116,26 +116,26 @@ Status (2026-12-09): **accepted by the owner**, including all documented limitat
 
 ## Phase 6 — Report engine
 
-Status: **not started**; requires the owner's explicit authorisation.
+Status (2026-12-09): **implemented, awaiting the owner's review**; not accepted. Evidence: `docs/phases/PHASE_6.md` §5 and §8. The manual rendering test is open.
 
-- [ ] Quality and readability scores are deterministic for given metrics, bounded to 0-100, and monotonic in each penalty (property tests).
-- [ ] Readability is N/A when no text exists.
-- [ ] Every score lists its top contributing factors.
-- [ ] **No Persian or Arabic-Indic digit appears in any rendered report or in `text_norm`** (tested across all snapshot fixtures, including OCR text containing Persian digits).
-- [ ] **Text representations**:
-  - [ ] `text_norm` differs from `text_raw` only at positions covered by enabled rules N1–N4 (a character-level diff test).
-  - [ ] N4 (Yeh/Kaf) fires only when enabled.
-  - [ ] `text_raw` is never modified.
-  - [ ] ZWNJ and all uncovered characters are preserved (property test).
-- [ ] **Bidi**:
-  - [ ] Tests assert that no directional control characters (U+200E, U+200F, U+202A–U+202E, U+2066–U+2069) appear in `text_raw`, `text_norm`, the extracted-text section of the report or the TXT attachment.
-  - [ ] Template text contains only the marks chosen from the rendering test.
-  - [ ] Logical order of extracted text is unchanged from the OCR stage to the delivered message and the TXT (code-point equality test).
-- [ ] **Telegram rendering test** (manual, documented with screenshots): Telegram Android, iOS, Desktop and Web (at least those available to the owner/dev, minimum 2), covering Persian with ASCII numbers, percentages, scores like `87/100`, dates like `1405/09/15`, embedded English words, and lines starting with a number or a Latin word. Problems found are fixed or recorded.
-- [ ] HTML escaping: OCR text containing `<`, `>`, `&` renders safely (tested).
-- [ ] Messages ≤ 4096 characters each. Long text produces a `.txt` attachment (tested at the threshold boundaries).
-- [ ] Uncertain text is visibly marked. The "OCR confidence is not accuracy" wording is present.
-- [ ] Snapshot tests for short and full reports, for a document, a photo without text, and a severely degraded image.
+- [x] Quality and readability scores are deterministic for given metrics, bounded to 0-100, and monotonic in each penalty (property tests). *(`tests/test_report_scores.py`; the scores use the Phase 4 issue severities, PHASE_6.md §2.)*
+- [x] Readability is N/A when no text exists.
+- [x] Every score lists its top contributing factors.
+- [x] **No Persian or Arabic-Indic digit appears in any rendered report or in `text_norm`** (tested across all snapshot fixtures, including OCR text containing Persian digits).
+- [x] **Text representations** *(Phase 3 builder, `tests/test_ocr_text.py`; reused unchanged)*:
+  - [x] `text_norm` differs from `text_raw` only at positions covered by enabled rules N1–N4 (a character-level diff test).
+  - [x] N4 (Yeh/Kaf) fires only when enabled.
+  - [x] `text_raw` is never modified. *(Also checked after rendering: `test_report_does_not_modify_stage_results`.)*
+  - [x] ZWNJ and all uncovered characters are preserved (property test).
+- **Bidi**:
+  - [x] Tests assert that no directional control characters (U+200E, U+200F, U+202A–U+202E, U+2066–U+2069) appear in `text_raw`, `text_norm`, the extracted-text section of the report or the TXT attachment. *(The report's presentation copy strips them; `text_raw` keeps what OCR returned, so the assertion is made on the messages, the report part of the TXT and its `text_norm` section. By the owner's decision of 2026-12-09, the TXT ends with a labelled `Raw OCR Text (text_raw)` section that holds `text_raw` verbatim, including any such characters and Persian digits: it is the one deliberate exception, PHASE_6.md §3.)*
+  - [ ] Template text contains only the marks chosen from the rendering test. **Open**: no marks are inserted until the rendering test is done.
+  - [x] Logical order of extracted text is unchanged from the OCR stage to the delivered message and the TXT (code-point equality test).
+- [ ] **Telegram rendering test** (manual, documented with screenshots): Telegram Android, iOS, Desktop and Web (at least those available to the owner/dev, minimum 2), covering Persian with ASCII numbers, percentages, scores like `87/100`, dates like `1405/09/15`, embedded English words, and lines starting with a number or a Latin word. Problems found are fixed or recorded. **Not done**: it needs the owner's real Telegram clients (PHASE_6.md §6).
+- [x] HTML escaping: OCR text containing `<`, `>`, `&` renders safely (tested).
+- [x] Messages ≤ 4096 characters each. Long text produces a `.txt` attachment (tested at the threshold boundaries).
+- [x] Uncertain text is visibly marked. The "OCR confidence is not accuracy" wording is present.
+- [x] Snapshot tests for short and full reports, for a document, a photo without text, and a severely degraded image.
 
 ## Phase 7 — Integration and testing
 
