@@ -179,7 +179,9 @@ Targets are provisional. They will be confirmed against the real VPS specs and m
 
 > **Planned changes (2026-12-09; not yet in force).** NFR-SEC-01, FR-BOT-03 and FR-ADM-04 will
 > be replaced when Phase 7 is accepted (encrypted per-user storage, 30-day Recently Deleted,
-> delete-all extended to all content and keys; decision D2 approved). NFR-SEC-07 will change
+> delete-all extended to all content and keys, byte-exact raw text, exact original images,
+> backups that expire within 7 days and cannot restore deleted content; decision D2 and
+> Q1–Q12 approved). NFR-SEC-07 will change
 > only in Phase 13 (one authorised HTTPS port behind a reverse proxy for the Mini App API).
 > Until then the current requirements apply. Exact text: [phases/CATEGORIZATION_PLAN.md](phases/CATEGORIZATION_PLAN.md) §16.
 

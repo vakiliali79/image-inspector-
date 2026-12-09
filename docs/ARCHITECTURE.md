@@ -168,7 +168,13 @@ InspectionResult : image_meta(w,h,format,orig_w,orig_h), orientation, issues[], 
 > Original images, extracted and corrected text and structured financial records will be
 > stored **encrypted at rest** (AES-256-GCM, envelope keys), isolated per user, served only
 > through authorised backend endpoints, kept until the user deletes them, held in Recently
-> Deleted for 30 days and then purged; delete-all stays immediate. Until Phase 7 is accepted,
+> Deleted for 30 days and then purged; delete-all stays immediate. The exact original upload
+> (with embedded metadata, never shown) is kept; only metadata-stripped derivatives are
+> displayed. Pass-1 text is stored byte-exact; display transforms are presentation-only.
+> Purged items are crypto-shredded at once; backups use per-backup keys destroyed after 7
+> days, and a deletion ledger is applied on every restore and start, so a backup cannot
+> restore deleted content. Per-user daily counts: 400 days (removed by delete-all); global
+> statistics: 365 days; quota 2 GB per user. Until Phase 7 is accepted,
 > everything in this section, including the "Never stored" list and `tests/test_storage.py`,
 > remains in force unchanged. Exact replacement text: [CATEGORIZATION_PLAN.md](phases/CATEGORIZATION_PLAN.md) §16.
 

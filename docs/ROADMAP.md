@@ -95,7 +95,7 @@ Scope:
 - Fusion logic, uncertainty threshold, fallback when the model is missing.
 - Evaluation on a labelled category set: confusion matrix, latency, RAM. Decision on the default mode per VPS tier.
 
-## Phase 6 — Intelligent report engine (size: M) — implemented, awaiting the owner's review
+## Phase 6 — Intelligent report engine (size: M) — superseded by the DeepSeek migration (owner decision Q12, 2026-12-09)
 
 Implementation, scores, layout, splitting, TXT, tests and open items: `docs/phases/PHASE_6.md`. A typed report (`report/`) built from the unchanged OCR, quality and classification results, with a quality score and a readability score (heuristic estimates with factors, built from the accepted Phase 4 severities), Persian short and full templates, ASCII digits, Telegram HTML escaping, deterministic splitting, and a UTF-8 `.txt` when the report needs more than 3 messages or the user asks for it. If report generation fails, the bot falls back to the Phase 5 reply. Open: the manual Telegram rendering test on real clients (so no directional marks are inserted yet); the score weights are not calibrated on real images (Phase 7); the TXT ends with verbatim `text_norm` and `text_raw` sections (owner decision, 2026-12-09). Phase 7 starts only on the owner's explicit authorisation.
 
@@ -108,24 +108,30 @@ Scope:
 - Uncertain-text marking and the "OCR confidence ≠ accuracy" wording.
 - Snapshot tests of rendered reports.
 
-## Inserted phases: secure history, two-pass correction, categorisation, review, Mini App (plan revision 2, 2026-12-09)
+> **Status (2026-12-09, owner decision Q12):** Phase 6 is superseded by the DeepSeek migration; its
+> OCR report code no longer exists. Final acceptance of the migration depends on the owner's
+> documented real Telegram test ([phases/DEEPSEEK_MIGRATION.md](phases/DEEPSEEK_MIGRATION.md) §8).
+
+## Inserted phases: secure history, two-pass correction, categorisation, review, Mini App (plan revision 3, 2026-12-09)
 
 Full architecture, decision table D1–D8, conflicts with existing requirements, risks, open
 questions (Q1–Q12) and acceptance criteria:
 [phases/CATEGORIZATION_PLAN.md](phases/CATEGORIZATION_PLAN.md). **Nothing below has started.**
-D2 (encrypted storage) is approved as architecture only; D6 retention and D5 (hosting
-deferred) are approved; the remaining decisions are proposed and pending approval. The
-phase numbers are final only after the closure step.
+D2 (encrypted storage) is approved as architecture only; D6 retention, D5 (hosting
+deferred) and the owner's answers Q1–Q12 are approved; the remaining design of D1, D3, D4,
+D7 and the order D8 are pending approval. The phase numbers are final once the owner
+records the migration test result and approves Phase 7.
 
-- **Closure (before Phase 7)**: the owner records the Phase 6 outcome (proposed: superseded
-  by the migration) and accepts the DeepSeek migration against a checklist that includes the
-  owner's own Telegram test. Exit: both recorded in the docs.
+- **Closure (before Phase 7)**: Phase 6 is recorded as superseded (done). Exit: the owner
+  records the real Telegram test of the DeepSeek migration against its checklist.
 - **Phase 7 — Secure storage, encryption and the deletion lifecycle** (size: L): normalised
   schema and forward-only migrations; envelope encryption (AES-256-GCM, per-user and
-  per-image keys); encrypted private blob store (original, prepared, thumbnail); pass-1 text
-  stored byte-exact; per-pass token usage and versioned pricing; Recently Deleted (30 days),
-  backend purge, immediate delete-all; backups; privacy docs and `/help` updated in the same
-  change. Exit: plan §15.8.
+  per-image keys); encrypted private blob store (exact original with metadata, stripped
+  display image and thumbnail); pass-1 text stored byte-exact with presentation-only display
+  transforms; per-pass token usage and versioned USD pricing; 2 GB quota; Recently Deleted
+  (30 days), backend purge, immediate delete-all; deletion ledger, per-backup keys expiring at
+  7 days and a restore that cannot resurrect deleted data; privacy docs and `/help` updated in
+  the same change. Exit: plan §15.8.
 - **Phase 8 — Pass 2: contextual correction, structured extraction, categorisation** (size:
   L): one extra request per image; Section 2 «نتیجه بازبینی و اصلاح هوشمند» at the end of the
   report; Section 1 never modified; deterministic digit-preservation checks; categories A–E;

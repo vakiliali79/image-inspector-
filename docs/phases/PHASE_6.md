@@ -4,7 +4,9 @@
 > by the DeepSeek migration ([DEEPSEEK_MIGRATION.md](DEEPSEEK_MIGRATION.md)). It is kept as
 > history only; none of the code, settings or Docker stages it describes exist any more.
 
-Status: **implemented; awaiting the owner's review.** It is not accepted. Branch
+Status: **superseded by the DeepSeek migration** (owner decision Q12, 2026-12-09). It was
+implemented and never accepted; final acceptance of the replacement depends on the owner's
+documented real Telegram test (`DEEPSEEK_MIGRATION.md` §8). Original status line: implemented; awaiting the owner's review. Branch
 `ccr-e53f2e54-nn9xuh` starts from the Phase 5 acceptance commit `3ac1482`. Before work
 began, that commit matched `origin/ccr-e53f2e54-nn9xuh` and the tree was clean. Nothing
 is merged into `main` or deployed. Phase 7 is not started.

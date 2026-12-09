@@ -65,4 +65,7 @@ These apply once the corresponding phase is implemented. Details and mitigations
 | R-35 | Labels taken as proof (for example "incoming transfer"). | Descriptive wording, disclaimers, no operational endpoints, route allow-list test. | 8–11 |
 | R-36 | Cost growth from two passes; storage growth from originals. | Per-pass usage tracking, dashboards, quotas, measurement in Phase 12. | 7, 8, 12 |
 | R-37 | Attack surface of the public HTTPS endpoint. | `initData` validation, sessions, rate limits, strict CSP, reverse proxy, one authorised port. | 10, 13 |
-| R-38 | Purged data persists in rotating backups. | Documented window of at most 7 days; optional key shredding for backups (Q5). | 7 |
+| R-38 | Purged data persists in rotating backups. | Window of at most 7 days (Q5, approved); per-backup keys destroyed on expiry; no application or admin path reads backups. | 7 |
+| R-39 | A restore resurrects permanently deleted content. | Deletion ledger kept outside the database, in two locations and in every backup; applied by the restore tool and at every start; fail closed without it; tested. | 7 |
+| R-40 | Stored original metadata (GPS, device) leaks. | Metadata exists only inside the encrypted original; never extracted, logged or served; derivatives stripped; scan tests. | 7, 10 |
+| R-41 | The vendored Telegram WebApp script is outdated or tampered with. | Pinned SHA-256 test; documented source, licence, review; monthly update check. | 11 |

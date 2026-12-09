@@ -149,9 +149,14 @@ The removed module `vision/schema.py` provided local digit normalisation and the
 - **Images now leave the server**: bank receipts and cards are sent to DeepSeek, an external processor. `/help` says so.
 - Financial safety: the prompt and the report say the result is unverified. The bot has no code path that verifies, authorises or creates anything.
 - **Planned change (2026-12-09).** Today nothing from the image or the answer is stored. When
-  Phase 7 is accepted (decision D2 approved), images and results will be stored encrypted
-  per user, with a 30-day Recently Deleted and immediate delete-all; `/help` is updated in
-  the same change. See [CATEGORIZATION_PLAN.md](CATEGORIZATION_PLAN.md) §7–§8.
+  Phase 7 is accepted (decision D2 and Q1–Q12 approved), images and results will be stored
+  encrypted per user: the exact original with its metadata (never shown), a byte-exact
+  pass-1 text, a 30-day Recently Deleted, immediate delete-all, and backups that expire within
+  7 days and cannot restore deleted content. `/help` is updated in the same change. See
+  [CATEGORIZATION_PLAN.md](CATEGORIZATION_PLAN.md) §7–§8.
+- **Known gap for Phase 7:** the parser currently returns the answer trimmed
+  (`text.strip()`). That is harmless while nothing is stored, but Phase 7 must store the
+  untrimmed `content` and keep trimming in the presentation layer.
 
 ## 6. Configuration and deployment
 
@@ -174,3 +179,25 @@ These are minimal checks only, as instructed; no benchmark or accuracy evaluatio
 - the Docker runtime build and `--self-check`.
 
 The results are in the commit and in the final report.
+
+## 8. Acceptance checklist (Phase 6 superseded; owner decision Q12, 2026-12-09)
+
+Phase 6 is recorded as superseded by this migration. The migration is **implemented, not
+accepted**. Final acceptance needs every item below, with the real Telegram test documented
+by the owner:
+
+- [x] Full test gate green on the branch (779 passed, 2 skipped: no Docker daemon; one
+      permission test skipped as root), recorded at commit `28ed515` and re-run at `6f1ecdb`.
+- [ ] `--self-check` passes in the image that is deployed.
+- [x] No OCR engine, model, quality or classification code left in the code or image.
+- [x] The provider name is absent from every Telegram reply («پردازشگر تصویر»), with a
+      regression test.
+- [x] Content-free HTTP 200 response diagnostics (`vision_response_shape`).
+- [ ] **Owner's real Telegram test**, documented here: date, deployed commit, number and kinds
+      of images (receipt, card, other), whether each reply arrived, any error codes with
+      correlation IDs. No image content or financial values are written here.
+- [ ] Owner's acceptance statement.
+
+No real request to the processor has been made from this development environment, and this
+session has not deployed anything.
+
