@@ -172,3 +172,13 @@ def test_models_dir_is_ignored_except_the_manifest() -> None:
     rules = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
     assert "models/*" in rules
     assert "!models/MANIFEST.json" in rules
+
+
+def test_phase5_adds_no_model_or_ml_dependency() -> None:
+    """Phase 5 ships the rules classifier only: no checkpoint, no ML runtime, no NumPy."""
+    manifest = (ROOT / "models" / "MANIFEST.json").read_text(encoding="utf-8").lower()
+    assert "clip" not in manifest
+    lock = (ROOT / "uv.lock").read_text(encoding="utf-8")
+    for package in ("onnxruntime", "torch", "numpy", "open-clip-torch", "transformers"):
+        assert f'name = "{package}"' not in lock, package
+    assert 'name = "opencv' not in lock

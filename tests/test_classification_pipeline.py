@@ -275,14 +275,13 @@ def test_classify_package_is_advisory_only() -> None:
                 assert node.attr not in ("save", "write_bytes", "write_text", "urlopen")
 
 
-def test_no_model_files_or_ml_dependencies() -> None:
-    """Phase 5 ships the rules classifier only: no checkpoint, no ML runtime."""
-    manifest = json.loads((ROOT / "models" / "MANIFEST.json").read_text(encoding="utf-8"))
-    assert "clip" not in json.dumps(manifest).lower()
-    assert "siglip" not in json.dumps(manifest).lower()
-    lock = (ROOT / "uv.lock").read_text(encoding="utf-8")
-    for package in ("onnxruntime", "torch", "numpy", "open-clip", "transformers", "opencv"):
-        assert f'name = "{package}"' not in lock, package
+def test_no_ml_runtime_is_installed() -> None:
+    """Phase 5 ships the rules classifier only. Runs on the host and in the image; the
+    repository check (MANIFEST.json, uv.lock) is in test_repo_hygiene.py."""
+    import importlib.util
+
+    for module in ("onnxruntime", "torch", "numpy", "open_clip", "transformers", "cv2"):
+        assert importlib.util.find_spec(module) is None, module
 
 
 # ------------------------------------------------------------------ runtime and memory
