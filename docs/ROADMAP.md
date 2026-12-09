@@ -17,6 +17,8 @@
 5. **The next phase starts only after explicit approval from the owner.**
 6. No deployment and no change to the VPS without explicit authorisation. Unrelated VPS services are never touched.
 7. No paid AI APIs. Persian OCR requirements are never compromised. ASCII digits in all numeric output.
+8. Since the DeepSeek migration, item 7's "No paid AI APIs" is superseded: the configured external image processor is a paid API, and its usage and estimated cost are tracked and shown to users (CATEGORIZATION_PLAN.md §9). ASCII digits in all numeric output still applies.
+9. No phase is marked complete without recorded evidence (real test output and the owner's acceptance).
 
 Effort estimates are rough working-session sizes, not calendar promises.
 
@@ -106,18 +108,37 @@ Scope:
 - Uncertain-text marking and the "OCR confidence ≠ accuracy" wording.
 - Snapshot tests of rendered reports.
 
-## Inserted phases: categorisation, review workflow, Mini App (planned 2026-12-09; awaiting approval)
+## Inserted phases: secure history, two-pass correction, categorisation, review, Mini App (plan revision 2, 2026-12-09)
 
-Full plan, open owner decisions (D1–D8) and exit criteria:
-[phases/CATEGORIZATION_PLAN.md](phases/CATEGORIZATION_PLAN.md). Nothing below has started.
+Full architecture, decision table D1–D8, conflicts with existing requirements, risks, open
+questions (Q1–Q12) and acceptance criteria:
+[phases/CATEGORIZATION_PLAN.md](phases/CATEGORIZATION_PLAN.md). **Nothing below has started.**
+D2 (encrypted storage) is approved as architecture only; D6 retention and D5 (hosting
+deferred) are approved; the remaining decisions are proposed and pending approval. The
+phase numbers are final only after the closure step.
 
-- **Phase 6 closure**: owner review of Phase 6 and of the DeepSeek migration.
-- **Phase 7 — Data model and encrypted storage** (size: L): multi-record schema per image, field-level encryption, isolation by `user_key`, Recently Deleted (30 days) and purge. This reverses NFR-SEC-01 and needs decision D2.
-- **Phase 8 — Structured extraction and categorisation** (size: L): receipt, transaction, card, account and quality/status categories; deterministic validation; technical failures kept separate from image quality; confidence `unavailable` unless measured.
-- **Phase 9 — Review workflow and audit trail** (size: M).
-- **Phase 10 — Mini App backend** (size: L): `initData` authentication, per-user API, no financial-operation routes.
-- **Phase 11 — Mini App frontend** (size: L): Persian RTL glassmorphism UI (design per D3).
-- The former Phases 7 and 8 below become **Phase 12** and **Phase 13**.
+- **Closure (before Phase 7)**: the owner records the Phase 6 outcome (proposed: superseded
+  by the migration) and accepts the DeepSeek migration against a checklist that includes the
+  owner's own Telegram test. Exit: both recorded in the docs.
+- **Phase 7 — Secure storage, encryption and the deletion lifecycle** (size: L): normalised
+  schema and forward-only migrations; envelope encryption (AES-256-GCM, per-user and
+  per-image keys); encrypted private blob store (original, prepared, thumbnail); pass-1 text
+  stored byte-exact; per-pass token usage and versioned pricing; Recently Deleted (30 days),
+  backend purge, immediate delete-all; backups; privacy docs and `/help` updated in the same
+  change. Exit: plan §15.8.
+- **Phase 8 — Pass 2: contextual correction, structured extraction, categorisation** (size:
+  L): one extra request per image; Section 2 «نتیجه بازبینی و اصلاح هوشمند» at the end of the
+  report; Section 1 never modified; deterministic digit-preservation checks; categories A–E;
+  technical failures kept separate from image quality; confidence `unavailable` unless
+  validated. Exit: plan §15.2.
+- **Phase 9 — Manual review and audit trail** (size: M). Exit: plan §15.3.
+- **Phase 10 — Mini App backend and authentication** (size: L): `initData` validation,
+  sessions, per-user authorisation, IDOR tests, no financial-operation routes. Exit: plan §15.4.
+- **Phase 11 — Mini App frontend** (size: L): Persian RTL iOS-style glassmorphism, dashboard,
+  history, financial records, review queue, Recently Deleted, help. Exit: plan §15.5.
+- The former Phases 7 and 8 below become **Phase 12** (integration, now including cost per
+  image over both passes and storage growth) and **Phase 13** (deployment, now including
+  domain, TLS, reverse proxy and one authorised HTTPS port; no VPS change before then).
 
 ## Phase 7 — Integration and testing (size: L) → renumbered Phase 12
 

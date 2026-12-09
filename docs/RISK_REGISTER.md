@@ -50,3 +50,19 @@ Scales: Likelihood (L) and Impact (I) are rated 1-5. Score = L × I. Owner is "d
 - Very small, decorative, curved or handwritten text may be missed or misread.
 - Image categories are broad guesses from rules (and, if enabled, a local model). The bot does not "understand" the image.
 - Quality findings are estimates from signal measurements and can be wrong on artistic or unusual images.
+
+## Planned risks for the inserted phases (2026-12-09)
+
+These apply once the corresponding phase is implemented. Details and mitigations:
+[phases/CATEGORIZATION_PLAN.md](phases/CATEGORIZATION_PLAN.md) §17.
+
+| ID | Risk | Main mitigation | Phase |
+|---|---|---|---|
+| R-31 | Breach of stored financial data and images (database, blobs or backups copied). | Envelope encryption with AAD, separate master key, encrypted backups, least-privilege processes, no public URLs. | 7 |
+| R-32 | Loss of the master key makes all history unreadable. | Offline key copy kept separately from data backups; rotation and restore drills. | 7 |
+| R-33 | Cross-user access (IDOR) through the API. | Composite foreign keys, scoped repository layer, random IDs, 404 for foreign IDs, IDOR tests. | 7, 10 |
+| R-34 | Pass 2 silently changes financial values. | Prompt rules, deterministic digit-preservation checks, immutable pass 1, separate report sections. | 8 |
+| R-35 | Labels taken as proof (for example "incoming transfer"). | Descriptive wording, disclaimers, no operational endpoints, route allow-list test. | 8–11 |
+| R-36 | Cost growth from two passes; storage growth from originals. | Per-pass usage tracking, dashboards, quotas, measurement in Phase 12. | 7, 8, 12 |
+| R-37 | Attack surface of the public HTTPS endpoint. | `initData` validation, sessions, rate limits, strict CSP, reverse proxy, one authorised port. | 10, 13 |
+| R-38 | Purged data persists in rotating backups. | Documented window of at most 7 days; optional key shredding for backups (Q5). | 7 |

@@ -148,6 +148,10 @@ The removed module `vision/schema.py` provided local digit normalisation and the
   It never carries image content, extracted values, the prompt or the response.
 - **Images now leave the server**: bank receipts and cards are sent to DeepSeek, an external processor. `/help` says so.
 - Financial safety: the prompt and the report say the result is unverified. The bot has no code path that verifies, authorises or creates anything.
+- **Planned change (2026-12-09).** Today nothing from the image or the answer is stored. When
+  Phase 7 is accepted (decision D2 approved), images and results will be stored encrypted
+  per user, with a 30-day Recently Deleted and immediate delete-all; `/help` is updated in
+  the same change. See [CATEGORIZATION_PLAN.md](CATEGORIZATION_PLAN.md) §7–§8.
 
 ## 6. Configuration and deployment
 

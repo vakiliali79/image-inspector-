@@ -164,6 +164,14 @@ InspectionResult : image_meta(w,h,format,orig_w,orig_h), orientation, issues[], 
 
 ### 5.2 Persistent storage (SQLite): pseudonymous, non-content
 
+> **Planned change (decision D2 approved 2026-12-09; effective only when Phase 7 is accepted).**
+> Original images, extracted and corrected text and structured financial records will be
+> stored **encrypted at rest** (AES-256-GCM, envelope keys), isolated per user, served only
+> through authorised backend endpoints, kept until the user deletes them, held in Recently
+> Deleted for 30 days and then purged; delete-all stays immediate. Until Phase 7 is accepted,
+> everything in this section, including the "Never stored" list and `tests/test_storage.py`,
+> remains in force unchanged. Exact replacement text: [CATEGORIZATION_PLAN.md](phases/CATEGORIZATION_PLAN.md) §16.
+
 **User key.** `user_key = HMAC-SHA256(PSEUDONYM_KEY, telegram_user_id)`. The secret key comes from an environment variable or Docker secret and is never stored in the database or logs.
 
 - This is **pseudonymisation, not anonymisation**. Telegram user IDs come from a small, enumerable space, so anyone who has the key (or a database plus the key) can re-link a `user_key` to a Telegram account. A plain or salted hash with a stored salt would be reversible by brute force, so a keyed HMAC with a secret key is used instead. Even so, all rows keyed by `user_key` are treated as personal data.
