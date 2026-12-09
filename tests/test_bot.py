@@ -692,3 +692,28 @@ async def test_long_answer_is_split_within_telegram_limits(make_harness: Factory
     assert "سطر 0: " in joined
     assert "سطر 59: " in joined  # nothing summarised away
     assert sent[-1].endswith(vision_fa.DISCLAIMER)
+
+
+async def test_no_provider_name_in_any_telegram_reply(make_harness: Factory) -> None:
+    """End to end: success with attachment, every vision error, commands and settings."""
+    from aiogram.methods import SendDocument
+
+    from tests.test_user_texts_no_provider import PROVIDER_RE
+
+    h = await _h(make_harness)
+    for command in ("/start", "/help", "/settings", "/stats", "hello"):
+        await h.feed(message_update(text=command))
+    h.session.files["d"] = images.make_image("PNG")
+    codes = [None, *(c for c in ErrorCode if c.name.startswith("VISION_"))]
+    for i, code in enumerate(codes):
+        settings = UserSettings("full", True, True)  # attach the .txt report too
+        await h.ctx.db.set_settings(h.user_key(200 + i), settings)
+        h.vision.error = code
+        await h.feed(message_update(document=("d", "image/png", None, "x.png"), user_id=200 + i))
+    texts = h.session.texts()
+    assert len(texts) > len(codes)
+    documents = [c for c in h.session.calls if isinstance(c, SendDocument)]
+    assert documents
+    texts += [d.caption or "" for d in documents]
+    texts += [d.document.data.decode("utf-8") for d in documents]  # type: ignore[union-attr]
+    assert [t for t in texts if PROVIDER_RE.search(t)] == []

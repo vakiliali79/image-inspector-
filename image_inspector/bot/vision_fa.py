@@ -18,7 +18,7 @@ Z: Final[str] = chr(0x200C)  # zero-width non-joiner (never literal in source)
 
 TXT_NAME: Final[str] = "image-report.txt"
 TXT_CAPTION: Final[str] = "📄 گزارش کامل (متن)"
-TITLE: Final[str] = "🧾 نتیجهٔ تحلیل تصویر (DeepSeek)"
+TITLE: Final[str] = "🧾 نتیجهٔ تحلیل تصویر (پردازشگر تصویر)"
 # More messages than this are not sent; the full answer then comes as a .txt file.
 MAX_MESSAGES: Final[int] = 8
 
