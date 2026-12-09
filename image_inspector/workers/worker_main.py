@@ -15,7 +15,7 @@ Start-up sequence, executed first in :func:`worker_entry`:
 5. limit native thread pools and point ``TMPDIR`` at the worker's scratch dir;
 6. load the pipeline (the "models"): import its module and, if it defines
    ``load(options)``, call it with the supervisor's ``pipeline_options`` (Phase 3: the
-   OCR engine and models are loaded here); then send ``READY``. A failing ``load``
+   pipeline options are validated here); then send ``READY``. A failing ``load``
    exits with ``EXIT_STARTUP_FAILED`` before ``READY``.
 
 The worker never lets an exception escape: Python's default handling would print a

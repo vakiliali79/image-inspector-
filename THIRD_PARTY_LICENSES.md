@@ -8,9 +8,14 @@ every Python package: the Python Package Index, `https://pypi.org/project/<name>
 Installs are hash-verified (`--require-hashes` in Docker, `uv.lock` hashes locally).
 
 Phase 2 adds the Telegram framework (aiogram and its HTTP stack) and Pillow (image
-decoding and sanitisation). Phase 3 adds the OCR engine (Tesseract and Leptonica, built
-from source in the Docker image, no new Python package) and three model files; see
-"OCR engine and models" below. No ML framework is included.
+decoding and sanitisation). **DeepSeek migration (2026-12-09):** the OCR engine
+(Tesseract, Leptonica) and its model files are no longer built or shipped; the sections on
+them below are kept as history. `aiohttp` is now also a direct dependency (the DeepSeek
+API client). No ML framework and no model file is included.
+
+External service (not a shipped component): the **DeepSeek API** (`deepseek-flash`, https://api.deepseek.com)
+processes every image under DeepSeek's own terms of service. Its API guides state no data
+retention or training policy; the owner must review DeepSeek's terms and privacy policy.
 
 ## Runtime dependencies (shipped in the Docker runtime image)
 
@@ -25,7 +30,7 @@ from source in the Docker image, no new Python package) and three model files; s
 | python-dotenv | 1.2.4 | BSD-3-Clause | pydantic-settings (the application does not load `.env` files itself) |
 | aiogram | 3.34.0 | MIT | direct (Phase 2: Telegram Bot API framework) |
 | pillow | 13.0.0 | MIT-CMU (an HPND-style permissive licence) | direct (Phase 2: image decoding; bundled native libraries below) |
-| aiohttp | 3.14.5 | Apache-2.0 AND MIT (vendored llhttp parser: MIT) | aiogram |
+| aiohttp | 3.14.5 | Apache-2.0 AND MIT (vendored llhttp parser: MIT) | direct (DeepSeek API client) and aiogram |
 | aiofiles | 25.1.0 | Apache-2.0 | aiogram |
 | aiohappyeyeballs | 2.7.1 | PSF-2.0 | aiohttp |
 | aiosignal | 1.4.0 | Apache-2.0 | aiohttp |
@@ -103,7 +108,7 @@ MPL-2.0 (hypothesis, pathspec) is a file-level copyleft licence. Both packages a
 development tools only: they are used unmodified, are not distributed in the runtime image,
 and are not imported by application code.
 
-## OCR engine and models (Phase 3; shipped in the Docker runtime image)
+## OCR engine and models (Phase 3; RETIRED, no longer shipped)
 
 Every file is listed with its URL, size and SHA-256 in `models/MANIFEST.json`; the Docker
 build fails on any mismatch. Licences were read from the files shipped with each release.
@@ -143,7 +148,7 @@ Ubuntu packages `fonts-vazirmatn`, `fonts-noto-core`, `fonts-dejavu-core`.
 |---|---|---|---|
 | Docker base image `python:3.12-slim-bookworm` | digest `sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64` (CPython 3.12.16 at pull time) | CPython: PSF-2.0; Debian bookworm packages: various free-software licences (see `/usr/share/doc/*/copyright` in the image) | Docker Hub official image `python` |
 
-## OCR runtime candidates: Python 3.12 wheel availability (Phase 1 check; nothing installed)
+## OCR runtime candidates: Python 3.12 wheel availability (Phase 1 check; nothing installed; historical)
 
 Phase 1 acceptance requires checking cp312 wheel availability for the OCR runtime
 candidates. The VPS CPU architecture is **not yet known**, so both x86_64 and aarch64 were

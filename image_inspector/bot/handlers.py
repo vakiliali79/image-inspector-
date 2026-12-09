@@ -29,12 +29,11 @@ from aiogram.types import (
 )
 
 from image_inspector.bot import messages_fa as fa
-from image_inspector.bot import report_fa
+from image_inspector.bot import vision_fa
 from image_inspector.bot.intake import INPUT_NAME, download_to_job, precheck
 from image_inspector.bot.limits import AdmissionControl
-from image_inspector.classify.result import ClassificationResult
 from image_inspector.config import Settings
-from image_inspector.errors import ErrorCode, ImageRejectedError, StorageError
+from image_inspector.errors import ErrorCode, ImageRejectedError, StorageError, VisionError
 from image_inspector.log_fields import (
     ERROR_CODE_FIELD,
     EXCEPTION_TYPE_FIELD,
@@ -48,12 +47,10 @@ from image_inspector.logging_setup import (
     get_correlation_id,
     log_event,
 )
-from image_inspector.ocr.result import OcrResult
-from image_inspector.quality.result import QualityResult
-from image_inspector.report.model import build_report
 from image_inspector.security.pseudonym import Pseudonymizer
 from image_inspector.security.tempfiles import TempStorage
 from image_inspector.storage.db import AsyncDatabase, EventStatus, UserSettings
+from image_inspector.vision.schema import Processed
 from image_inspector.workers.supervisor import JobOutcome
 
 logger = logging.getLogger(__name__)
@@ -79,7 +76,9 @@ _AIOGRAM_ERRORS: Final[frozenset[str]] = frozenset(
 )
 BOT_ERROR_TYPE_FIELD: Final[EnumField] = EnumField(EXCEPTION_TYPE_FIELD.values | _AIOGRAM_ERRORS)
 ImageKind = Literal["photo", "document"]
-_STAGES: Final[frozenset[str]] = frozenset({"precheck", "admission", "download", "worker"})
+_STAGES: Final[frozenset[str]] = frozenset(
+    {"precheck", "admission", "download", "worker", "vision"}
+)
 
 declare_event("update_failed", error_type=BOT_ERROR_TYPE_FIELD)
 declare_event("telegram_call_failed", error_type=BOT_ERROR_TYPE_FIELD)
@@ -89,38 +88,8 @@ declare_event("image_rejected", stage=EnumField(_STAGES), error_code=ERROR_CODE_
 declare_event("storage_failed", error_code=ERROR_CODE_FIELD)
 declare_event("user_data_deleted", wal_cleared=BoolField())
 declare_event("db_wal_checkpoint_pending")
-# Phase 3: OCR counts and timing only (ocr/result.py limits bound every count).
-declare_event(
-    "ocr_finished",
-    lines=IntField(0, 400),
-    words=IntField(0, 60_000),
-    low_confidence_lines=IntField(0, 400),
-    unreadable_regions=IntField(0, 400),
-    orientation=IntField(0, 270),
-    text_detected=BoolField(),
-    truncated=BoolField(),
-    ocr_ms=IntField(0, 3_600_000),
-)
-# Phase 4: quality counts, the highest severity and timing (quality/result.py limits).
-declare_event(
-    "quality_finished",
-    status=EnumField({"ok", "failed"}),
-    issues=IntField(0, 32),
-    detected=IntField(0, 32),
-    possible=IntField(0, 32),
-    max_severity=EnumField({"none", "low", "medium", "high", "critical"}),
-    quality_ms=IntField(0, 3_600_000),
-)
-# Phase 5: classification status, whether a class was decided, and timing. The label is
-# deliberately not logged: it describes what the image shows (PHASE_5.md §7).
-declare_event(
-    "classification_finished",
-    status=EnumField({"ok", "failed"}),
-    decided=BoolField(),
-    classify_ms=IntField(0, 3_600_000),
-)
-# Phase 6: report shape only (detail level, message count, why a TXT was attached).
-# Never the report, its text, scores or the label.
+# Report shape only (detail level, message count, why attachments were sent). Never
+# the report, its text or any extracted value.
 declare_event(
     "report_built",
     detail=EnumField({"short", "full"}),
@@ -138,6 +107,12 @@ class JobRunner(Protocol):
     async def run_job(self, job_dir: Path, input_name: str) -> JobOutcome: ...
 
 
+class VisionAnalyser(Protocol):
+    """The DeepSeek client (vision/client.py); raises VisionError on any failure."""
+
+    async def analyse(self, image_jpeg: bytes) -> Processed: ...
+
+
 @dataclass
 class BotContext:
     settings: Settings
@@ -146,6 +121,7 @@ class BotContext:
     runner: JobRunner
     temp: TempStorage
     admission: AdmissionControl
+    vision: VisionAnalyser
     # Job dirs created by handlers and not yet finished (skipped by the stale sweep).
     active_jobs: set[Path] = field(default_factory=set)
 
@@ -415,64 +391,42 @@ async def _record(
 
 @dataclass(frozen=True, slots=True)
 class ReplyPlan:
-    """What to send for a successful job (Phase 6): messages, their parse mode, and an
-    optional ``.txt`` attachment. Built in memory only; never stored."""
+    """What to send for a successful analysis: HTML messages and optional attachments.
+    Built in memory only; never stored."""
 
     messages: list[str]
     parse_mode: str | None = None
-    txt: bytes | None = None
+    attachments: list[tuple[str, bytes]] = field(default_factory=list)
 
 
-def _facts(outcome: JobOutcome) -> list[str]:
-    meta = outcome.metadata
-    assert meta is not None  # noqa: S101 - "ok" always carries metadata
-    return fa.image_facts(
-        fmt=meta.format,
-        width=meta.width,
-        height=meta.height,
-        original_width=meta.original_width,
-        original_height=meta.original_height,
-        rotated=(meta.width, meta.height) != (meta.original_width, meta.original_height),
-        had_metadata=meta.had_metadata,
-        frame_count=meta.frame_count,
-    )
-
-
-def _result_plan(outcome: JobOutcome, prefs: UserSettings) -> ReplyPlan:
-    """The Phase 6 report when OCR ran (HTML, maybe a TXT), else the image facts.
-
-    If building or rendering the report fails, the accepted Phase 5 plain-text reply is
-    sent instead: the report reads the stage results and never modifies them, so the
-    OCR, quality and classification results are still intact (PHASE_6.md §4)."""
-    if outcome.metadata is None:  # pragma: no cover - "ok" always carries metadata
-        return ReplyPlan([fa.error(ErrorCode.INTERNAL, get_correlation_id())])
-    facts = _facts(outcome)
-    if outcome.ocr is None:
-        return ReplyPlan([fa.result(facts)])
+def _result_plan(processed: Processed, prefs: UserSettings) -> ReplyPlan:
     try:
-        report = build_report(
-            metadata=outcome.metadata,
-            ocr=outcome.ocr,
-            quality=outcome.quality,
-            classification=outcome.classification,
-            facts=facts,
+        rendered = vision_fa.render(
+            processed,
             detail=prefs.detail,
             list_uncertain=prefs.low_conf_list,
+            attach_txt=prefs.attach_txt,
         )
-        rendered = report_fa.render(report, attach_txt=prefs.attach_txt)
     except Exception as exc:
         log_event(logger, logging.ERROR, "report_failed", error_type=_error_type(exc))
-        fallback = fa.ocr_result(outcome.ocr, facts, outcome.quality, outcome.classification)
-        return ReplyPlan(fallback)
+        return ReplyPlan([fa.error(ErrorCode.INTERNAL, get_correlation_id())])
     log_event(
         logger,
         logging.INFO,
         "report_built",
         detail=prefs.detail,
-        messages=len(rendered.messages),
+        messages=min(len(rendered.messages), 50),
         txt=rendered.txt_reason,
     )
-    return ReplyPlan(rendered.messages, "HTML", rendered.txt)
+    return ReplyPlan(rendered.messages, "HTML", rendered.attachments)
+
+
+_VISION_STATUS: Final[dict[ErrorCode, EventStatus]] = {
+    ErrorCode.VISION_TIMEOUT: "timeout",
+    ErrorCode.VISION_REJECTED: "rejected",
+    ErrorCode.VISION_IMAGE_TOO_LARGE: "rejected",
+    ErrorCode.VISION_REFUSED: "rejected",
+}
 
 
 async def _prefs(ctx: BotContext, user_key: str) -> UserSettings:
@@ -552,23 +506,35 @@ async def process_image(
         handed_over = True  # from here on the supervisor owns and deletes job_dir
         outcome = await ctx.runner.run_job(job_dir, INPUT_NAME)
         if outcome.status == "ok":
-            await _record(ctx, user_key, "ok", None, outcome.duration_ms or _ms(started))
-            if outcome.ocr is not None:
-                _log_ocr(outcome.ocr)
-            if outcome.quality is not None:
-                _log_quality(outcome.quality)
-            if outcome.classification is not None:
-                _log_classification(outcome.classification)
-            plan = _result_plan(outcome, await _prefs(ctx, user_key))
+            if outcome.image is None:
+                raise VisionError(ErrorCode.INTERNAL)  # pragma: no cover - pipeline bug
+            await _edit(status, message, fa.ANALYSING)
+            try:
+                processed = await ctx.vision.analyse(outcome.image)
+            except VisionError as exc:
+                log_event(
+                    logger,
+                    logging.INFO,
+                    "image_rejected",
+                    stage="vision",
+                    error_code=exc.code.value,
+                )
+                await _record(
+                    ctx, user_key, _VISION_STATUS.get(exc.code, "unavailable"), exc.code,
+                    _ms(started),
+                )  # fmt: skip
+                await _edit(status, message, fa.error(exc.code, correlation_id))
+                return
+            await _record(ctx, user_key, "ok", None, _ms(started))
+            plan = _result_plan(processed, await _prefs(ctx, user_key))
             first, *rest = plan.messages
             await _edit(status, message, first, parse_mode=plan.parse_mode)
             for text in rest:
                 await _reply(message, text, parse_mode=plan.parse_mode)
-            if plan.txt is not None:
+            for name, data in plan.attachments:
                 await _safe(
                     message.answer_document(
-                        BufferedInputFile(plan.txt, filename=report_fa.TXT_NAME),
-                        caption=report_fa.TXT_CAPTION,
+                        BufferedInputFile(data, filename=name), caption=vision_fa.TXT_CAPTION
                     )
                 )
             return
@@ -586,50 +552,6 @@ async def process_image(
                 with contextlib.suppress(Exception):
                     ctx.temp.remove_dir(job_dir)
         ctx.admission.release(user_key)
-
-
-def _log_ocr(ocr: OcrResult) -> None:
-    """Counts and timings only: never text, boxes or anything derived from content."""
-    log_event(
-        logger,
-        logging.INFO,
-        "ocr_finished",
-        lines=ocr.stats.line_count,
-        words=ocr.stats.word_count,
-        low_confidence_lines=ocr.stats.low_confidence_lines,
-        unreadable_regions=ocr.stats.unreadable_regions,
-        orientation=ocr.orientation_degrees,
-        text_detected=ocr.text_detected,
-        truncated=ocr.truncated,
-        ocr_ms=ocr.duration_ms,
-    )
-
-
-def _log_quality(quality: QualityResult) -> None:
-    """Counts, the highest severity and timing only: no boxes, metrics or content."""
-    log_event(
-        logger,
-        logging.INFO,
-        "quality_finished",
-        status=quality.status,
-        issues=len(quality.issues),
-        detected=sum(1 for i in quality.issues if i.status == "detected"),
-        possible=sum(1 for i in quality.issues if i.status == "possible"),
-        max_severity=quality.max_severity or "none",
-        quality_ms=quality.duration_ms,
-    )
-
-
-def _log_classification(result: ClassificationResult) -> None:
-    """Status, decided flag and timing only: no label, scores, features or content."""
-    log_event(
-        logger,
-        logging.INFO,
-        "classification_finished",
-        status=result.status,
-        decided=result.decided,
-        classify_ms=result.duration_ms,
-    )
 
 
 def _ms(started: float) -> int:

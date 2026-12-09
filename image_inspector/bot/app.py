@@ -5,7 +5,7 @@ Start-up order: temp root → database (+ retention pruning) → worker supervis
 Shutdown order (SIGTERM/SIGINT, handled by aiogram's polling loop): stop polling →
 stop admitting jobs → let in-flight jobs finish within ``SHUTDOWN_GRACE_SECONDS`` →
 terminate all workers (the full termination sequence) → close the database → purge
-the temp root → close the HTTP session.
+the temp root → close the Telegram and DeepSeek HTTP sessions.
 """
 
 import asyncio
@@ -25,22 +25,20 @@ from image_inspector.bot.handlers import (
 )
 from image_inspector.bot.limits import AdmissionControl
 from image_inspector.config import Settings
-from image_inspector.errors import OcrUnavailableError
 from image_inspector.log_fields import BoolField, IntField
 from image_inspector.logging_setup import correlation_scope, declare_event, log_event
 from image_inspector.security.pseudonym import Pseudonymizer
 from image_inspector.security.tempfiles import TempStorage
 from image_inspector.storage.db import DB_FILENAME, AsyncDatabase, Database, Retention
-from image_inspector.workers.supervisor import (
-    DEFAULT_PIPELINE,
-    SupervisorConfig,
-    WorkerSupervisor,
-)
+from image_inspector.vision.client import DeepSeekVision, VisionConfig
+from image_inspector.workers.supervisor import SupervisorConfig, WorkerSupervisor
 
 logger = logging.getLogger(__name__)
 
 MAINTENANCE_INTERVAL_SECONDS: Final[float] = 3600.0
-OCR_PIPELINE: Final[str] = "image_inspector.pipeline.ocr_pipeline:run"
+# Decode, sanitise, fit and re-encode the image in the isolated worker; the bot then
+# sends the prepared JPEG to DeepSeek (docs/phases/DEEPSEEK_MIGRATION.md).
+VISION_PREP_PIPELINE: Final[str] = "image_inspector.pipeline.vision_prep:run"
 _ROWS = IntField(0, 1_000_000_000)
 
 declare_event(
@@ -73,8 +71,8 @@ def supervisor_config(settings: Settings) -> SupervisorConfig:
         max_jobs_per_worker=settings.worker_max_jobs,
         max_pixels=settings.max_image_pixels,
         min_side=settings.min_image_side,
-        pipeline=OCR_PIPELINE if settings.ocr_enabled else DEFAULT_PIPELINE,
-        pipeline_options=settings.ocr_options() if settings.ocr_enabled else {},
+        pipeline=VISION_PREP_PIPELINE,
+        pipeline_options=settings.prep_options(),
     )
 
 
@@ -87,17 +85,15 @@ def retention(settings: Settings) -> Retention:
     )
 
 
-def check_ocr_files(settings: Settings) -> None:
-    """Fail fast, before any worker starts, when OCR is enabled but not installed."""
-    if not settings.ocr_enabled:
-        return
-    from image_inspector.ocr.engine import MODEL_FILES
-
-    tessdata = settings.ocr_tessdata_dir
-    if not settings.ocr_tesseract_lib.is_file() or not all(
-        (tessdata / name).is_file() for name in MODEL_FILES
-    ):
-        raise OcrUnavailableError("OCR library or model files not found")
+def vision_config(settings: Settings) -> VisionConfig:
+    key = settings.deepseek_api_key
+    return VisionConfig(
+        api_key=key.get_secret_value() if key is not None else None,
+        base_url=settings.deepseek_base_url,
+        model=settings.deepseek_model,
+        timeout_seconds=float(settings.deepseek_timeout_seconds),
+        max_tokens=settings.deepseek_max_tokens,
+    )
 
 
 @dataclass
@@ -110,7 +106,6 @@ class Services:
 
 async def start_services(settings: Settings) -> Services:
     """Start temp storage, database and workers. Raises on failure (nothing left running)."""
-    check_ocr_files(settings)
     temp = TempStorage(settings.temp_root, stale_after_seconds=settings.stale_dir_max_age_seconds)
     temp.prepare()
     db = AsyncDatabase(Database(settings.data_dir / DB_FILENAME))
@@ -187,6 +182,7 @@ async def run_bot(settings: Settings) -> None:
         logging.getLogger(name).setLevel(logging.WARNING)
     services = await start_services(settings)
     bot = make_bot(settings)
+    vision = DeepSeekVision(vision_config(settings))
     ctx = BotContext(
         settings=settings,
         pseudonymizer=Pseudonymizer(settings.pseudonym_key),
@@ -194,6 +190,7 @@ async def run_bot(settings: Settings) -> None:
         runner=services.supervisor,
         temp=services.temp,
         admission=services.admission,
+        vision=vision,
     )
     dispatcher = build_dispatcher(ctx)
     maintenance = asyncio.create_task(_maintenance(services, settings, ctx), name="maintenance")
@@ -215,4 +212,6 @@ async def run_bot(settings: Settings) -> None:
         finally:
             with contextlib.suppress(Exception):
                 await bot.session.close()
+            with contextlib.suppress(Exception):
+                await vision.close()
         log_event(logger, logging.INFO, "bot_stopped")

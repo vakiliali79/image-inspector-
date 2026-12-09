@@ -1,5 +1,9 @@
 # Phase 4 — Image Quality Analysis: Plan and Implementation Notes
 
+> **RETIRED (2026-12-09).** This document describes the local OCR system, which was removed
+> by the DeepSeek migration ([DEEPSEEK_MIGRATION.md](DEEPSEEK_MIGRATION.md)). It is kept as
+> history only; none of the code, settings or Docker stages it describes exist any more.
+
 Status: **accepted by the owner (2026-12-09, §9)**. Implemented on branch
 `ccr-e53f2e54-nn9xuh` (commits `70551b0`, `73b06b5`), based on the Phase 3 closure
 commit `fd16238d818c4e50d20ee4b95fe0d072dc3697c2` (verified present and equal to

@@ -24,14 +24,14 @@ from image_inspector.bot.handlers import (
 )
 from image_inspector.bot.limits import AdmissionControl
 from image_inspector.config import Settings, load_settings
-from image_inspector.errors import ErrorCode
+from image_inspector.errors import ErrorCode, VisionError
 from image_inspector.logging_setup import configure_logging
 from image_inspector.security.pseudonym import Pseudonymizer
 from image_inspector.security.tempfiles import TempStorage
 from image_inspector.storage.db import DB_FILENAME, AsyncDatabase, Database, UserSettings
+from image_inspector.vision.schema import Extraction, Processed, post_process
 from image_inspector.workers.protocol import ImageMetadata
 from image_inspector.workers.supervisor import JobOutcome
-from tests.ocr_engine import ENGINE
 from tests.support import images
 from tests.support.fake_telegram import (
     TOKEN,
@@ -40,11 +40,45 @@ from tests.support.fake_telegram import (
     message_update,
     network_error,
 )
-from tests.support.ocr import make_result
 
 pytestmark = pytest.mark.asyncio
 
 META = ImageMetadata("JPEG", 40, 80, 80, 40, 6, True, 1, 5)
+PREPARED = b"\xff\xd8\xff\xe0fake-jpeg"
+SECRET_CARD = "6037-9975-1234-5678"
+EXTRACTION = {
+    "image_type": "bank_receipt",
+    "summary": "رسید انتقال کارت به کارت",
+    "bank_name": {"raw": "بانک ملی", "status": "readable", "confidence": 0.9},
+    "transaction": {
+        "amount": {"raw": "۲۱٬۱۲۵٬۰۰۰", "status": "readable", "confidence": 0.95},
+        "currency": {"raw": "ریال", "status": "readable"},
+        "source_card_number": {"raw": "6037-99**-****-1234", "status": "readable"},
+        "destination_card_number": {"raw": SECRET_CARD, "status": "readable"},
+        "tracking_number": {"raw": "۱۲۳۴", "status": "partial", "confidence": 0.4},
+    },
+    "image_quality": {"readability": "good"},
+}
+
+
+def processed() -> Processed:
+    return post_process(Extraction.model_validate(EXTRACTION))
+
+
+class FakeVision:
+    """Stands in for DeepSeekVision: records the images and returns a fixed result."""
+
+    def __init__(self) -> None:
+        self.images: list[bytes] = []
+        self.error: ErrorCode | None = None
+
+    async def analyse(self, image_jpeg: bytes) -> Processed:
+        self.images.append(image_jpeg)
+        if self.error is not None:
+            raise VisionError(self.error)
+        return processed()
+
+
 CORRELATION_RE = re.compile(r"کد پیگیری: [0-9a-f]{16}$")
 
 
@@ -53,7 +87,7 @@ class FakeRunner:
 
     def __init__(self, temp: TempStorage) -> None:
         self.temp = temp
-        self.outcome = JobOutcome("ok", metadata=META, duration_ms=12)
+        self.outcome = JobOutcome("ok", metadata=META, duration_ms=12, image=PREPARED)
         self.inputs: list[bytes] = []
         self.block: asyncio.Event | None = None
         self.started = asyncio.Event()
@@ -78,6 +112,7 @@ class Harness:
     bot: Bot
     session: FakeSession
     runner: FakeRunner
+    vision: FakeVision
     ctx: BotContext
     temp: TempStorage
 
@@ -108,6 +143,7 @@ async def make_harness(valid_env: Path, monkeypatch: pytest.MonkeyPatch) -> Asyn
         db = AsyncDatabase(Database(settings.data_dir / DB_FILENAME))
         await db.open()
         runner = FakeRunner(temp)
+        vision = FakeVision()
         ctx = BotContext(
             settings=settings,
             pseudonymizer=Pseudonymizer(settings.pseudonym_key),
@@ -119,10 +155,11 @@ async def make_harness(valid_env: Path, monkeypatch: pytest.MonkeyPatch) -> Asyn
                 queue_max=settings.queue_max_size,
                 per_minute=settings.rate_limit_per_minute,
             ),
+            vision=vision,
         )
         session = FakeSession()
         harness = Harness(
-            build_dispatcher(ctx), Bot(TOKEN, session=session), session, runner, ctx, temp
+            build_dispatcher(ctx), Bot(TOKEN, session=session), session, runner, vision, ctx, temp
         )
         created.append(harness)
         return harness
@@ -289,11 +326,11 @@ async def test_photo_end_to_end_with_status_feedback(make_harness: Factory) -> N
     assert texts[0] == fa.PHOTO_HINT
     assert texts[1] == fa.RECEIVING
     assert texts[2] == fa.PROCESSING
-    assert texts[3].startswith("✅")
-    assert "40×80" in texts[3]
-    assert "جهت تصویر" in texts[3]
+    assert texts[3] == fa.ANALYSING
+    assert texts[4].startswith("<b>🧾")
     assert "private caption text" not in "".join(texts)
     assert h.runner.inputs == [data]  # the largest photo size was downloaded
+    assert h.vision.images == [PREPARED]  # the prepared image went to the vision client
     assert h.job_dirs() == []
     stats = await h.ctx.db.user_stats(h.user_key())
     assert stats.images == 1
@@ -483,7 +520,7 @@ async def test_telegram_errors_on_send_are_survived(make_harness: Factory) -> No
     h.session.fail_methods = {EditMessageText}
     await h.feed(message_update(document=("d", "image/png", None, "x.png")))
     # edits failed, so the final result was sent as a new message instead
-    assert h.session.texts()[-1].startswith("✅")
+    assert h.session.texts()[-1].startswith("<b>🧾")
     assert h.job_dirs() == []
     h.session.fail_methods = {SendMessage}
     await h.feed(message_update(text="/start"))  # must not raise
@@ -569,10 +606,8 @@ async def test_fixtures_through_real_workers(make_harness: Factory) -> None:
             )
             final = h.session.texts()[-1]
             if code is None:
-                # OCR enabled (engine installed): a blank image has no text; else stub.
-                assert final.startswith("🔍" if ENGINE is not None else "✅")
-                assert "40×80" in final
-                assert "فراداده" in final
+                assert final.startswith("<b>🧾")
+                assert h.vision.images[-1].startswith(b"\xff\xd8\xff")
             else:
                 assert final == fa.error(code, None), name
             assert h.job_dirs() == []
@@ -581,109 +616,70 @@ async def test_fixtures_through_real_workers(make_harness: Factory) -> None:
     assert list(h.temp.workers_dir.iterdir()) == []
 
 
-# ------------------------------------------------------------------ Phase 3: OCR reply
-# Mocked OCR results (tests/support/ocr.py): these test the display and the handler,
-# not the engine (tests/test_ocr_engine_real.py runs the real engine).
+# ------------------------------------------------------------------ DeepSeek result
 
 
-async def test_ocr_display_marks_uncertain_words_and_never_guesses() -> None:
-    result = make_result(
-        [
-            [("گزارش", 0.95), ("سالانه", 0.70), ("??", 0.20)],
-            [("??", 0.10)],
-            [("مبلغ", 0.95), ("۱۲۵۰", 0.95)],
-        ],
-        not_recognised=[(0, 200, 300, 230)],
-        disputed=frozenset({"۱۲۵۰"}),
-    )
-    (text,) = fa.ocr_result(result, ["• قالب: PNG"])
-    assert text.startswith("✅ متن تصویر استخراج شد.")
-    assert "• قالب: PNG" in text
-    body = text.split("📝 متن:\n", 1)[1].splitlines()
-    assert body[0] == f"گزارش سالانه{fa.LOW_CONFIDENCE_MARK} {fa.UNREADABLE_MARK}"
-    assert body[1] == fa.UNREADABLE_MARK  # unreadable line: marker, never the text
-    assert body[2] == f"مبلغ 1250{fa.LOW_CONFIDENCE_MARK}"  # disputed: ASCII, marked
-    assert "??" not in text
-    assert "1 ناحیه" in text  # the not_recognised region is announced
-    assert not re.search("[۰-۹٠-٩]", text)  # ASCII digits only
-
-
-async def test_ocr_display_no_text_and_rotation_notice() -> None:
-    (text,) = fa.ocr_result(make_result([], orientation=90), [])
-    assert text.startswith("🔍 متنی در این تصویر شناسایی نشد.")
-    assert "90 درجه" in text
-    assert "📝" not in text
-
-
-async def test_ocr_display_strips_bidi_controls_and_is_chunked() -> None:
-    rlo = chr(0x202E)
-    lines = [[(f"word{rlo}{i}", 0.95), ("x" * 30, 0.95)] for i in range(300)]
-    texts = fa.ocr_result(make_result(lines), [])
-    assert len(texts) > 1
-    assert all(len(t) <= fa.MESSAGE_LIMIT for t in texts)
-    assert all(rlo not in t for t in texts)
-    joined = "\n".join(texts)
-    assert all(f"word{i}" in joined for i in range(300))  # nothing lost between chunks
-
-
-async def test_ocr_result_is_sent_in_chunks_and_logged_without_content(
-    make_harness: Factory, capsys: pytest.CaptureFixture[str]
-) -> None:
+async def test_vision_result_rendered_in_persian(make_harness: Factory) -> None:
     h = await _h(make_harness)
-    configure_logging(h.ctx.settings)
-    secret_line = [("محرمانه", 0.95), ("4111111111111111", 0.95)]
-    ocr = make_result([secret_line] * 260)
-    h.runner.outcome = JobOutcome("ok", metadata=META, duration_ms=12, ocr=ocr)
     h.session.files["d"] = images.make_image("PNG")
     await h.feed(message_update(document=("d", "image/png", None, "x.png")))
-    texts = h.session.texts()
-    sent = [t for t in texts if "محرمانه" in t]
-    assert len(sent) >= 2  # first chunk edits the status message, the rest are replies
-    assert sent[0].startswith("✅ متن تصویر استخراج شد.")
-    err = capsys.readouterr().err
-    assert '"event":"ocr_finished"' in err
-    assert '"lines":260' in err
-    assert "محرمانه" not in err
-    assert "4111111111111111" not in err
-    assert "\\u0645" not in err  # not even escaped Persian text
+    final = h.session.texts()[-1]
+    assert "رسید بانکی" in final
+    assert "21125000" in final  # ASCII-normalised amount
+    assert "۲۱٬۱۲۵٬۰۰۰" in final  # and the original text, unchanged
+    assert "6037-99**-****-1234" in final  # masked digits are never filled in
+    assert "(ناقص)" in final
+    assert "تأییدنشده" in final  # financial-safety disclaimer
+    stats = await h.ctx.db.user_stats(h.user_key())
+    assert stats.images == 1
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        ErrorCode.VISION_NOT_CONFIGURED,
+        ErrorCode.VISION_AUTH,
+        ErrorCode.VISION_BALANCE,
+        ErrorCode.VISION_RATE_LIMITED,
+        ErrorCode.VISION_TIMEOUT,
+        ErrorCode.VISION_NETWORK,
+        ErrorCode.VISION_UNAVAILABLE,
+        ErrorCode.VISION_REJECTED,
+        ErrorCode.VISION_IMAGE_TOO_LARGE,
+        ErrorCode.VISION_REFUSED,
+        ErrorCode.VISION_BAD_RESPONSE,
+    ],
+)
+async def test_vision_errors_map_to_persian_messages(
+    make_harness: Factory, code: ErrorCode
+) -> None:
+    h = await _h(make_harness)
+    h.vision.error = code
+    h.session.files["d"] = images.make_image("PNG")
+    await h.feed(message_update(document=("d", "image/png", None, "x.png")))
+    final = h.session.texts()[-1]
+    assert final.startswith(fa.ERRORS[code])
+    assert bool(CORRELATION_RE.search(final)) == (code in fa.SHOW_REFERENCE)
     assert h.job_dirs() == []
+    stats = await h.ctx.db.user_stats(h.user_key())
+    assert stats.errors == 1
 
 
-async def test_metadata_reply_when_ocr_disabled(make_harness: Factory) -> None:
-    h = await _h(make_harness)
-    h.session.files["d"] = images.make_image("PNG")
-    await h.feed(message_update(document=("d", "image/png", None, "x.png")))
-    final = h.session.texts()[-1]
-    assert final.startswith("✅ تصویر دریافت و بررسی اولیه شد.")
-    assert "استخراج متن غیرفعال است" in final
-
-
-# ------------------------------------------------------------------ Phase 4: quality report
-
-
-async def test_quality_report_sent_and_logged_as_counts_only(
+async def test_vision_attachments_and_logs_without_content(
     make_harness: Factory, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from image_inspector.quality.result import CHECKS, QualityCheck, QualityIssue, QualityResult
+    from aiogram.methods import SendDocument
 
     h = await _h(make_harness)
     configure_logging(h.ctx.settings)
-    checks = tuple(QualityCheck(c, "possible" if c == "glare" else "ok") for c in CHECKS)
-    glare = QualityIssue(
-        "glare", "possible", "high", 0.5, "glare_text", "glare", ((3, 4, 30, 40),), {"area": 0.1}
-    )
-    quality = QualityResult(1, "ok", 40, 80, checks, (glare,), 17)
-    ocr = make_result([[("محرمانه", 0.95)]])
-    h.runner.outcome = JobOutcome("ok", metadata=META, duration_ms=12, ocr=ocr, quality=quality)
+    await h.ctx.db.set_settings(h.user_key(), UserSettings("full", True, True))
     h.session.files["d"] = images.make_image("PNG")
     await h.feed(message_update(document=("d", "image/png", None, "x.png")))
+    documents = [c for c in h.session.calls if isinstance(c, SendDocument)]
+    assert len(documents) == 2
     final = h.session.texts()[-1]
-    assert "احتمال بازتاب نور" in final
-    assert "قطعی نیست" in final
+    assert "موارد نامطمئن" in final
     err = capsys.readouterr().err
-    line = next(x for x in err.splitlines() if '"event":"quality_finished"' in x)
-    for fragment in ('"issues":1', '"detected":0', '"possible":1', '"max_severity":"high"',
-                     '"quality_ms":17', '"status":"ok"'):  # fmt: skip
-        assert fragment in line
-    assert "glare" not in line
-    assert "0.1" not in line
+    assert '"event":"report_built"' in err
+    assert SECRET_CARD not in err
+    assert "21125000" not in err

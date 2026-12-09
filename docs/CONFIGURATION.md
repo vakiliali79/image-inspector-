@@ -1,6 +1,7 @@
 # Image Inspector — Configuration Reference
 
-Status: implemented in Phase 1, extended in Phases 2 and 3 (`image_inspector/config.py`).
+Status: implemented in Phase 1, extended in Phases 2–6; the OCR settings were removed by the
+DeepSeek migration (`image_inspector/config.py`, [`phases/DEEPSEEK_MIGRATION.md`](phases/DEEPSEEK_MIGRATION.md)).
 
 Settings come from **environment variables** (names are case-insensitive, no prefix) and,
 optionally, from a **secrets directory** with one file per setting, named after the setting
@@ -88,28 +89,23 @@ Only private chats are served; messages in groups and channels are ignored.
 | `WORKER_KILL_GRACE_SECONDS` | float, 0.1–30 | `2.0` | Time between SIGTERM and SIGKILL to the worker's process group. |
 | `WORKER_START_TIMEOUT_SECONDS` | integer, 1–600 | `60` | A worker that does not report READY in time is killed and restarted (at most 3 consecutive failures per slot, then the slot is disabled). |
 
-## OCR (Phase 3)
+## DeepSeek vision API
 
-See [`docs/phases/PHASE_3.md`](phases/PHASE_3.md) for the engine, models, measurements and the result schema.
+Every image is prepared in the isolated worker and then sent to **one** DeepSeek model.
+There is no OCR, no classification-based routing and no fallback provider
+([`phases/DEEPSEEK_MIGRATION.md`](phases/DEEPSEEK_MIGRATION.md)). The OCR settings
+(`OCR_*`, `QUALITY_ENABLED`, `CLASSIFICATION_ENABLED`) no longer exist; leftover values in
+an old `.env` are ignored.
 
 | Variable | Type | Default | Rules |
 |---|---|---|---|
-| `OCR_ENABLED` | boolean | `true` | `false` runs the Phase 2 stub pipeline (metadata only, no text). With `true`, startup fails with exit code 7 (`E_OCR_UNAVAILABLE`) if the library or a model file is missing. |
-| `OCR_TESSERACT_LIB` | path | `/opt/tesseract/lib/libtesseract.so.5` | The Tesseract shared library, loaded in each worker through ctypes. |
-| `OCR_TESSDATA_DIR` | path | `/opt/tesseract/tessdata` | Must contain `fas.traineddata`, `eng.traineddata` and `osd.traineddata` (checksums in `models/MANIFEST.json`). |
-| `OCR_MAX_SIDE` | integer, 1024–8192 | `2560` | Larger images are reduced to this longer side before OCR (boxes are reported in original image coordinates). |
-| `OCR_TARGET_LINE_HEIGHT` | integer, 24–96 | `48` | Text is rescaled so that the median line is this many pixels tall (chosen by benchmark). |
-| `OCR_ORIENTATION` | boolean | `true` | Detect and correct 90/180/270° page rotation before recognition. |
-| `OCR_COMBINE` | boolean | `true` | Second Persian-only pass; a low-confidence word of the main pass is replaced only when the Persian pass is clearly more confident. Roughly doubles recognition time. |
-| `OCR_CHECK_MISSED_TEXT` | boolean | `true` | Look for ink no recognised word covers; retry at other scales, then report what remains as `not_recognised` regions. |
-| `OCR_CONFIDENT_THRESHOLD` | float, (0, 1] | `0.85` | Words/lines with confidence ≥ this (after rounding to 4 decimals) are `confident`; exactly 0.85 is confident. A disputed digit word and its line are never `confident`. Also the level below which a word triggers re-reading. Approved provisionally; **Tesseract confidence is not a calibrated probability or verified accuracy** (PHASE_3.md §4.2). |
-| `OCR_UNREADABLE_THRESHOLD` | float, [0, 1) | `0.60` | Words/lines below are `unreadable` (shown as unreadable, never as text); exactly 0.60 is `low`. Must be lower than `OCR_CONFIDENT_THRESHOLD`. Approved provisionally. |
-| `OCR_NORM_SEPARATORS` | boolean | `true` | N2: `٫` (U+066B) → `.` and `٬` (U+066C) → `,` in `text_norm`. Owner-approved default. |
-| `OCR_NORM_PERCENT` | boolean | `true` | N3: `٪` (U+066A) → `%` in `text_norm`. Owner-approved default. |
-| `OCR_NORM_YEH_KAF` | boolean | `false` | N4: `ي` (U+064A) → `ی`, `ك` (U+0643) → `ک` in `text_norm`. Off by owner decision: genuine Arabic text must not be silently converted. |
-| `OCR_NORM_STRIP_MARKS` | boolean | `true` | N5: remove LRM/RLM/ALM marks the engine inserts, in `text_norm` only; `text_raw` is never modified. Owner-approved default. |
-| `QUALITY_ENABLED` | boolean | `true` | Phase 4 image quality analysis (blur, exposure, contrast, resolution, rotation, skew, glare, cropping, JPEG quality) in the OCR worker after recognition. Needs `OCR_ENABLED=true`; with OCR disabled no quality analysis runs. Assessment only: it never blocks, approves or creates anything. Thresholds are code constants (`quality/thresholds.py`), not settings (docs/phases/PHASE_4.md §4). |
-| `CLASSIFICATION_ENABLED` | boolean | `true` | Phase 5 image classification (document, invoice/receipt, screenshot, poster, handwriting, chart/table, natural photo, or unknown) in the OCR worker after the quality analysis. Rule-based, Pillow only, no model files. Needs `OCR_ENABLED=true`. Advisory only: the type and its score are a heuristic estimate, never proof or approval, and never create or approve a transaction. A failure of the classifier does not affect the OCR or quality results. Rule weights and thresholds are code constants (`classify/rules.py`), not settings (docs/phases/PHASE_5.md). |
+| `DEEPSEEK_API_KEY` | secret string | empty (not configured) | DeepSeek platform API key. 16–256 printable ASCII characters; `REPLACE…` placeholders are rejected; must differ from `BOT_TOKEN` and `PSEUDONYM_KEY`. **Optional for startup**: without it the bot runs and answers every image with a Persian "not configured" message (`E_VISION_NOT_CONFIGURED`). Never logged (the startup event logs only `deepseek_api_key_configured`); scrubbed from all log output. Set it only in the server's `.env` or as `/run/secrets/deepseek_api_key`. |
+| `DEEPSEEK_BASE_URL` | https URL | `https://api.deepseek.com` | API base; requests go to `<base>/chat/completions`. Must start with `https://`. |
+| `DEEPSEEK_MODEL` | string | `deepseek-flash` | The vision model. `deepseek-flash` accepts images; `deepseek-v4-pro` does not. |
+| `DEEPSEEK_TIMEOUT_SECONDS` | integer, 10–600 | `180` | Total time for one API request. |
+| `DEEPSEEK_MAX_TOKENS` | integer, 512–16384 | `4096` | Output limit for the JSON answer; a truncated answer is reported as invalid, never shown partially. |
+| `VISION_MAX_SIDE` | integer, 1024–8192 | `4096` | The original resolution is kept up to this longest side; larger images are reduced (DeepSeek accepts at most 8192 px per side). |
+| `VISION_JPEG_QUALITY` | integer, 60–95 | `92` | Quality of the JPEG sent to the API. It is lowered automatically only if the file would exceed 20 MiB. |
 
 ## Invalid combinations (rejected at startup)
 
@@ -120,7 +116,7 @@ See [`docs/phases/PHASE_3.md`](phases/PHASE_3.md) for the engine, models, measur
 - `APP_ENV=production` without an explicit `DATA_DIR`.
 - `DATA_DIR` equal to `TEMP_ROOT`, inside it, or containing it.
 - An invalid entry in `ALLOWED_USER_IDS` / `ADMIN_USER_IDS` (the error names the variable, not the value).
-- `OCR_UNREADABLE_THRESHOLD` greater than or equal to `OCR_CONFIDENT_THRESHOLD`.
+- `DEEPSEEK_API_KEY` equal to `BOT_TOKEN` or `PSEUDONYM_KEY`.
 
 ## Compose-only variables (`compose.yaml` interpolation)
 
@@ -145,4 +141,3 @@ sized for the real VPS.
 | `4` | Database (`DATA_DIR`) unusable. |
 | `5` | Workers could not be started. |
 | `6` | `--self-check` failed. |
-| `7` | OCR enabled but the Tesseract library or a model file is missing or unreadable (`E_OCR_UNAVAILABLE`). |

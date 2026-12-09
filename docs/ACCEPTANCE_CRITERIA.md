@@ -1,5 +1,13 @@
 # Image Inspector — Acceptance Criteria
 
+> **Superseded in part (2026-12-09): DeepSeek migration.** The local OCR system (Tesseract,
+> image-quality analysis, rule-based classification, the OCR report) is **retired** and has been
+> removed from the code. Every image is now analysed by the external DeepSeek vision API
+> (`deepseek-flash`), with no OCR and no fallback. Wherever this document describes local-only
+> processing, "no paid AI APIs", OCR engines, OCR models or OCR settings, that text is
+> history only. The current design is in
+> [phases/DEEPSEEK_MIGRATION.md](phases/DEEPSEEK_MIGRATION.md).
+
 Status: Phase 0 (revision 3).
 
 General criteria for **every** phase (G):

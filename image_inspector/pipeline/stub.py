@@ -1,9 +1,8 @@
-"""Phase 2 stub pipeline: decode and sanitise the image, return basic metadata.
+"""Decode-only pipeline: decode and sanitise the image, return basic metadata.
 
-It proves the end-to-end flow (download → worker → result → reply), deadlines, crash
-handling and cleanup, without any analysis. It remains the pipeline when OCR is
-disabled (``OCR_ENABLED=false``) and in the supervisor tests. Pillow is imported at
-module import, which the worker does before it reports ``READY``.
+``decode`` is shared with the production pipeline (``pipeline/vision_prep.py``);
+``run`` alone prepares no image and is used by the supervisor tests. Pillow is
+imported at module import, which the worker does before it reports ``READY``.
 """
 
 import time

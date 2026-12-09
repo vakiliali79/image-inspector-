@@ -25,6 +25,7 @@ import enum
 import logging
 import os
 import signal
+import stat
 import threading
 import time
 from collections import deque
@@ -36,12 +37,9 @@ from multiprocessing.process import BaseProcess
 from pathlib import Path
 from typing import Final, Literal
 
-from image_inspector.classify.result import ClassificationResult
 from image_inspector.errors import ErrorCode, WorkerError
 from image_inspector.log_fields import BoolField, EnumField, IntField
 from image_inspector.logging_setup import declare_event, log_event
-from image_inspector.ocr.result import OcrResult
-from image_inspector.quality.result import QualityResult
 from image_inspector.security.tempfiles import TempStorage
 from image_inspector.workers import protocol
 from image_inspector.workers.procutil import ProcessInspector, kill_group
@@ -85,7 +83,7 @@ class SupervisorConfig:
     min_side: int
     pipeline: str = DEFAULT_PIPELINE
     # JSON-primitive options passed to the pipeline module's optional ``load(options)``,
-    # called in the worker before READY (Phase 3: OCR engine paths and thresholds).
+    # called in the worker before READY (the vision-prep size and JPEG quality).
     pipeline_options: Mapping[str, object] = field(default_factory=dict)
     helper_allowlist: Mapping[str, str] = field(default_factory=dict)
     kill_confirm_timeout: float = 5.0  # T_KILL (ACCEPTANCE_CRITERIA)
@@ -101,9 +99,40 @@ class JobOutcome:
     metadata: protocol.ImageMetadata | None = None
     error_code: ErrorCode | None = None
     duration_ms: int = 0
-    ocr: OcrResult | None = None
-    quality: QualityResult | None = None
-    classification: ClassificationResult | None = None  # Phase 5, advisory only
+    # The sanitised JPEG for the vision API (read from the job directory before it is
+    # removed); None for a pipeline that prepares no image. Held in memory only.
+    image: bytes | None = None
+
+
+def _read_prepared(job_dir: Path, expected: int) -> bytes | None:
+    """Read the worker's prepared JPEG: a regular file (no symlink) of exactly the size
+    the worker reported, at most ``MAX_PREPARED_BYTES``, starting with a JPEG marker.
+    Anything else is treated as a protocol failure (None)."""
+    path = job_dir / protocol.PREPARED_NAME
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size != expected:
+            return None
+        chunks: list[bytes] = []
+        remaining = min(expected, protocol.MAX_PREPARED_BYTES) + 1
+        while remaining > 0:
+            chunk = os.read(fd, min(remaining, 1 << 20))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    data = b"".join(chunks)
+    if len(data) != expected or not data.startswith(b"\xff\xd8\xff"):
+        return None
+    return data
 
 
 class SlotState(enum.Enum):
@@ -399,13 +428,13 @@ class WorkerSupervisor:
             self._begin_terminate(worker, "protocol")
             return
         if isinstance(msg, protocol.Result):
-            outcome = JobOutcome(
-                "ok",
-                metadata=msg.metadata,
-                ocr=msg.ocr,
-                quality=msg.quality,
-                classification=msg.classification,
-            )
+            image = None
+            if msg.prepared_bytes is not None:
+                image = _read_prepared(job.job_dir, msg.prepared_bytes)
+            if msg.prepared_bytes is not None and image is None:
+                outcome = JobOutcome("crashed", error_code=ErrorCode.PROTOCOL)
+            else:
+                outcome = JobOutcome("ok", metadata=msg.metadata, image=image)
         else:
             outcome = JobOutcome("rejected", error_code=msg.code)
         worker.job = None

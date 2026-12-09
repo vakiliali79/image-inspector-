@@ -1,5 +1,9 @@
 # Phase 6 — Intelligent Report Engine: Plan and Implementation Notes
 
+> **RETIRED (2026-12-09).** This document describes the local OCR system, which was removed
+> by the DeepSeek migration ([DEEPSEEK_MIGRATION.md](DEEPSEEK_MIGRATION.md)). It is kept as
+> history only; none of the code, settings or Docker stages it describes exist any more.
+
 Status: **implemented; awaiting the owner's review.** It is not accepted. Branch
 `ccr-e53f2e54-nn9xuh` starts from the Phase 5 acceptance commit `3ac1482`. Before work
 began, that commit matched `origin/ccr-e53f2e54-nn9xuh` and the tree was clean. Nothing

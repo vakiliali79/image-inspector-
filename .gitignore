@@ -20,6 +20,5 @@ htmlcov/
 var/
 tmp/
 
-# Models are fetched at image build time (Phase 3+), never committed.
-models/*
-!models/MANIFEST.json
+# Model files are never committed (the retired OCR system used them; none remain).
+models/

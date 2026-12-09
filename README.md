@@ -1,40 +1,38 @@
 # Image Inspector
 
-A self-hosted Telegram bot that inspects images locally (no paid AI APIs). It
-extracts Persian and English text, flags unreadable regions, detects image
-quality problems and returns a Persian report with ASCII digits.
+A self-hosted Telegram bot that extracts information from Persian financial images (bank
+receipts, bank cards, payment screenshots) with the **DeepSeek vision API** and replies
+in Persian. The results are **unverified information only**. The bot never verifies a transfer,
+authenticates a receipt, confirms settlement, authorises a payment, creates a transaction
+or changes a balance.
 
-**Status:** Phase 4 (image quality analysis) accepted by the owner (synthetic evidence
-only; real-photo accuracy not yet measured); Phase 3 (Persian and English OCR) is closed with one accuracy
-criterion (exact text, 9/12) outstanding. Phase 5 (image classification) accepted by the owner
-(rules only, synthetic evaluation only; no real-world accuracy claimed). Phase 6 (report
-engine) is implemented and awaits the owner's review; its manual Telegram rendering test
-is still open.
-The bot answers `/start`, `/help`, `/settings` and `/stats` in Persian. It accepts photos
-and image files, validates them, and processes them in isolated, killable worker
-processes, which run **local OCR** (Tesseract 5.3.4 with Persian and English models,
-CPU only, no network): it returns basic image facts and the extracted text with ASCII
-digits, marking low-confidence words with «(?)» and unreadable parts as «[ناخوانا]».
-It also checks image quality locally (blur, exposure, contrast, resolution and text
-size, rotation, skew, glare, cut-off text or page edges, JPEG compression) and lists each
-problem with severity, a heuristic confidence, where it is, and what to do, separating
-detected problems from uncertain indications. Quality analysis only assesses the image:
-it never approves or records anything. It then estimates the image type (document or
-certificate, invoice or receipt, screenshot, poster, handwriting, chart or table,
-natural photo, or unknown) with a local rule-based classifier: no ML model, no network.
-The type is advisory: its score is a heuristic, not a probability, and it never approves
-or records anything. The reply is a Persian report (Phase 6). It gives a quality score
-and a readability score, each an estimate with its main factors, and lists quality
-problems with suggestions. It also gives the image type as an estimate, the uncertain
-parts, and the full extracted text. It says when a stage did not run, and it states that
-it approves or records nothing. Long reports also come as a UTF-8 `.txt` file, built in
-memory and never stored; `/settings` chooses short or full detail and can always attach
-the file. The file ends with the OCR text twice, in labelled sections: normalised
-(`text_norm`), then raw (`text_raw`, exactly as OCR returned it). Details: [docs/phases/PHASE_6.md](docs/phases/PHASE_6.md),
-[docs/phases/PHASE_5.md](docs/phases/PHASE_5.md),
-[docs/phases/PHASE_4.md](docs/phases/PHASE_4.md),
-[docs/phases/PHASE_3.md](docs/phases/PHASE_3.md); earlier phases:
-[PHASE_2.md](docs/phases/PHASE_2.md), [PHASE_1.md](docs/phases/PHASE_1.md).
+**Status:** DeepSeek migration ([docs/phases/DEEPSEEK_MIGRATION.md](docs/phases/DEEPSEEK_MIGRATION.md)).
+The local OCR system (Tesseract OCR, image-quality analysis and rule-based classification,
+Phases 3–6) is **retired** and removed from the code; its documents remain only as
+history. Extraction accuracy with real images has **not** been measured.
+
+How it works: the bot accepts photos and image files, validates them, and sends them to
+an isolated, killable worker process. The worker decodes the image, applies the EXIF
+rotation, strips metadata, keeps the original resolution up to `VISION_MAX_SIDE`, and
+re-encodes it as JPEG. The bot sends that JPEG, and nothing else from the user, to
+`deepseek-flash` over HTTPS (`DEEPSEEK_BASE_URL`, Chat Completions, JSON mode). There is
+no OCR before or after the call, no routing by image type and no fallback provider. The
+JSON answer is validated strictly. Then:
+
+- digits (Persian, Arabic-Indic or ASCII) are normalised to ASCII next to the original text;
+- masked digits stay masked;
+- missing values stay empty;
+- card numbers and Sheba numbers get a local check-digit test, which flags a value but never corrects it.
+
+The answer is rendered as a Persian Telegram report with a financial-safety disclaimer.
+`/settings` chooses short or full detail, the list of uncertain fields, and whether to
+attach the report as `.txt` plus the structured `.json`. API errors (invalid key, no
+balance, rate limit, timeout, network, invalid answer, image too large) are answered with
+a clear Persian message.
+
+**Privacy:** images, including bank receipts and cards, leave the server and are processed by
+DeepSeek, an external service. DeepSeek's API guides do not state its retention or training
+policy. Nothing from the image or the answer is stored or logged by the bot.
 
 ## Requirements
 
@@ -42,10 +40,9 @@ the file. The file ends with the OCR text twice, in labelled sections: normalise
 - Docker with BuildKit and Docker Compose v2 for container builds (optional).
 - Linux. The temp-file code relies on POSIX permissions and `O_NOFOLLOW`; worker
   supervision relies on `prctl` and `/proc`.
-- OCR outside Docker: a Tesseract 5.3.4 shared library built like
-  `docker/build_tesseract.sh` and the model files from `models/MANIFEST.json`; point
-  `OCR_TESSERACT_LIB` and `OCR_TESSDATA_DIR` at them, or set `OCR_ENABLED=false`. The
-  Docker image contains both. Without them the bot refuses to start (exit code 7).
+- A DeepSeek API key (`DEEPSEEK_API_KEY`) for image analysis. Without it the bot starts
+  and replies "not configured" to every image.
+- Outbound HTTPS to `api.telegram.org` and `api.deepseek.com`.
 
 ## Setup
 
@@ -53,6 +50,7 @@ the file. The file ends with the OCR text twice, in labelled sections: normalise
 make sync                     # create .venv with the pinned runtime + dev dependencies
 cp .env.example .env          # then edit .env (it is git-ignored)
 python3 -c "import secrets; print(secrets.token_hex(32))"   # value for PSEUDONYM_KEY
+# set DEEPSEEK_API_KEY in .env (never commit it)
 ```
 
 `.env.example` contains placeholders only, and the application rejects them. Never
@@ -69,7 +67,7 @@ commit `.env` or real tokens. All settings are documented in
 | `make test` | pytest with branch coverage |
 | `make lock` | re-resolve `uv.lock` and regenerate the hashed `requirements*.lock` |
 | `make run` | run the bot with `./.env` (long polling; needs a real `BOT_TOKEN`) |
-| `make self-check` | start the workers, process one generated image, stop (never contacts Telegram) |
+| `make self-check` | start the workers, prepare one generated image, stop (never contacts Telegram or DeepSeek) |
 
 **Logging rule (enforced, fail-closed):** log only declared event identifiers matching
 `^[a-z][a-z0-9_.-]{0,63}$`, with data only in fields declared in the event's schema:
@@ -88,15 +86,13 @@ no free-text field type. Every message from a third-party logger is replaced by
 Some tests depend on privileges and are skipped with a reason: one when run as root,
 one when run as non-root. Worker and containment tests need Linux. The container
 bot-kill test (`tests/test_container_containment.py`) runs on the host and is skipped
-with a reason when Docker or the built test image is unavailable. The real-engine OCR
-tests (`tests/test_ocr_engine_real.py`) run when the engine is found (in the Docker test
-image, or via `II_TEST_TESSERACT_LIB` and `II_TEST_TESSDATA_DIR`) and are skipped with a
-reason otherwise; all other OCR tests use hand-made results and need no engine.
+with a reason when Docker or the built test image is unavailable. The tests never call
+the DeepSeek API: the HTTP call is replaced by fakes.
 
 ## Docker
 
 ```sh
-make docker-build             # runtime image image-inspector:phase3 (non-root uid 10001)
+make docker-build             # runtime image image-inspector:deepseek (non-root uid 10001)
 make docker-test              # test image: suite as uid 10001 on a read-only rootfs, then
                               # the host-side container bot-kill test
 make docker-run               # hardened docker run using ./.env
@@ -111,9 +107,8 @@ temporary files and a named volume for the SQLite database. The limits in
 not measured values. Worker containment L1–L3 is implemented and tested on Linux
 (results in [PHASE_2.md](docs/phases/PHASE_2.md) §4).
 
-The build downloads the Tesseract/Leptonica sources and the OCR models listed in
-`models/MANIFEST.json` and fails on any SHA-256 mismatch; nothing is downloaded at run
-time. Behind a TLS-intercepting proxy, pass its CA bundle as the build secret
+The image contains no OCR engine and no model files. At run time the container needs
+outbound HTTPS to Telegram and DeepSeek only. Behind a TLS-intercepting proxy, pass its CA bundle as the build secret
 `build_ca` (`--secret id=build_ca,src=<bundle>`).
 
 ## Project structure
@@ -131,7 +126,8 @@ image_inspector/
 │   ├── handlers.py          # routers, access control, error boundary, image flow
 │   ├── intake.py            # pre-checks and capped download into a job dir
 │   ├── limits.py            # rate limit, one job per user, bounded queue
-│   └── messages_fa.py       # all Persian user texts
+│   ├── messages_fa.py       # Persian user texts and error messages
+│   └── vision_fa.py         # Persian rendering of the DeepSeek extraction
 ├── workers/
 │   ├── supervisor.py        # WorkerSupervisor: spawn, deadlines, RSS cap, kill, replace
 │   ├── worker_main.py       # race-safe worker start-up and job loop
@@ -140,17 +136,12 @@ image_inspector/
 │   ├── procutil.py          # /proc reading, safe group signalling
 │   └── recovery.py          # startup recovery sweep (recovery only)
 ├── pipeline/
-│   ├── stub.py              # decode + sanitise + basic metadata (used with OCR_ENABLED=false)
-│   └── ocr_pipeline.py      # Phase 3 worker pipeline: load models before READY, run OCR
-├── ocr/
-│   ├── tesseract_capi.py    # ctypes binding to the Tesseract C API (memory buffers only)
-│   ├── engine.py            # orientation, scaling, per-line recognition, retries, ordering
-│   ├── segment.py           # binarisation, deskew, columns, text-line segmentation
-│   ├── ink.py               # Otsu threshold and ink masks
-│   ├── layout.py            # tiers, unreadable regions, blocks, reading order
-│   ├── script.py            # script and direction of words and lines
-│   ├── normalize.py         # text_norm rules N1-N5 (text_raw is never modified)
-│   └── result.py            # OCR result schema v1 (strictly validated JSON)
+│   ├── stub.py              # decode + sanitise + basic metadata (shared, tests)
+│   └── vision_prep.py       # worker pipeline: fit + re-encode the JPEG sent to DeepSeek
+├── vision/
+│   ├── client.py            # DeepSeek Chat Completions client, error mapping, retries
+│   ├── prompt.py            # extraction instructions and the JSON example
+│   └── schema.py            # strict extraction schema, digit normalisation, checks
 ├── storage/
 │   └── db.py                # SQLite: settings, pseudonymous counters, retention
 ├── security/
@@ -158,14 +149,11 @@ image_inspector/
 │   ├── tempfiles.py         # job/worker temp dirs, safe cleanup, stale sweep
 │   └── validation.py        # magic bytes, pixel limits, EXIF transpose, metadata strip
 └── report/
-    └── digits.py            # Persian/Arabic-Indic → ASCII digits
+    ├── digits.py            # Persian/Arabic-Indic → ASCII digits
+    └── layout.py            # Telegram HTML messages and the .txt attachment
 tests/                       # pytest + hypothesis; tests/support/ has the fake Telegram
                              # session, stub pipelines and the containment harness
-docker/Dockerfile            # fetch (verified downloads), tesseract build, runtime, test
-docker/build_tesseract.sh    # minimal Tesseract + Leptonica build (no codecs, no network)
-docker/fetch_verified.py     # download + size/SHA-256 check for the build
-models/MANIFEST.json         # model and source registry (URLs, SHA-256, licences)
-tools/ocr_bench/             # benchmark set generator, runners, scorer, test fixtures
+docker/Dockerfile            # deps, runtime, test (no OCR engine, no models)
 compose.yaml                 # hardened service definition
 pyproject.toml, uv.lock, requirements.lock, requirements-dev.lock
 docs/                        # Phase 0 plan, configuration reference, phase notes
@@ -185,5 +173,6 @@ THIRD_PARTY_LICENSES.md      # dependency versions and licences
 - [Configuration reference](docs/CONFIGURATION.md)
 - [Phase 1 notes](docs/phases/PHASE_1.md)
 - [Phase 2 notes](docs/phases/PHASE_2.md)
-- [Phase 3 notes](docs/phases/PHASE_3.md)
+- [Phases 3–6 notes](docs/phases/PHASE_3.md) (retired OCR system, history only)
+- [DeepSeek migration](docs/phases/DEEPSEEK_MIGRATION.md)
 - [Third-party licences](THIRD_PARTY_LICENSES.md)

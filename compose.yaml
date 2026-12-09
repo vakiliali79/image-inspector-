@@ -1,4 +1,4 @@
-# Image Inspector - Compose file (Phase 3; local development only; nothing is deployed).
+# Image Inspector - Compose file (DeepSeek vision; docs/phases/DEEPSEEK_MIGRATION.md).
 #
 # Runs the Telegram bot (long polling) with its worker supervisor, applying the security
 # settings from ARCHITECTURE.md section 12. With `init: true` and the private PID
@@ -11,8 +11,10 @@
 # namespace; `pid: host` is forbidden by ARCHITECTURE.md section 11.3 (L3).
 #
 # Usage:
-#   cp .env.example .env    # then replace the placeholders
+#   cp .env.example .env    # then replace the placeholders and set DEEPSEEK_API_KEY
 #   docker compose up --build
+#
+# The container needs outbound HTTPS to api.telegram.org and api.deepseek.com.
 #
 # Resource limits are configurable placeholders, not measured VPS values.
 
@@ -24,7 +26,7 @@ services:
       context: .
       dockerfile: docker/Dockerfile
       target: runtime
-    image: image-inspector:phase3
+    image: image-inspector:deepseek
     env_file:
       - path: .env
         required: false

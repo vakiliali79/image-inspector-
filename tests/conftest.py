@@ -9,7 +9,6 @@ import pytest
 
 from image_inspector import config as config_module
 from image_inspector import logging_setup
-from tests.ocr_engine import ENGINE
 
 # Fake values with the right shape. They are not real credentials.
 FAKE_BOT_TOKEN = "987654321:AAFakeTokenForTestsOnly_abcdefghijk"
@@ -43,20 +42,13 @@ SETTING_ENV_NAMES = (
     "USAGE_RETENTION_DAYS",
     "SETTINGS_INACTIVE_DAYS",
     "GLOBAL_STATS_RETENTION_DAYS",
-    "OCR_ENABLED",
-    "OCR_TESSERACT_LIB",
-    "OCR_TESSDATA_DIR",
-    "OCR_MAX_SIDE",
-    "OCR_TARGET_LINE_HEIGHT",
-    "OCR_ORIENTATION",
-    "OCR_COMBINE",
-    "OCR_CHECK_MISSED_TEXT",
-    "OCR_CONFIDENT_THRESHOLD",
-    "OCR_UNREADABLE_THRESHOLD",
-    "OCR_NORM_SEPARATORS",
-    "OCR_NORM_PERCENT",
-    "OCR_NORM_YEH_KAF",
-    "OCR_NORM_STRIP_MARKS",
+    "DEEPSEEK_API_KEY",
+    "DEEPSEEK_BASE_URL",
+    "DEEPSEEK_MODEL",
+    "DEEPSEEK_TIMEOUT_SECONDS",
+    "DEEPSEEK_MAX_TOKENS",
+    "VISION_MAX_SIDE",
+    "VISION_JPEG_QUALITY",
 )
 
 
@@ -93,11 +85,4 @@ def valid_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     monkeypatch.setenv("PSEUDONYM_KEY", FAKE_PSEUDONYM_KEY)
     monkeypatch.setenv("TEMP_ROOT", str(temp_root))
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "ii-data"))
-    # Real OCR in the workers when the engine is installed (Docker test image, or
-    # II_TEST_TESSERACT_LIB/II_TEST_TESSDATA_DIR); otherwise the Phase 2 stub pipeline.
-    if ENGINE is None:
-        monkeypatch.setenv("OCR_ENABLED", "false")
-    else:
-        monkeypatch.setenv("OCR_TESSERACT_LIB", str(ENGINE.lib))
-        monkeypatch.setenv("OCR_TESSDATA_DIR", str(ENGINE.tessdata))
     return temp_root

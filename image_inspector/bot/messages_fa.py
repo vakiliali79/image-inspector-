@@ -8,14 +8,9 @@
   characters are inserted.
 """
 
-from typing import TYPE_CHECKING, Final
+from typing import Final
 
 from image_inspector.errors import ErrorCode
-
-if TYPE_CHECKING:
-    from image_inspector.classify.result import ClassificationResult
-    from image_inspector.ocr.result import OcrLine, OcrResult
-    from image_inspector.quality.result import QualityResult
 
 Z: Final[str] = chr(0x200C)  # zero-width non-joiner (never literal in source)
 
@@ -26,10 +21,11 @@ def welcome() -> str:
     return (
         "سلام! 👋\n"
         "من «بازرس تصویر» هستم. "
-        f"تصویر سند، رسید یا صفحه{Z}ای را برایم بفرستید تا آن را بررسی کنم.\n\n"
+        f"تصویر رسید بانکی، کارت بانکی یا اسکرین{Z}شات پرداخت را برایم بفرستید "
+        f"تا اطلاعات آن را استخراج کنم.\n\n"
         f"📎 برای بهترین نتیجه، تصویر را «به{Z}صورت فایل» بفرستید، نه به{Z}صورت عکس فشرده.\n\n"
-        f"متن فارسی و انگلیسی تصویر استخراج، کیفیت تصویر بررسی و نوع تصویر "
-        f"(مانند سند، رسید یا اسکرین{Z}شات) به{Z}صورت تقریبی تشخیص داده می{Z}شود.\n\n"
+        f"⚠️ اطلاعات استخراج{Z}شده تأییدنشده است و به معنای تأیید واریز، "
+        f"اصالت رسید یا تسویهٔ پرداخت نیست.\n\n"
         "راهنما: /help   تنظیمات: /settings   آمار: /stats"
     )
 
@@ -41,9 +37,12 @@ def help_text(*, max_mb: int, max_megapixels: int, min_side: int, per_minute: in
         f"• حداکثر حجم فایل: {max_mb} مگابایت.\n"
         f"• حداکثر ابعاد: {max_megapixels} مگاپیکسل؛ حداقل ضلع: {min_side} پیکسل.\n"
         f"• حداکثر {per_minute} تصویر در دقیقه و هر بار فقط یک تصویر در حال پردازش.\n\n"
+        f"• نتیجه فقط اطلاعات تأییدنشده است؛ هیچ واریز، رسید یا پرداختی تأیید نمی{Z}شود.\n\n"
         "💡 نکته برای عکس بهتر: نور کافی، بدون لرزش، کاغذ صاف و کامل در کادر.\n\n"
         "🔒 حریم خصوصی:\n"
-        f"• تصویر فقط موقتاً روی سرور نگه داشته و بلافاصله پس از پردازش حذف می{Z}شود.\n"
+        f"• برای تحلیل، تصویر به سرویس خارجی DeepSeek ارسال می{Z}شود "
+        f"(شرکت DeepSeek خارج از این ربات است).\n"
+        f"• تصویر فقط موقتاً روی سرور ربات نگه داشته و بلافاصله پس از پردازش حذف می{Z}شود.\n"
         f"• محتوای تصویر، متن پیام و نام فایل ذخیره نمی{Z}شود.\n"
         f"• فقط تنظیمات و شمارنده{Z}های آماری با یک شناسهٔ مستعار (نه شناسهٔ تلگرام) "
         f"نگه داشته می{Z}شود و پس از مدت مشخصی خودکار پاک می{Z}شود.\n"
@@ -69,7 +68,7 @@ def btn_attach_txt(on: bool) -> str:
 
 
 def btn_low_conf(on: bool) -> str:
-    return f"فهرست متن{Z}های کم{Z}اطمینان: {ON if on else OFF}"
+    return f"فهرست موارد نامطمئن: {ON if on else OFF}"
 
 
 BTN_DELETE: Final[str] = f"🗑 حذف داده{Z}های من"
@@ -119,6 +118,7 @@ def global_stats(
 
 RECEIVING: Final[str] = "📥 در حال دریافت تصویر…"
 PROCESSING: Final[str] = "⏳ در حال پردازش…"
+ANALYSING: Final[str] = "🔎 در حال تحلیل تصویر با DeepSeek… (ممکن است کمی طول بکشد)"
 PHOTO_HINT: Final[str] = (
     f"💡 این تصویر به{Z}صورت عکس فشرده ارسال شد. برای نتیجهٔ بهتر، آن را به{Z}صورت فایل بفرستید."
 )
@@ -153,112 +153,6 @@ def image_facts(
     return lines
 
 
-def result(facts: list[str]) -> str:
-    """Reply when OCR is disabled (``OCR_ENABLED=false``): image facts only."""
-    lines = ["✅ تصویر دریافت و بررسی اولیه شد.", *facts, ""]
-    lines.append(f"ℹ️ استخراج متن غیرفعال است و تحلیل کیفیت و تشخیص نوع تصویر هم اجرا نمی{Z}شود.")
-    return "\n".join(lines)
-
-
-# ------------------------------------------------------------------ Phase 3 OCR text
-#
-# An interim plain-text display of the OCR result (no parse_mode, so nothing in the
-# text is interpreted). The full report is Phase 6. Recognised text is shown as
-# ``text_norm`` in reading order; it is never corrected or translated. Words below the
-# confident tier are marked, unreadable words and lines are replaced by a marker, never
-# by a guess.
-
-UNREADABLE_MARK: Final[str] = "[ناخوانا]"
-LOW_CONFIDENCE_MARK: Final[str] = "(?)"
-# Telegram's limit is 4096 UTF-16 units per message; leave room for the header.
-MESSAGE_LIMIT: Final[int] = 3800
-# Bidi embedding/override/isolate controls: removed from displayed OCR text so that a
-# recognised string can never reorder the surrounding message.
-_BIDI_CONTROLS: Final[dict[int, None]] = dict.fromkeys(
-    [*range(0x202A, 0x202F), *range(0x2066, 0x206A)]
-)
-
-
-def _display_line(line: "OcrLine") -> str:
-    if line.tier == "unreadable":
-        return UNREADABLE_MARK
-    parts: list[str] = []
-    for word in line.words:
-        if word.tier == "unreadable":
-            if not parts or parts[-1] != UNREADABLE_MARK:
-                parts.append(UNREADABLE_MARK)
-            continue
-        text = word.text_norm.translate(_BIDI_CONTROLS)
-        parts.append(text + LOW_CONFIDENCE_MARK if word.tier == "low" else text)
-    return " ".join(parts)
-
-
-def ocr_result(
-    ocr: "OcrResult",
-    facts: list[str],
-    quality: "QualityResult | None" = None,
-    classification: "ClassificationResult | None" = None,
-) -> list[str]:
-    """The OCR reply with the quality report and the image type, split into messages of
-    at most ``MESSAGE_LIMIT`` characters. The quality report comes first: it tells the
-    user whether to retake the photo before they read the text."""
-    from image_inspector.bot.classify_fa import classification_section
-    from image_inspector.bot.quality_fa import quality_section
-
-    head: list[str] = []
-    not_recognised = sum(1 for u in ocr.unreadable if u.reason == "not_recognised")
-    if ocr.text_detected:
-        head.append("✅ متن تصویر استخراج شد.")
-        head.append(f"• تعداد خطوط: {ocr.stats.line_count}")
-        head.append(f"• میانگین اطمینان: {round(ocr.stats.mean_confidence * 100)}%")
-    else:
-        head.append("🔍 متنی در این تصویر شناسایی نشد.")
-    head.extend(facts)
-    if ocr.orientation_degrees:
-        head.append(
-            f"• تصویر چرخیده بود و پیش از خواندن {ocr.orientation_degrees} درجه چرخانده شد."
-        )
-    words = [w for line in ocr.lines for w in line.words]
-    if any(w.tier == "low" for w in words):
-        head.append(f"• کلمات با اطمینان کم با {LOW_CONFIDENCE_MARK} مشخص شده{Z}اند.")
-    if any(line.tier == "unreadable" for line in ocr.lines) or any(
-        w.tier == "unreadable" for w in words
-    ):
-        head.append(
-            f"• بخش{Z}های ناخوانا با {UNREADABLE_MARK} مشخص شده{Z}اند و حدس زده نشده{Z}اند."
-        )
-    if not_recognised:
-        head.append(f"• در {not_recognised} ناحیه از تصویر نشانهٔ متن دیده شد که خوانده نشد.")
-    if ocr.truncated:
-        head.append(f"• متن بیش از حد طولانی بود و فقط بخشی از آن نمایش داده می{Z}شود.")
-    head.append("")
-    head.extend(quality_section(quality))
-    head.append("")
-    head.extend(classification_section(classification))
-    if not ocr.text_detected:
-        return ["\n".join(head)]
-
-    body: list[str] = ["", "📝 متن:"]
-    previous_block = None
-    for line in ocr.lines:
-        if previous_block is not None and line.block != previous_block:
-            body.append("")
-        previous_block = line.block
-        body.append(_display_line(line))
-
-    messages: list[str] = []
-    current = "\n".join(head)
-    for row in body:
-        candidate = f"{current}\n{row}" if current else row
-        if len(candidate) > MESSAGE_LIMIT and current:
-            messages.append(current)
-            current = row
-        else:
-            current = candidate
-    messages.append(current)
-    return [m[:MESSAGE_LIMIT] for m in messages]
-
-
 NOT_IMAGE_MESSAGE: Final[str] = (
     f"🙏 فقط تصویر پذیرفته می{Z}شود (به{Z}صورت عکس یا فایل تصویری). "
     f"قالب{Z}های مجاز: {FORMATS}. راهنما: /help"
@@ -284,6 +178,37 @@ ERRORS: Final[dict[ErrorCode, str]] = {
     ErrorCode.JOB_TIMEOUT: "⌛️ پردازش تصویر بیش از حد طول کشید و متوقف شد.",
     ErrorCode.WORKER_CRASHED: "❌ پردازش این تصویر با خطا متوقف شد. لطفاً دوباره تلاش کنید.",
     ErrorCode.WORKER_MEMORY: "⚠️ پردازش این تصویر به حافظهٔ بیش از حد نیاز داشت و متوقف شد.",
+    ErrorCode.VISION_NOT_CONFIGURED: (
+        "🔧 سرویس تحلیل تصویر هنوز پیکربندی نشده است. لطفاً به مدیر ربات اطلاع دهید."
+    ),
+    ErrorCode.VISION_AUTH: (
+        "🔧 احراز هویت با سرویس تحلیل تصویر (DeepSeek) ناموفق بود. لطفاً به مدیر ربات اطلاع دهید."
+    ),
+    ErrorCode.VISION_BALANCE: (
+        "🔧 اعتبار حساب سرویس تحلیل تصویر (DeepSeek) کافی نیست. لطفاً به مدیر ربات اطلاع دهید."
+    ),
+    ErrorCode.VISION_RATE_LIMITED: (
+        f"⏱ سرویس تحلیل تصویر در حال حاضر درخواست{Z}های زیادی دارد. لطفاً کمی بعد دوباره تلاش کنید."
+    ),
+    ErrorCode.VISION_TIMEOUT: (
+        "⌛️ پاسخ سرویس تحلیل تصویر بیش از حد طول کشید. لطفاً دوباره تلاش کنید."
+    ),
+    ErrorCode.VISION_NETWORK: (
+        "🌐 ارتباط با سرویس تحلیل تصویر برقرار نشد. لطفاً کمی بعد دوباره تلاش کنید."
+    ),
+    ErrorCode.VISION_UNAVAILABLE: (
+        "🚧 سرویس تحلیل تصویر (DeepSeek) در حال حاضر در دسترس نیست. لطفاً کمی بعد دوباره تلاش کنید."
+    ),
+    ErrorCode.VISION_REJECTED: (
+        "⚠️ سرویس تحلیل تصویر این درخواست را نپذیرفت. لطفاً تصویر دیگری بفرستید."
+    ),
+    ErrorCode.VISION_IMAGE_TOO_LARGE: (
+        f"⚠️ تصویر برای سرویس تحلیل بیش از حد بزرگ است. لطفاً تصویر کوچک{Z}تری بفرستید."
+    ),
+    ErrorCode.VISION_REFUSED: ("⚠️ سرویس تحلیل تصویر از پردازش این تصویر خودداری کرد."),
+    ErrorCode.VISION_BAD_RESPONSE: (
+        "⚠️ پاسخ سرویس تحلیل تصویر نامعتبر یا ناقص بود. لطفاً دوباره تلاش کنید."
+    ),
 }
 _INTERNAL: Final[str] = "❌ خطای داخلی رخ داد. لطفاً دوباره تلاش کنید."
 # Errors that show the correlation ID so that the user can report the problem.
@@ -297,6 +222,8 @@ SHOW_REFERENCE: Final[frozenset[ErrorCode]] = frozenset(
         ErrorCode.JOB_TIMEOUT,
         ErrorCode.WORKER_MEMORY,
         ErrorCode.DOWNLOAD_FAILED,
+        ErrorCode.VISION_BAD_RESPONSE,
+        ErrorCode.VISION_UNAVAILABLE,
     }
 )
 

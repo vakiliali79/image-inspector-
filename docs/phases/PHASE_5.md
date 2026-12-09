@@ -1,5 +1,9 @@
 # Phase 5 — Image Classification: Plan and Implementation Notes
 
+> **RETIRED (2026-12-09).** This document describes the local OCR system, which was removed
+> by the DeepSeek migration ([DEEPSEEK_MIGRATION.md](DEEPSEEK_MIGRATION.md)). It is kept as
+> history only; none of the code, settings or Docker stages it describes exist any more.
+
 Status: **accepted by the owner (2026-12-09, §9).** Implementation completed at commit `b461ca4` (work-in-progress commits `052cea6`, `4b51046`, `e902550`, `49740a5`). Branch `ccr-e53f2e54-nn9xuh`, based
 on the Phase 4 acceptance commit `0009522` (verified equal to
 `origin/ccr-e53f2e54-nn9xuh`, clean tree, Phase 4 accepted in PHASE_4.md §9). Nothing is

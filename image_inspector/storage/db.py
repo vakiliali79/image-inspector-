@@ -2,7 +2,7 @@
 
 Stored: a pseudonymous ``user_key`` (HMAC-SHA256, see ``security/pseudonym.py``), user
 settings, counters, days, timestamps, durations, status and error codes. **Never
-stored**: image bytes, OCR text, message text or captions, filenames, Telegram file
+stored**: image bytes, extracted text, message text or captions, filenames, Telegram file
 IDs, metadata, usernames or raw Telegram user IDs. ``events`` has no image class.
 A schema test (tests/test_storage.py) enforces this.
 

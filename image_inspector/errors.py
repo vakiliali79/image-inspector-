@@ -1,7 +1,7 @@
 """Shared exception types and stable error codes.
 
 Exception messages raised by this package must never contain secrets, user
-content (image data, OCR text, message text, captions, filenames) or raw user
+content (image data, extracted text, message text, captions, filenames) or raw user
 identifiers. Messages describe *what kind* of problem occurred, not the data.
 """
 
@@ -36,9 +36,18 @@ class ErrorCode(StrEnum):
     WORKER_UNAVAILABLE = "E_WORKER_UNAVAILABLE"
     PROTOCOL = "E_PROTOCOL"
     STORAGE = "E_STORAGE"
-    # Phase 3: OCR.
-    OCR_UNAVAILABLE = "E_OCR_UNAVAILABLE"
-    OCR_FAILED = "E_OCR_FAILED"
+    # DeepSeek vision analysis (docs/phases/DEEPSEEK_MIGRATION.md).
+    VISION_NOT_CONFIGURED = "E_VISION_NOT_CONFIGURED"
+    VISION_AUTH = "E_VISION_AUTH"
+    VISION_BALANCE = "E_VISION_BALANCE"
+    VISION_RATE_LIMITED = "E_VISION_RATE_LIMITED"
+    VISION_TIMEOUT = "E_VISION_TIMEOUT"
+    VISION_NETWORK = "E_VISION_NETWORK"
+    VISION_UNAVAILABLE = "E_VISION_UNAVAILABLE"
+    VISION_REJECTED = "E_VISION_REJECTED"
+    VISION_IMAGE_TOO_LARGE = "E_VISION_IMAGE_TOO_LARGE"
+    VISION_REFUSED = "E_VISION_REFUSED"
+    VISION_BAD_RESPONSE = "E_VISION_BAD_RESPONSE"
 
 
 class InspectorError(Exception):
@@ -97,7 +106,10 @@ class StorageError(InspectorError):
     code = ErrorCode.STORAGE
 
 
-class OcrUnavailableError(InspectorError):
-    """The OCR engine or a model could not be loaded or used (no user data in the text)."""
+class VisionError(InspectorError):
+    """A DeepSeek vision request failed. ``code`` says why; the message never contains
+    the API key, the image, the response body or any extracted text."""
 
-    code = ErrorCode.OCR_UNAVAILABLE
+    def __init__(self, code: ErrorCode) -> None:
+        super().__init__("vision analysis failed")
+        self.code = code

@@ -233,12 +233,13 @@ def test_startup_schema_mirrors_settings_constraints() -> None:
         "rate_limit_per_minute",
         "worker_max_jobs",
         "worker_rss_limit_mb",
-        "ocr_enabled",
-        "ocr_target_line_height",
-        "quality_enabled",
-        "classification_enabled",
+        "deepseek_timeout_seconds",
+        "vision_max_side",
     }
-    derived = {"allowed_user_count", "admin_user_count", "access_mode"}
+    derived = {
+        "allowed_user_count", "admin_user_count", "access_mode",
+        "deepseek_api_key_configured", "deepseek_model_default", "deepseek_base_url_default",
+    }  # fmt: skip
     assert set(schema) == public | derived | {"version"}
     assert set(Settings.model_construct().public_summary()) == public | derived
     for count in ("allowed_user_count", "admin_user_count"):
@@ -246,6 +247,9 @@ def test_startup_schema_mirrors_settings_constraints() -> None:
         assert isinstance(count_spec, IntField)
         assert (count_spec.min_value, count_spec.max_value) == (0, config_module._MAX_USER_LIST)
     assert schema["access_mode"] == EnumField({"allow_list", "public"})
+    flags = ("deepseek_api_key_configured", "deepseek_model_default", "deepseek_base_url_default")
+    for flag in flags:
+        assert isinstance(schema[flag], BoolField)
     for name in public:
         spec = schema[name]
         info = settings_fields[name]

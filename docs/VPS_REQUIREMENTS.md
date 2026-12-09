@@ -1,5 +1,13 @@
 # Image Inspector — VPS Requirements
 
+> **Superseded in part (2026-12-09): DeepSeek migration.** The local OCR system (Tesseract,
+> image-quality analysis, rule-based classification, the OCR report) is **retired** and has been
+> removed from the code. Every image is now analysed by the external DeepSeek vision API
+> (`deepseek-flash`), with no OCR and no fallback. Wherever this document describes local-only
+> processing, "no paid AI APIs", OCR engines, OCR models or OCR settings, that text is
+> history only. The current design is in
+> [phases/DEEPSEEK_MIGRATION.md](phases/DEEPSEEK_MIGRATION.md).
+
 Status: Phase 0 (revision 3). **The actual VPS specifications are unknown.** The figures below are planning estimates based on typical footprints of the candidate libraries and models. They are **not measurements**. They will be replaced by measured values in Phase 3 (OCR), Phase 5 (classifier) and Phase 7 (full pipeline).
 
 ## 1. Hard prerequisites
