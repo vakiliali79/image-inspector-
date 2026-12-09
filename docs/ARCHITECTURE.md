@@ -176,7 +176,8 @@ InspectionResult : image_meta(w,h,format,orig_w,orig_h), orientation, issues[], 
 > containing them are deleted at 6 days, and residual bytes become undecryptable within 7
 > days through provider-enforced destruction of daily epoch-key versions in an external KMS
 > (24-hour destruction delay included; independent of the 30-day master-key rotation and of
-> this service's availability); a MAC-chained deletion ledger is applied on every restore and
+> this service's availability; plaintext epoch keys exist only in a key-holder process with
+> hard lifetime limits, so a restart during a KMS outage means maintenance, not a longer deadline); a MAC-chained deletion ledger is applied on every restore and
 > start, so a backup cannot restore deleted content. The authoritative definition is
 > [CATEGORIZATION_PLAN.md](phases/CATEGORIZATION_PLAN.md) §8; it is not restated here. Per-user daily counts: 400 days (removed by delete-all); global
 > statistics: 365 days; quota 2 GB per user. Until Phase 7 is accepted,

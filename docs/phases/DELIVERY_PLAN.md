@@ -102,6 +102,10 @@ frontend needs every API including export; integration and hardening precede dep
     with a development/test emulator (production refuses the emulator); daily epoch roll with
     per-user re-keying, pre-provisioning of the next 5 epochs with destruction times fixed
     at version creation, 30-day master-key rotation tooling (Plan §7.3);
+  - the key-holder process (Plan §7.3): sole holder of plaintext epoch keys and of the KMS
+    credential, peer-checked local socket, no export operation, core dumps disabled and
+    non-dumpable, daily in-memory hand-over, hard lifetime limits with watchdogs; bot and API
+    key caches with TTL and daily process recycling; the API never receives an epoch key;
   - encrypted blob store: exact original bytes with metadata, stripped prepared image and
     thumbnail (Plan §7.1);
   - persistence of every processed image, pass-1 text stored **exactly as received** (the
@@ -112,7 +116,7 @@ frontend needs every API including export; integration and hardening precede dep
     (tested locally with a stand-in target), the exact schedule of Plan §8.5 (sets deleted
     and expired off-site at 6 days, KMS destruction starting at 6 days and complete by
     7 days including the 24-hour maximum delay), backup inventory and verifier including KMS
-    destruction-state checks, failure handling F1–F6 (Plan §8.9);
+    destruction-state checks, failure handling F1–F9 (Plan §8.9);
   - pricing versions and cost estimate for pass 1 (Plan §9); per-pass usage line in Telegram
     (Q4) for pass 1;
   - storage quota (Plan §7.5); aggregates and their retention (Plan §8.8);
@@ -144,8 +148,13 @@ frontend needs every API including export; integration and hardening precede dep
     maximum, independently of the 30-day rotation);
   - quota, aggregates, pricing and unknown-usage handling; log scans; environment-profile
     refusal tests;
+  - the key-availability acceptance criteria AC-K1–AC-K6 of Plan §8.7 (KMS outage, process
+    restart, server restart, expired key material, attempted recovery after key destruction,
+    extraction protection), with real processes, the emulator and a fake clock;
   - every failure case of Plan §8.9 with the emulator and a fake clock: KMS unreachable while
-    running (rolls continue from the pool; alerts); pool exhausted (stored data protected by
+    the key holder runs (rolls continue from the in-memory pool; alerts); key-holder or
+    server restart during the outage (maintenance; destruction on schedule); failed
+    hand-over; expired key material refused; pool exhausted (stored data protected by
     the last version becomes unreadable at its fixed time; the deadline is never extended);
     service stopped through a destruction time (deadline still met); restart without the KMS
     (maintenance, no new images; destruction still on schedule); off-site target unreachable
@@ -154,13 +163,14 @@ frontend needs every API including export; integration and hardening precede dep
   `/help`, deletes one image, restores it, purges it, runs delete-all, and runs the restore
   tool on a backup made before a deletion.
 - **Failure and recovery tests:** kill the bot during persistence and during each purge step;
-  corrupt a blob; remove a ledger copy; fill the quota; start with a missing or wrong key.
+  corrupt a blob; remove a ledger copy; fill the quota; start with a missing or wrong key;
+  kill the key holder with and without the KMS reachable.
 - **Documentation:** `PHASE_7.md`, `THREAT_MODEL.md`, KMS requirements and key-management,
   backup and restore procedures (draft `OPERATIONS.md` sections), migration and rollback strategy, privacy
   texts, updates to ARCHITECTURE §5.2, REQUIREMENTS, PROJECT_VISION, README.
-- **Exit criteria:** every automated test above passes and is recorded; the owner's manual
-  checks are recorded; no plaintext found by the scans; the full gate is green; no
-  deployment.
+- **Exit criteria:** every automated test above passes and is recorded, including AC-K1–AC-K6;
+  the owner's manual checks are recorded; no plaintext and no key material found by the
+  scans; the full gate is green; no deployment.
 
 ## P8 — Processing queue, reliability, idempotency and cost controls
 
@@ -359,7 +369,9 @@ frontend needs every API including export; integration and hardening precede dep
   loss using the KMS from a fresh host; 30-day master-key rotation drill; verification on the
   real schedule that every set is gone at 6 days and every epoch version is destroyed by
   7 days; a KMS-access outage drill longer than one day showing that rolls continue from the
-  pool and the alerts fire.
+  in-memory pool while the key holder runs and the alerts fire; a key-holder restart and a
+  server reboot during the outage drill showing maintenance mode and recovery once the KMS
+  returns; a check that no key-holding process exceeds its lifetime limit.
 - **Documentation:** `PHASE_14.md`, consolidated `THREAT_MODEL.md` and security review,
   disaster-recovery runbook, measured cost and storage per image.
 - **Exit criteria:** all results recorded honestly (no accuracy claims without
@@ -378,7 +390,8 @@ frontend needs every API including export; integration and hardening precede dep
   refuses test keys and the KMS emulator; external KMS selected against Plan §7.3 (including
   provider-enforced destruction times fixed at version creation and a documented maximum
   destruction delay of at most 24 hours) and its account recovery set up by the owner; one
-  outbound KMS host allowed; host swap disabled or encrypted; local backup volume and an
+  outbound KMS host allowed; host swap disabled or encrypted; core dumps disabled for the
+  key-holder container; the KMS credential readable only by the key holder; local backup volume and an
   off-site target with server-side expiry at 6 days and no versioned or soft-deleted copies
   beyond it (Plan §8.5).
 - **Database/API/UI:** none beyond configuration.
