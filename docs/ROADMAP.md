@@ -106,7 +106,20 @@ Scope:
 - Uncertain-text marking and the "OCR confidence ≠ accuracy" wording.
 - Snapshot tests of rendered reports.
 
-## Phase 7 — Integration and testing (size: L)
+## Inserted phases: categorisation, review workflow, Mini App (planned 2026-12-09; awaiting approval)
+
+Full plan, open owner decisions (D1–D8) and exit criteria:
+[phases/CATEGORIZATION_PLAN.md](phases/CATEGORIZATION_PLAN.md). Nothing below has started.
+
+- **Phase 6 closure**: owner review of Phase 6 and of the DeepSeek migration.
+- **Phase 7 — Data model and encrypted storage** (size: L): multi-record schema per image, field-level encryption, isolation by `user_key`, Recently Deleted (30 days) and purge. This reverses NFR-SEC-01 and needs decision D2.
+- **Phase 8 — Structured extraction and categorisation** (size: L): receipt, transaction, card, account and quality/status categories; deterministic validation; technical failures kept separate from image quality; confidence `unavailable` unless measured.
+- **Phase 9 — Review workflow and audit trail** (size: M).
+- **Phase 10 — Mini App backend** (size: L): `initData` authentication, per-user API, no financial-operation routes.
+- **Phase 11 — Mini App frontend** (size: L): Persian RTL glassmorphism UI (design per D3).
+- The former Phases 7 and 8 below become **Phase 12** and **Phase 13**.
+
+## Phase 7 — Integration and testing (size: L) → renumbered Phase 12
 
 Scope:
 - Replace the stub with the full pipeline. End-to-end tests through mocked Telegram.
@@ -115,7 +128,7 @@ Scope:
 - Memory optimisation (working resolution, thread counts, worker recycling, model choice per tier).
 - Threshold recalibration, bug fixing, privacy audit (logs contain no content; temp dir empty after N jobs, including failure paths).
 
-## Phase 8 — Production deployment (size: M), requires explicit authorisation
+## Phase 8 — Production deployment (size: M), requires explicit authorisation → renumbered Phase 13
 
 Scope:
 - `compose.prod.yaml`: resource limits, read-only rootfs, tmpfs, health check, restart policy, log rotation.
@@ -127,6 +140,14 @@ Scope:
 ---
 
 ## Dependency map
+
+Current plan (2026-12-09; P3–P5 retired by the DeepSeek migration):
+
+```
+P6 closure ─► P7 storage ─► P8 categorisation ─► P9 review ─► P10 Mini App API ─► P11 Mini App UI ─► P12 integration ─► P13 deploy
+```
+
+Original plan (history):
 
 ```
 P1 foundation ─► P2 bot core ─► P3 OCR ─► P4 quality ─► P5 classify ─► P6 report ─► P7 integration ─► P8 deploy
