@@ -100,8 +100,8 @@ frontend needs every API including export; integration and hardening precede dep
     filled in later phases); migration runner; automatic pre-migration backup;
   - encryption and key hierarchy (Plan §7.2); the `KeyManager` adapter for the external KMS
     with a development/test emulator (production refuses the emulator); daily epoch roll with
-    per-user re-keying, epoch-version destruction scheduling, 30-day master-key rotation
-    tooling (Plan §7.3);
+    per-user re-keying, pre-provisioning of the next 5 epochs with destruction times fixed
+    at version creation, 30-day master-key rotation tooling (Plan §7.3);
   - encrypted blob store: exact original bytes with metadata, stripped prepared image and
     thumbnail (Plan §7.1);
   - persistence of every processed image, pass-1 text stored **exactly as received** (the
@@ -109,8 +109,10 @@ frontend needs every API including export; integration and hardening precede dep
     failures;
   - Recently Deleted, purge sequence, deletion ledger, start-up replay, restore staging tool,
     backups with `VACUUM INTO` to a local backup volume and an encrypted off-site target
-    (tested locally with a stand-in target), 7-day expiry, backup inventory and verifier
-    including KMS version-destruction checks (Plan §8);
+    (tested locally with a stand-in target), the exact schedule of Plan §8.5 (sets deleted
+    and expired off-site at 6 days, KMS destruction starting at 6 days and complete by
+    7 days including the 24-hour maximum delay), backup inventory and verifier including KMS
+    destruction-state checks, failure handling F1–F6 (Plan §8.9);
   - pricing versions and cost estimate for pass 1 (Plan §9); per-pass usage line in Telegram
     (Q4) for pass 1;
   - storage quota (Plan §7.5); aggregates and their retention (Plan §8.8);
@@ -137,12 +139,17 @@ frontend needs every API including export; integration and hardening precede dep
     items (including a property test with random IDs);
   - all deletion tests of Plan §8.7 (G1, crash per purge step, restore cannot resurrect,
     missing/broken/truncated/forged ledger, backup expiry in both locations and verifier,
-    epoch roll and version destruction making pre-purge residue undecryptable within 7 days
-    independently of the 30-day rotation);
+    epoch roll and version destruction making pre-purge residue undecryptable by
+    `S_e + 7 days` ≤ T + 7 days, with the emulator's destruction delay set to the 24-hour
+    maximum, independently of the 30-day rotation);
   - quota, aggregates, pricing and unknown-usage handling; log scans; environment-profile
     refusal tests;
-  - KMS behaviour with the emulator: outage at start-up (maintenance, nothing stored),
-    outage while running (continues), missed roll (backup postponed, alert).
+  - every failure case of Plan §8.9 with the emulator and a fake clock: KMS unreachable while
+    running (rolls continue from the pool; alerts); pool exhausted (stored data protected by
+    the last version becomes unreadable at its fixed time; the deadline is never extended);
+    service stopped through a destruction time (deadline still met); restart without the KMS
+    (maintenance, no new images; destruction still on schedule); off-site target unreachable
+    (lifecycle expiry); a KMS that fails to destroy (verifier alert, repeated requests).
 - **Manual acceptance:** the owner sends images in a test bot (test profile), checks
   `/help`, deletes one image, restores it, purges it, runs delete-all, and runs the restore
   tool on a backup made before a deletion.
@@ -349,8 +356,10 @@ frontend needs every API including export; integration and hardening precede dep
 - **Manual acceptance:** owner runs the end-to-end checklist on Android, iOS and Desktop.
 - **Failure and recovery tests:** kill each process under load; disk full; provider outage
   (circuit breaker); KMS outage; restore from the off-site backup after a simulated server
-  loss using the KMS from a fresh host; 30-day master-key rotation drill; verification that
-  expired epoch versions are destroyed.
+  loss using the KMS from a fresh host; 30-day master-key rotation drill; verification on the
+  real schedule that every set is gone at 6 days and every epoch version is destroyed by
+  7 days; a KMS-access outage drill longer than one day showing that rolls continue from the
+  pool and the alerts fire.
 - **Documentation:** `PHASE_14.md`, consolidated `THREAT_MODEL.md` and security review,
   disaster-recovery runbook, measured cost and storage per image.
 - **Exit criteria:** all results recorded honestly (no accuracy claims without
@@ -366,9 +375,12 @@ frontend needs every API including export; integration and hardening precede dep
 - **Exclusions:** anything touching unrelated services or the separate Pacman VPS.
 - **Dependencies:** P14 accepted, plus the separate deployment authorisation.
 - **Security and privacy:** production keys provisioned only by the owner; production
-  refuses test keys and the KMS emulator; external KMS selected against Plan §7.3 and its
-  account recovery set up by the owner; one outbound KMS host allowed; host swap disabled or
-  encrypted; local backup volume and off-site target configured with 7-day expiry.
+  refuses test keys and the KMS emulator; external KMS selected against Plan §7.3 (including
+  provider-enforced destruction times fixed at version creation and a documented maximum
+  destruction delay of at most 24 hours) and its account recovery set up by the owner; one
+  outbound KMS host allowed; host swap disabled or encrypted; local backup volume and an
+  off-site target with server-side expiry at 6 days and no versioned or soft-deleted copies
+  beyond it (Plan §8.5).
 - **Database/API/UI:** none beyond configuration.
 - **Automated tests:** self-check and smoke tests in production; backup verifier.
 - **Manual acceptance:** owner's production checklist (bot, Mini App on Android and iOS,

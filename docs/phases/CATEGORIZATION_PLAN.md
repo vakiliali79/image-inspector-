@@ -1,6 +1,6 @@
 # Image Inspector — Architecture Plan: Secure History, Two-Pass Correction, Categorization, Review, Export and Mini App
 
-Status: **planning document, revision 5 (2026-12-09).**
+Status: **planning document, revision 6 (2026-12-09).**
 
 - Branch: `ccr-e53f2e54-nn9xuh`.
 - Revision 1 was commit `74f3aa8`; revision 2 was `6f1ecdb`. Revision 3 records the owner's
@@ -14,6 +14,8 @@ Status: **planning document, revision 5 (2026-12-09).**
 - Revision 5 applies the owner's decisions D8–D16 (§24): external KMS with daily epoch keys so
   that permanent deletion never waits for master-key rotation, local and off-site backups,
   the approved limits, duplicate reuse, cancellation, and export rules.
+- Revision 6 makes the 7-day maximum strict: exact schedule including the KMS destruction
+  delay (§8.5) and failure handling for KMS and service outages (§8.9).
 
 **Where each policy is defined (one authoritative place each):**
 
@@ -23,7 +25,7 @@ Status: **planning document, revision 5 (2026-12-09).**
 | Correction safety (pass 2) | §4 |
 | Categories | §5 |
 | Encryption and keys | §7.2–§7.3 |
-| Deletion, backup, key lifecycle, ledger, restore | §8 |
+| Deletion, backup, key lifecycle, ledger, restore, exact schedule, failure handling | §8 (schedule §8.5, failures §8.9) |
 | Token usage, pricing, cost display | §9 |
 | Data model | §10 |
 | Authentication and authorization | §11 |
@@ -392,8 +394,8 @@ EXIF. It exists only inside the encrypted original blob.
 
   | Key | Protects | Stored | Wrapped by | Destroyed |
   |---|---|---|---|---|
-  | **Master key** | the epoch keys | inside an **independent external KMS** (§7.3); non-exportable; never on the VPS, never in a backup | — | one **key version per daily epoch**; each version is destroyed in the KMS when the backup set of its epoch expires (≤ 7 days, §8.4). The key object itself is replaced every 30 days. |
-  | **Epoch key** (random, one per day) | the per-user keys, the ledger MAC key and the backup-set key of that epoch | wrapped copy in the `epoch_keys` table and in that epoch's backup set; plaintext only in process memory (never swapped, never logged) | master-key version of the epoch | unusable everywhere once its master-key version is destroyed |
+  | **Master key** | the epoch keys | inside an **independent external KMS** (§7.3); non-exportable; never on the VPS, never in a backup | — | one **key version per daily epoch**, created with a **provider-enforced destruction time fixed at creation** so that destruction completes by the epoch's deadline (≤ 7 days after the epoch began, schedule in §8.5). The key object itself is replaced every 30 days. |
+  | **Epoch key** (random, one per day) | the per-user keys, the ledger MAC key and the backup-set key of that epoch | wrapped copy in the `epoch_keys` table and in that epoch's backup set; plaintext only in process memory (never swapped, never logged). The next 5 epoch keys are **pre-provisioned** (§7.3) | master-key version of the epoch | unusable everywhere once its master-key version is destroyed |
   | **Per-user key** | that user's per-image and per-export keys | `key_store` table | epoch key | a **new generation at every daily epoch roll**; the user's row is deleted at delete-all (G1) |
   | **Per-image key** | that image's blobs (original, prepared, thumbnail), pass-1 and pass-2 texts, structured fields and field versions, content-bearing audit values | `key_store` table | current per-user key generation | row deleted at permanent purge (G1); any leftover copy is undecryptable once the epoch versions it was wrapped under are destroyed (G3, ≤ 7 days) |
   | **Per-export key** | one temporary export file while it waits for download | `exports` table | current per-user key generation | when the export link is used or expires (10 minutes), or its data is deleted |
@@ -420,7 +422,12 @@ EXIF. It exists only inside the encrypted original blob.
 - **External KMS (production requirement).** The master key lives in an independent key
   management service, not on the VPS and not in a plain secret file. The KMS must:
   - keep keys **non-exportable** and support **versioned keys with destruction of individual
-    versions**, with any provider-imposed pending period of at most 24 hours;
+    versions**;
+  - support a **destruction time fixed when a key version is created and enforced by the
+    provider itself**, without any later request from this service, completing at most
+    **24 hours** after the scheduled start (the provider's documented maximum delay is used
+    in every deadline, §8.5);
+  - report the destruction state of every version, so that it can be verified;
   - be operated by a party independent of the VPS hosting provider;
   - provide durability guarantees, an audit log of key use, and access policies that
     restrict the service's credential to wrap/unwrap and version management from the VPS;
@@ -429,9 +436,15 @@ EXIF. It exists only inside the encrypted original blob.
   adapter exists **only** for development and tests; the production profile refuses to start
   with it. The concrete KMS is selected against these requirements in P15 and recorded in
   `OPERATIONS.md`; P7 builds and tests the adapter interface with the emulator.
-- **Daily epoch roll** (immediately before each daily backup, and before every other backup
-  such as the pre-migration backup):
-  1. create a new master-key version in the KMS and a new random epoch key, wrapped by it;
+- **Pre-provisioning.** Every successful roll tops up a pool of the **next 5 epochs**: for
+  each, a master-key version is created with its destruction time already fixed (§8.5), a
+  random epoch key is generated and wrapped by it, and the wrapped copy is stored. The
+  plaintext of these future epoch keys is kept only in process memory. A roll can therefore
+  proceed **without contacting the KMS** for up to 5 days.
+- **Daily epoch roll** at a fixed time `R` (default 00:00 UTC, configurable), immediately
+  before each daily backup, and before every other backup such as the pre-migration backup:
+  1. take the next pre-provisioned epoch (or, if the pool is empty and the KMS is
+     reachable, create one as above);
   2. generate a **new per-user key generation** for every user, re-wrap every surviving
      per-image and per-export key under it, wrap the new per-user keys under the new epoch
      key, re-wrap the ledger MAC key, and delete the previous generation's rows — in one
@@ -441,10 +454,10 @@ EXIF. It exists only inside the encrypted original blob.
   rotation: a leftover copy of a deleted image key is wrapped by a per-user key generation
   whose only path to plaintext runs through a master-key version that is destroyed within
   7 days.
-- **Version destruction:** the master-key version of epoch *e* is scheduled for destruction
-  so that it is destroyed no later than the expiry of epoch *e*'s backup set (7 days after the
-  epoch began). If the KMS imposes a pending period, that set cannot be restored during it
-  (the 7-day retention is a maximum, not a minimum).
+- **Version destruction** is fixed at creation and enforced by the KMS; the exact schedule
+  (backup expiry at 6 days, destruction start at 6 days, completion by 7 days) is defined
+  once in §8.5. The service additionally sends an explicit destruction request at the same
+  moment when it can reach the KMS; the guarantee does not depend on that request.
 - **30-day master-key rotation:** every 30 days a new master-key object replaces the old one
   for new epochs (credential and cryptographic hygiene). The old object is deleted after its
   last version has been destroyed. **No deletion guarantee waits for this rotation.**
@@ -458,12 +471,9 @@ EXIF. It exists only inside the encrypted original blob.
   **permanently unreadable**. Mitigations: the KMS's durability guarantees, the owner's account
   recovery set up with the KMS, KMS-side protection against destroying the current versions,
   and alerts on any unexpected version destruction.
-- **KMS unavailable.** Unwrapped epoch and per-user keys are held only in memory while the
-  services run, so a running service keeps working. At start-up without the KMS, stored
-  content cannot be decrypted: the bot answers with a Persian maintenance message and stores
-  nothing new until the KMS is back. A missed epoch roll postpones the backup and raises an
-  alert; it can delay G3 (a version cannot be destroyed while live data still depends on
-  it) but never G1 or G2.
+- **KMS unavailable:** handled by the failure design in §8.9. Maintenance mode is only an
+  availability measure; it is **not** what keeps the deletion deadline — the deadline is kept
+  by provider-enforced destruction times and pre-provisioned epochs.
 - **`PSEUDONYM_KEY`.** Rotating it would unlink users from their stored history, so rotation
   becomes an emergency-only operation with a documented re-keying procedure.
 - **Honest limit.** Someone controlling the running host can use the service's KMS access and
@@ -516,27 +526,30 @@ Deleted, 30-day expiry, or delete-all):
 | Tier | When | Guarantee | How it is verified |
 |---|---|---|---|
 | G1 — inaccessible | at **T** (before the request returns, or before the purge job reports success) | No application path (bot, Mini App, API, export) and no normal administrative path can read the content. Its key row, rows and blobs are deleted; the ledger entry exists. | Tests (§8.7); content-free `purge` event. |
-| G2 — out of backups | **≤ T + 7 days** (approved Q5) | Every backup set that contained the content is deleted from every backup location, together with the backup-set key in its header. | Daily backup-inventory verifier (§8.5); tests. |
-| G3 — cryptographically unrecoverable residue | **≤ T + 7 days**, independent of the 30-day master-key rotation | Any residual bytes (free pages, SSD blocks, snapshots, a stray backup copy) are undecryptable: the deleted key's last wrapping chain ends at the master-key version of the epoch in force at T, and that version is destroyed in the external KMS when that epoch's backup set expires (§7.3, §8.4). | KMS version-destruction records checked daily by the backup verifier (§8.5); tests with the KMS emulator (§8.7). |
+| G2 — out of backups | **≤ T + 7 days** (approved Q5; by schedule ≤ T + 6 days, §8.5) | Every backup set that contained the content is deleted from every backup location, together with the backup-set key in its header. | Daily backup-inventory verifier (§8.5); tests. |
+| G3 — cryptographically unrecoverable residue | **≤ T + 7 days**, independent of the 30-day master-key rotation and of this service's availability | Any residual bytes (free pages, SSD blocks, snapshots, a stray backup copy) are undecryptable: the deleted key's last wrapping chain ends at the master-key version of the epoch in force at T, and that version's destruction, fixed at its creation and enforced by the external KMS, starts at `S_e + 6 days` and completes by `S_e + 7 days` including the 24-hour maximum delay (§8.5). Holds through outages of this service; the only exception is the KMS provider itself failing to destroy (§8.9 F6). | KMS destruction state checked daily by the verifier (§8.5); tests with the KMS emulator (§8.7). |
 
-**Why G3 ≤ T + 7 days holds.** Each epoch starts with a roll and its single backup set is taken
-right after the roll, i.e. *before* any deletion in that epoch. That set expires at most 7
-days after the epoch began, so at most 7 days after T, and the epoch's master-key version is
-destroyed then. Earlier epochs' versions are destroyed earlier. Because the per-user keys are
-regenerated at every roll, no surviving key can unwrap a leftover copy of a deleted image key.
+**Why G3 ≤ T + 7 days holds.** Each epoch *e* starts with a roll at `S_e` and its single
+backup set is taken right after the roll, i.e. *before* any deletion in that epoch (T ≥ `S_e`).
+The destruction of the epoch's master-key version is fixed at creation to start at
+`S_e + 6 days` and completes, within the KMS's maximum delay of 24 hours, by `S_e + 7 days`
+≤ T + 7 days (schedule in §8.5). Earlier epochs' versions are destroyed earlier. Because the
+per-user keys are regenerated at every roll, no surviving key can unwrap a leftover copy of a
+deleted image key.
 
-**Conditions this guarantee depends on (documented, not hidden):**
-- the external KMS really destroys a key version when asked, within its documented pending
-  period (≤ 24 hours, §7.3); this is trust in the KMS operator, which is independent of the
-  VPS provider;
-- epoch rolls keep happening: a KMS outage longer than the backup window delays G3 (not G1
-  or G2) and raises an alert;
-- copies outside this system are not covered: files a user exported and downloaded, images
-  and messages kept in the user's Telegram chat history, and data held by the external image
-  processor under its own retention terms.
+**What the guarantee depends on, and what happens when something fails:** §8.9 defines each
+failure case. In summary, G1–G3 keep the 7-day maximum during any outage of the service, its
+network, or its access to the KMS. The one case this system cannot control is the KMS
+provider itself failing to enforce a destruction it has accepted; for that case the wording
+is limited explicitly (§8.9, case F6).
+
+Copies outside this system are not covered: files a user exported and downloaded, images and
+messages kept in the user's Telegram chat history, and data held by the external image
+processor under its own retention terms.
 
 The approved user-facing promise is unchanged: inaccessible immediately, removed from backups
-within 7 days.
+and cryptographically unrecoverable within at most 7 days, subject only to the KMS provider
+enforcing destruction (§8.9).
 
 ### 8.1 States
 
@@ -612,12 +625,12 @@ Per-user daily aggregates survive single-image purges (§8.8) and are removed by
 | Per-user key | Daily epoch roll | New generation; previous generation's rows deleted; previous generation unusable once its epoch version is destroyed. |
 | Per-user key | Delete-all | Ledger entry first, then deleted with all user rows (G1); leftover copies undecryptable ≤ 7 days (G3). |
 | Per-export key | Link used once, or 10 minutes passed, or its data deleted | Key row and file deleted. |
-| Epoch key | Created at the roll | Wrapped by a new master-key version; plaintext only in memory. |
-| Epoch key | Its backup set expires (≤ 7 days) | Its master-key version is destroyed in the KMS; every wrapped copy of the epoch key, and everything under it, becomes undecryptable. |
-| Backup-set key | Set deleted at expiry (≤ 7 days) | Deleted with the set (G2); stray copies undecryptable at the same moment through the epoch version destruction (G3). |
+| Epoch key | Pre-provisioned (up to 5 epochs ahead) | Wrapped by a new master-key version whose destruction time is fixed at creation; plaintext only in memory. |
+| Epoch key | `S_e + 6 days` | Destruction of its master-key version starts (provider-enforced); completed by `S_e + 7 days`; every wrapped copy of the epoch key, and everything under it, becomes undecryptable. |
+| Backup-set key | Set deleted at `S_e + 6 days` | Deleted with the set (G2); stray copies undecryptable by `S_e + 7 days` through the epoch version destruction (G3). |
 | Master key | Every 30 days | New key object for new epochs; old object deleted after its last version is destroyed. No deletion guarantee depends on this. |
 
-### 8.5 Backups and their expiry
+### 8.5 Backups, expiry and the exact deletion schedule
 
 - **What is backed up.** A compact database copy made with `VACUUM INTO` (which leaves out
   free pages, so purged rows are not carried along), the live `blobs/` files and a ledger
@@ -625,26 +638,45 @@ Per-user daily aggregates survive single-image purges (§8.8) and are removed by
   wrapped by that epoch's master-key version in the KMS. After the loss of the VPS, a set can
   be restored on a new server with a newly issued KMS credential.
 - **Locations (approved):** a **local** backup volume on the VPS, separate from the data
-  volume, and an **encrypted off-site** copy of the same set. Both hold the same sets and
-  follow the same maximum **7-day** retention.
-- **Schedule.** Daily, each preceded by an epoch roll (§7.3); 7 sets kept; a set older than 7
-  days is deleted from **both** locations.
+  volume, and an **encrypted off-site** copy of the same set.
+- **Off-site expiry is enforced by the storage itself:** each object is written with a
+  server-side expiry (lifecycle rule or object expiry) at `S_e + 6 days`, and the target keeps
+  no versioned, soft-deleted or replicated copies beyond that time. Deletion there therefore
+  does not depend on the VPS being up.
+
+**Exact schedule for epoch *e*** (authoritative; all other documents link here). `S_e` is the
+roll time of epoch *e* (daily at `R`); `d_KMS` ≤ 24 hours is the KMS's documented maximum
+destruction delay.
+
+| Time | Event | Enforced by |
+|---|---|---|
+| `S_e` | Epoch roll; backup set *e* written to the local volume and off-site. Its master-key version already carries its destruction time (`S_e + 6 days`), fixed at creation (pre-provisioning, §7.3). | service |
+| `S_e + 6 days` | Backup set *e* deleted from the local volume (service) and expires off-site (storage lifecycle). Destruction of master-key version *e* starts; the service also sends an explicit destruction request if it can reach the KMS. | storage provider, KMS provider, service |
+| `S_e + 6 days + d_KMS` ≤ `S_e + 7 days` | Master-key version *e* destroyed. | KMS provider |
+| `S_e + 7 days` | The verifier confirms: set *e* absent from both locations; version *e* reported destroyed. Anything else raises an alert (§8.9). | service |
+
+Consequences:
+- **Backup retention is 6 days** (a set can be restored only while it exists), within the
+  approved maximum of 7 days; the remaining day is the KMS destruction margin.
+- For a deletion at any time T during epoch *e* (`S_e` ≤ T < `S_{e+1}`): G2 by
+  `S_e + 6 days` ≤ T + 6 days; G3 by `S_e + 7 days` ≤ T + 7 days.
+- Epochs that start late (a delayed roll) only shorten these intervals: the destruction time
+  of each pre-provisioned version is fixed for its *planned* start.
+
 - **Inventory and verification.** Each set is recorded in a backup inventory (ID, epoch,
-  created, locations, expires). A daily verifier:
-  - lists both locations; a set older than 7 days that still exists is deleted and a
-    content-free alert is raised;
-  - reports a set present but missing from the inventory as a stray copy;
-  - checks in the KMS that the master-key version of every expired epoch is destroyed (or
-    scheduled within the allowed pending period); anything else raises an alert.
+  created, locations, expires). The daily verifier lists both locations, reports stray
+  copies, deletes any set past `S_e + 6 days` that still exists locally, and checks the KMS
+  destruction state of every version past `S_e + 7 days`.
 - **Restore** happens only through the restore tool and its staging area (§8.6).
 - **No access outside restore.** No bot command, API route or admin tool opens a backup.
 
-Timeline for a deletion at time **T**:
+Timeline for a deletion at time **T** in epoch *e*:
 
 | Time | Live application | Backups | Residue |
 |---|---|---|---|
 | T | Content, its key and rows are gone (G1). | Sets made before T still hold the ciphertext and wrapped keys; readable only through the restore tool, which purges the item again first. | Possible ciphertext residue on disk. |
-| ≤ T + 7 days | — | Last set containing the item deleted from both locations (G2). | Master-key version of the epoch in force at T destroyed in the KMS: residue and any stray copy undecryptable (G3). |
+| `S_e + 6 days` ≤ T + 6 days | — | Last set containing the item deleted from both locations (G2). | Destruction of version *e* starts. |
+| `S_e + 7 days` ≤ T + 7 days | — | — | Version *e* destroyed: residue and any stray copy undecryptable (G3). |
 | T + 14 days | Ledger entry pruned (replaced by a checkpoint). | — | — |
 
 ### 8.6 Restore staging and start-up replay
@@ -653,8 +685,9 @@ Restore (by the owner, documented in `OPERATIONS.md`):
 
 1. The bot and API are stopped or in maintenance mode (they answer only with a Persian
    maintenance message; no user data is served).
-2. The tool unwraps the set's key through the KMS (a set whose epoch version has been
-   destroyed cannot be restored — by design), verifies its integrity (GCM tags) and decrypts
+2. The tool unwraps the set's key through the KMS (only sets that still exist — at most
+   6 days old — can be restored; a set whose epoch version has been destroyed cannot be
+   restored, by design), verifies its integrity (GCM tags) and decrypts
    it into a **staging directory** on tmpfs or an encrypted staging volume, never into the
    live data path. Restored data is immediately re-keyed by an epoch roll.
 3. It loads every available ledger copy (live, second location, all backup sets), verifies
@@ -678,17 +711,22 @@ On **every** start, before serving anything, the bot repeats steps 3–5 against
 - Missing ledger → restore refused and start-up refused; a ledger with a broken chain is
   ignored; a truncated ledger (behind the recorded head) → fail closed; a forged entry is
   rejected.
-- A set older than 7 days is deleted from both locations and reported by the verifier if it
-  reappears; a set kept aside cannot be decrypted once its epoch version is destroyed (KMS
-  emulator).
+- Schedule (fake clock, KMS emulator with a configurable destruction delay up to 24 hours):
+  each version is created with its destruction fixed at `S_e + 6 days`; the set is deleted
+  locally and marked expired off-site at `S_e + 6 days`; the version is destroyed by
+  `S_e + 7 days` even when the service is stopped or cannot reach the KMS from
+  `S_e + 1 day` on; deletions at the first and last minute of an epoch both meet T + 7 days;
+  a set kept aside cannot be decrypted after `S_e + 7 days`.
 - Epoch roll: per-user key generations replaced; the copy of the database file taken before
   a purge (simulating SSD or snapshot residue) cannot yield the deleted image key once the
   epoch version is destroyed — with or without the current keys; version destruction is
   scheduled at the set's expiry and verified; a 30-day master-key rotation changes nothing in
   these results.
-- KMS unavailable: running services continue; start-up shows the maintenance message and
-  stores nothing; a missed roll postpones the backup and alerts; the production profile
-  refuses the KMS emulator.
+- Failure cases F1–F6 of §8.9, each with the expected outcome, including: rolls continue
+  from the pre-provisioned pool for 5 days without the KMS; a stopped service misses rolls and
+  the deadline still holds; pool exhaustion makes the affected stored data unreadable on
+  schedule rather than extending the deadline; alerts fire at the defined times; the
+  production profile refuses the KMS emulator.
 - Content markers are never found in plaintext in the database, WAL, blobs, backups,
   exports at rest, or logs (plaintext is never written; this does not depend on overwriting).
 
@@ -701,6 +739,27 @@ On **every** start, before serving anything, the bot repeats steps 3–5 against
   - they are deleted on **delete-all**;
   - this is **disclosed explicitly** in `/help`, the Mini App help, the delete confirmation dialogs and the privacy docs.
 - Nothing in any aggregate can identify an image, a receipt or an amount.
+
+### 8.9 Failure handling: keeping the 7-day maximum
+
+Principle: **when availability and the deletion deadline conflict, the deadline wins.**
+Destruction times are fixed in the KMS when versions are created, so no failure of this
+service can postpone them. Maintenance mode protects users from errors; it is not a deletion
+mechanism and is never counted as one.
+
+| Case | What happens | Deletion deadline |
+|---|---|---|
+| F1 — the service cannot reach the KMS, but keeps running | Rolls continue from the pre-provisioned pool (up to 5 days); backups continue (their keys are wrapped by in-memory epoch keys). New pre-provisioning is impossible. A content-free alert is raised at the first failed top-up and daily after. Already-scheduled versions are destroyed on time by the KMS. | Kept. |
+| F2 — F1 lasts until the pool is exhausted (> 5 days) | No new epoch can be created, so live data stays under the last provisioned version, whose destruction time is fixed. The service keeps serving until that time, with escalating alerts (owner notified at 5 days and every 6 hours). At that time the version is destroyed by the KMS and **all stored history protected by it becomes permanently unreadable**; the service then refuses to show stored content, accepts no new images until KMS access is restored, and says so in Persian. | Kept — at the cost of losing stored history, which is the documented trade-off. |
+| F3 — the service or VPS is down (rolls missed) | Missed rolls are not needed for the deadline: versions already created are destroyed on schedule by the KMS, and off-site sets expire by lifecycle. Local backup sets past `S_e + 6 days` are deleted first thing on restart (they are already undecryptable after `S_e + 7 days`). If the outage outlasts the destruction time of the version protecting live data, stored history becomes unreadable as in F2. | Kept. |
+| F4 — restart while the KMS is unreachable | Stored content cannot be unwrapped; the bot shows a Persian maintenance message, accepts no new images, and rolls cannot happen. Destruction still proceeds on schedule (F3). | Kept. |
+| F5 — the off-site target is unreachable | Expiry happens on the storage side by lifecycle, independent of the service; the verifier alerts. | Kept. |
+| F6 — the KMS provider fails to enforce an accepted destruction, or its own service is down at the destruction time | Outside this system's control. The verifier detects that a version past `S_e + 7 days` is not destroyed, alerts, and repeats explicit destruction requests until the provider confirms. | **Not guaranteed.** The documented promise is limited to: "cryptographically unrecoverable within 7 days, provided the KMS provider enforces the destruction it accepted". G1 and G2 are unaffected. |
+
+Why data loss in F2–F4 is accepted rather than an extension: extending would require keeping
+a version alive past its fixed destruction time, which the approved 7-day maximum forbids.
+The pool size (5) and the alerts give the owner at least 5 days to restore KMS access before
+that point.
 
 ## 9. Token usage and cost
 
@@ -1007,7 +1066,7 @@ implements it is accepted. Until then, the current text stays in force and is an
 
 ## 17. Risks
 
-Risks R-31 to R-50 for this plan are defined only in [`../RISK_REGISTER.md`](../RISK_REGISTER.md)
+Risks R-31 to R-51 for this plan are defined only in [`../RISK_REGISTER.md`](../RISK_REGISTER.md)
 (section "Planned risks for the inserted phases").
 
 ## 18. Owner decisions Q1–Q12 (all approved, 2026-12-09)
@@ -1296,4 +1355,5 @@ to use the recommendations already established; each phase's approval confirms i
 | C5 | Q2: never expose embedded location or device metadata in user-facing output. The new export capability includes "original uploaded images". | Exporting exact original bytes would hand that metadata to the user. | Resolved by D16: cleaned copy by default; exact originals only after explicit selection, a metadata and privacy warning, and confirmation. Q2 storage of exact originals is unchanged. |
 | C6 | §6 limited user corrections to labels; field values were not editable. | Capability C requires field-level value editing. | Extended in §21 with a permanent AI version 1 and append-only versions; raw and corrected text stay immutable. |
 | C7 | Phase numbering P7–P13. | The new capabilities would overload phases. | Revised to P7–P15 (`DELIVERY_PLAN.md`); approved decisions keep their meaning, only phase numbers move. |
+| C9 | Revision 5: "a KMS outage longer than the backup window delays G3"; KMS destruction "pending period of at most 24 hours" while sets expired at 7 days. | Both allowed deletion to exceed the approved 7-day maximum. | Revision 6: destruction times fixed at version creation and enforced by the KMS; pre-provisioned epochs; backup expiry and destruction start at 6 days, completion by 7 days including the 24-hour delay (§8.5); failure cases F1–F6 with the one uncontrollable case (F6) stated explicitly (§8.9). |
 | C8 | Revision 4: residue of deleted data became undecryptable only at master-key retirement (up to 37 days), with the master key in a host secret file plus an offline copy. | Permanent deletion depended on master-key rotation; an offline copy and an on-host key file cannot be reliably destroyed. | Revision 5: master key in an external KMS without offline copies; daily epoch keys with per-epoch version destruction and per-user re-keying give G3 ≤ 7 days, independent of the 30-day rotation (§7.3, §8.0). |
