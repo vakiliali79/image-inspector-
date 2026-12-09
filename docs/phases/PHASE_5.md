@@ -1,6 +1,6 @@
 # Phase 5 — Image Classification: Plan and Implementation Notes
 
-Status: **implemented, awaiting the owner's review.** Branch `ccr-e53f2e54-nn9xuh`, based
+Status: **implemented, awaiting the owner's review** (final commit: see the branch head; work-in-progress commits `052cea6`, `4b51046`, `e902550`, `49740a5`). Branch `ccr-e53f2e54-nn9xuh`, based
 on the Phase 4 acceptance commit `0009522` (verified equal to
 `origin/ccr-e53f2e54-nn9xuh`, clean tree, Phase 4 accepted in PHASE_4.md §9). Nothing is
 merged into `main` or deployed. Phase 6 is not started.
@@ -154,7 +154,20 @@ If the owner later approves a checkpoint:
 
 ### 5.1 Test gates
 
-{{GATES}}
+All run on 2026-12-09 at the final commit's code.
+
+| Gate | Result |
+|---|---|
+| `make check` with the real engine (`II_TEST_TESSERACT_LIB`/`II_TEST_TESSDATA_DIR` set, Docker up, `II_TEST_IMAGE=image-inspector:phase5-test`): lock check, ruff, ruff format, mypy strict, pytest with coverage | **1143 passed, 1 skipped** (`test_tempfiles` root-permission test: the sandbox runs as root). Total coverage 92 %; `classify/` 100 % lines and branches; `bot/classify_fa.py` 95 % branches |
+| pytest without the engine | **1119 passed, 25 skipped** (24 need the real engine, 1 the root case above) |
+| Docker build, `runtime` and `test` targets | built (`image-inspector:phase5` 314 MB, `:phase5-test`) |
+| Test suite inside the image (`--network none --read-only`) | **1030 passed, 2 skipped** (docker CLI not in the image; chown test needs root). A first run failed one new test that read `models/MANIFEST.json`/`uv.lock`, which are not in the image by design; the repository check moved to the host-only `test_repo_hygiene.py` and the image test now checks that no ML/NumPy/OpenCV module is importable |
+| Container containment (`tests/test_container_containment.py` against `:phase5-test`) | **2 passed** |
+| Self-check, runtime image, production flags (`--read-only --cap-drop ALL --network none --memory 1g --cpus 2`, fake token) | **exit 0**: `self_check_ocr`, `self_check_quality` ok, `self_check_classification` ok (`decided: false`: the small test banner is correctly `unknown`), `self_check_passed`; `startup` shows `classification_enabled: true`; the token does not appear in the output |
+
+Note: one host run without the engine, started while Docker was being brought up and
+the images rebuilt, failed the containment test because it used the default
+`image-inspector:phase3-test` image; with the Phase 5 test image it passes (above).
 
 New tests (all in the default suite):
 
