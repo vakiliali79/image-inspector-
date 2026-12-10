@@ -9,6 +9,9 @@
 #   revoke-root     revoke the root token read from standard input
 #   check ROLE      read a token for ROLE from standard input and show its policies
 #   renew           read a token from standard input and renew it (another 30 days)
+#   mark-deletable  administrator: mark every `ii-e-` key deletable (root token on standard
+#                   input). For keys the reaper reports as `failed`; deletion still
+#                   follows the time fixed in each name.
 #   new-root        recovery: read unseal shares (one per line) from standard input and
 #                   print a new root token. Uses OpenBao's unauthenticated root
 #                   generation, enabled only on the container's own loopback listener.
@@ -90,6 +93,19 @@ check)
         printf '%s: %s\n' "$field" "$(bao token lookup -field="$field")" >&2
     done
     ;;
+mark-deletable)
+    read_token
+    n=0
+    for key in $(bao list -format=json transit/keys | tr -d '[]", '); do
+        case "$key" in
+        ii-e-*)
+            bao write "transit/keys/$key/config" deletion_allowed=true >/dev/null
+            n=$((n + 1))
+            ;;
+        esac
+    done
+    echo "$n ii-e- keys marked deletable" >&2
+    ;;
 renew)
     read_token
     bao token renew >/dev/null
@@ -123,7 +139,7 @@ new-root)
     echo "new root token generated; revoke it when done (revoke-root)" >&2
     ;;
 *)
-    echo "usage: setup.sh configure|token ROLE|check ROLE|renew|revoke-root|new-root" >&2
+    echo "usage: setup.sh configure|token ROLE|check ROLE|renew|mark-deletable|revoke-root|new-root" >&2
     exit 2
     ;;
 esac

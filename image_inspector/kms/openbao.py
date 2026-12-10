@@ -8,8 +8,10 @@ Mapping onto the KMS contract of :mod:`image_inspector.kms.base` (Plan §7.3):
 - ``wrap``/``unwrap`` are Transit ``encrypt``/``decrypt`` with ``associated_data`` (AAD
   authenticated by AES-GCM; checked against OpenBao 2.7.3).
 - Destruction is enforced by the separate reaper process (:mod:`image_inspector.kms.reaper`),
-  which deletes every key whose time has passed. The key holder's token cannot delete,
-  so ``request_destroy`` is a no-op here; the guarantee never depended on it.
+  which deletes every key whose time has passed. The key holder marks each key deletable
+  (``deletion_allowed``) when it creates it, because the reaper's token may only delete
+  ``ii-e-*`` keys, not configure them. The key holder's token cannot delete, so
+  ``request_destroy`` is a no-op here; the guarantee never depended on it.
 - Each epoch already has a fresh key, so the 30-day key-object rotation of the contract
   has nothing to rotate: ``rotate`` returns the key family and ``info`` reports it as
   just created.
@@ -178,6 +180,11 @@ class OpenBaoKeyManager:
         status, _ = self._call("POST", f"transit/keys/{name}", {"type": KEY_TYPE})
         if status not in (200, 204):
             raise KmsRefusedError("KMS refused to create a key")
+        # Mark it deletable now: the reaper's token may only delete `ii-e-*` keys and has
+        # no right to change any setting (docker/openbao/policies/ii-reaper.hcl).
+        status, _ = self._call("POST", f"transit/keys/{name}/config", {"deletion_allowed": True})
+        if status not in (200, 204):
+            raise KmsRefusedError("KMS refused to mark a key deletable")
         status, body = self._call("GET", f"transit/keys/{name}")
         if status != 200:
             raise KmsRefusedError("KMS refused to read the new key")
@@ -188,6 +195,7 @@ class OpenBaoKeyManager:
             or data.get("exportable") is not False
             or data.get("allow_plaintext_backup") is not False
             or data.get("latest_version") != 1
+            or data.get("deletion_allowed") is not True
         ):
             raise KmsRefusedError("KMS key has unsafe settings")
         return VersionRef(name, 1)

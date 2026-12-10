@@ -12,8 +12,12 @@ the key holder never exceeds), is deleted at once as invalid, so even a misbehav
 holder cannot create a key that escapes destruction. Keys without the ``ii-e-`` prefix
 are never touched (the key holder's policy cannot create them).
 
-It runs in its own container with its own token (policy ``ii-reaper``: list, allow
-deletion, delete; no create, read, encrypt, decrypt, export or backup). The token comes
+It runs in its own container with its own token (policy ``ii-reaper``: list key names,
+and delete keys named ``ii-e-*``; nothing else: no configuration, create, rotate, read,
+encrypt, decrypt, export or backup). A key is deletable because the key holder marks it
+so (``deletion_allowed``) when it creates it. An ``ii-e-`` key without that mark cannot be
+deleted by the reaper and is counted as ``failed`` in every pass (a warning) until an
+administrator removes it. The token comes
 from the secrets file ``/run/secrets/reaper_token`` and is never logged. Log events
 carry counts only. A sealed or unreachable OpenBao is reported and retried.
 """
@@ -114,9 +118,8 @@ def reap_once(bao: OpenBaoClient, clock: Clock) -> dict[str, int]:
             continue
         else:
             counts["due"] += 1
-        ok, _ = bao.request("POST", f"transit/keys/{name}/config", {"deletion_allowed": True})
         gone, _ = bao.request("DELETE", f"transit/keys/{name}")
-        if ok in (200, 204) and gone in (200, 204):
+        if gone in (200, 204):
             counts["deleted"] += 1
         else:
             counts["failed"] += 1

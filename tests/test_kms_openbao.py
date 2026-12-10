@@ -236,10 +236,13 @@ def test_reaper_deletes_due_and_invalid_keys_only(bao: FakeOpenBao, clock: Clock
     km = manager(bao, clock)
     due = km.create_version(T + DAY)
     kept = km.create_version(T + 6 * DAY)
-    # What a misbehaving key holder could create within its policy: deleted as invalid.
+    assert bao.keys[due.key_id].deletion_allowed  # marked by the key holder at creation
+    key = bao.keys[due.key_id].__class__
+    # What a misbehaving key holder could create (and mark) within its policy: invalid.
     for bad in ("ii-e-foo", f"ii-e-{int(T + 400 * DAY)}-0000abcd"):
-        bao.keys[bad] = bao.keys[due.key_id].__class__("x", "aes256-gcm96")
-    bao.keys["unrelated"] = bao.keys[due.key_id].__class__("y", "aes256-gcm96")
+        bao.keys[bad] = key("x", "aes256-gcm96", deletion_allowed=True)
+    # A foreign key, even marked deletable by an administrator, is never touched.
+    bao.keys["unrelated"] = key("y", "aes256-gcm96", deletion_allowed=True)
     client = reaper_client(bao, clock)
     assert reap_once(client, clock) == {"deleted": 2, "due": 0, "invalid": 2, "kept": 2,
                                         "failed": 0}  # fmt: skip
@@ -249,7 +252,57 @@ def test_reaper_deletes_due_and_invalid_keys_only(bao: FakeOpenBao, clock: Clock
     assert sorted(bao.keys) == sorted([kept.key_id, "unrelated"])
     clock.t = T + 6 * DAY
     reap_once(client, clock)
-    assert sorted(bao.keys) == ["unrelated"]  # foreign keys are never touched
+    assert sorted(bao.keys) == ["unrelated"]
+
+
+def test_reaper_token_cannot_configure_or_delete_foreign_keys(
+    bao: FakeOpenBao, clock: Clock
+) -> None:
+    key = manager(bao, clock).create_version(T + DAY)
+    bao.keys["unrelated"] = bao.keys[key.key_id].__class__("y", "aes256-gcm96", True)
+    client = reaper_client(bao, clock)
+    for method, path, body in [
+        ("DELETE", "transit/keys/unrelated", None),
+        ("POST", "transit/keys/unrelated/config", {"deletion_allowed": True}),
+        ("POST", f"transit/keys/{key.key_id}/config", {"deletion_allowed": True}),
+        ("POST", "transit/keys/ii-e-1800000000-0000bbbb", {"deletion_allowed": True}),
+        ("POST", f"transit/keys/{key.key_id}/rotate", {"deletion_allowed": True}),
+        ("GET", f"transit/keys/{key.key_id}", None),
+    ]:
+        assert client.request(method, path, body)[0] == 403, (method, path)
+    assert sorted(bao.keys) == sorted([key.key_id, "unrelated"])
+
+
+def test_an_unmarked_key_is_reported_not_deleted(bao: FakeOpenBao, clock: Clock) -> None:
+    ref = manager(bao, clock).create_version(T + DAY)
+    bao.keys[ref.key_id].deletion_allowed = False  # e.g. created by hand, never marked
+    clock.t = T + DAY
+    counts = reap_once(reaper_client(bao, clock), clock)
+    assert (counts["due"], counts["deleted"], counts["failed"]) == (1, 0, 1)
+    assert ref.key_id in bao.keys
+
+
+def test_the_key_holder_cannot_unmark_a_key(bao: FakeOpenBao, clock: Clock) -> None:
+    km = manager(bao, clock)
+    ref = km.create_version(T + DAY)
+    body = {"deletion_allowed": False}
+    assert km._bao.request("POST", f"transit/keys/{ref.key_id}/config", body)[0] == 403
+    assert bao.keys[ref.key_id].deletion_allowed
+
+
+def test_create_refuses_when_the_key_cannot_be_marked(
+    bao: FakeOpenBao, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = bao.handle
+
+    def no_config(method: str, path: str, token: str | None, body: dict[str, Any]) -> Any:
+        if path.endswith("/config"):
+            return 403, {"errors": ["permission denied"]}
+        return real(method, path, token, body)
+
+    monkeypatch.setattr(bao, "handle", no_config)
+    with pytest.raises(KmsRefusedError, match="deletable"):
+        manager(bao, clock).create_version(T + DAY)
 
 
 def test_reaper_counts_failures_and_empty_store(

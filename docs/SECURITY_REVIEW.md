@@ -84,17 +84,17 @@ environment). Owner guide: [OPENBAO_FA.md](OPENBAO_FA.md). Storage remains disab
 **Design.** Each daily epoch version is its own Transit key `ii-e-<destroy_at>-<8 hex>`
 (`aes256-gcm96`, not exportable, no plaintext backup); the destruction time is in the name and
 cannot be changed. Wrap/unwrap are Transit encrypt/decrypt with `associated_data`. The key
-holder's token (`ii-keyholder`) can create, read, encrypt and decrypt `ii-e-*` keys only. The
-reaper's token (`ii-reaper`) can list, allow deletion and delete, nothing else. Both are
+holder's token (`ii-keyholder`) can create, read, encrypt and decrypt `ii-e-*` keys, and mark
+them deletable (`deletion_allowed`, value `true` only), which it does at creation. The
+reaper's token (`ii-reaper`) can list key names and delete `ii-e-*` keys, nothing else: no
+configuration right at all (revised 2026-12-10, §5.1). Both are
 orphan periodic tokens (30 days) in Docker secret files, renewed daily by their holders.
 Transport is a Unix socket (group 10010, mode 0770); OpenBao and the reaper have no network.
 
 **Verified against OpenBao 2.7.3** (sandbox, the repository's `compose.yaml` and policies):
-Shamir 3/2; AAD binding (wrong AAD and tampered ciphertext refused); 18 denied operations for
-the two tokens (export, backup, config changes, delete, list, other key types or names, token
-creation for the key holder; create, read, encrypt, decrypt, rotate, export and other config
-changes for the reaper); due keys deleted and unwrap refused afterwards; invalid and far-future
-keys deleted; keys kept across a restart; sealed → unavailable; the real key holder in the
+Shamir 3/2; AAD binding (wrong AAD and tampered ciphertext refused); the denied operations
+listed in §5.1; due keys deleted and unwrap refused afterwards; invalid and far-future keys
+(once marked) deleted; keys kept across a restart; sealed → unavailable; the real key holder in the
 production profile bootstraps, stores, reads and backs up; the restore tool restores and
 refuses while sealed; socket refused to processes outside group 10010; root regeneration with
 2 shares. Repeatable offline: `tests/test_kms_openbao.py` (fake OpenBao over a Unix socket,
@@ -105,10 +105,48 @@ including the real key holder and restore tool).
 | K-1 | Medium | Destruction is enforced by a reaper on the same host, not by an external provider. If the reaper stops, due keys stay until it runs again (after step 4 the backup verifier alerts `kms_destroy_pending` at `S_e + 7 days`). A host root can stop it. | Accepted (owner decision 1). |
 | K-2 | Medium | OpenBao's Raft files may keep deleted key material until compaction; a copy of `openbao-data` would keep it longer. | Accepted; never back up `openbao-data` for longer than 6 days (guide). |
 | K-3 | Medium | OpenBao 2.7 cannot lock memory (`mlock` support removed); key material can reach swap. | Owner action: disable or encrypt swap (guide). |
-| K-4 | Low | Policies cannot restrict key names beyond the `ii-e-` prefix or the destruction horizon, and the key holder can rotate its own keys (a new version, harmless: the code always uses version 1, and deletion removes all versions). | Mitigated: the reaper deletes malformed or > 60-day keys at once; `create_version` re-reads and refuses unsafe settings. |
+| K-4 | Low | Policies cannot restrict key names beyond the `ii-e-` prefix or the destruction horizon, and the key holder can rotate its own keys (a new version, harmless: the code always uses version 1, and deletion removes all versions). | Mitigated: the reaper deletes malformed or > 60-day keys at once, provided they are marked deletable (K-10); `create_version` re-reads and refuses unsafe or unmarked keys. |
 | K-5 | Low | Manual unseal: after every reboot the KMS is sealed until the owner enters two shares; after step 4 storage is in maintenance mode meanwhile. | Accepted (owner decision 2). |
 | K-6 | Low | Tokens expire after 30 days without renewal (e.g. the stack stopped that long, or the key holder token before step 4). | Guide: `renew`, or a new root from 2 shares (`new-root`) and new tokens. |
 | K-7 | Low | OpenBao 2.7.3 ignores `socket_mode`; the socket's mode comes from `umask 007` in the container's entrypoint. Verified; an upgrade must re-check it. | Accepted; recheck on upgrade. |
 | K-8 | Low | Unauthenticated root generation is enabled on OpenBao's loopback TCP listener (reachable only via `docker compose exec`, i.e. the host administrator) so a revoked root can be replaced with 2 shares. The Unix socket keeps it disabled (verified). | Accepted. |
 | K-9 | High | Total server loss (including `openbao-data`) or loss of 2 of 3 shares makes every encrypted backup unreadable: data starts empty. | Accepted (owner decision 3) for this personal development environment. |
+| K-10 | Low | The reaper cannot set `deletion_allowed` (§5.1), so an `ii-e-` key that was never marked deletable cannot be deleted by it: one created by hand, by a misbehaving key holder, or left by a key holder that crashed between creating and marking a key (such a key was never returned, so nothing is wrapped with it). | Visible: every reaper pass counts it as `failed` and logs a warning. The administrator marks it with a temporary root token (`setup.sh mark-deletable`, tested; the guide), and the next pass deletes it on its own schedule. A misbehaving key holder already holds the plaintext epoch keys, so this adds nothing to that threat. |
+
+### 5.1 Reaper permissions (revised 2026-12-10)
+
+The first version of `ii-reaper` granted `delete` on `transit/keys/+` and `update` (only
+`deletion_allowed`) on `transit/keys/+/config`: the reaper's code touched only `ii-e-` keys,
+but its token could delete **any** Transit key. Restricting both rights to `ii-e-*` was
+investigated against OpenBao 2.7.3 and is not possible without granting more:
+
+| Candidate rule | Result on OpenBao 2.7.3 |
+|---|---|
+| `transit/keys/ii-e-+/config` (update) | `+` only matches a whole path segment; the rule matches nothing (config refused). |
+| `transit/keys/ii-e-*` (update + delete, `allowed_parameters`/`required_parameters` = `deletion_allowed`) | Config and delete work, but the same glob matches the key's own path and `/rotate`: `POST transit/keys/ii-e-new {"deletion_allowed":true}` **creates** a key and the same body on `/rotate` **rotates** one (OpenBao ignores parameters an endpoint does not use). Rejected. |
+| `transit/keys/+/config` next to `transit/keys/ii-e-*` | For `ii-e-…/config` the `ii-e-*` rule wins by precedence (first wildcard later), so the config rule never applies to our keys. |
+| `allowed_parameters = { deletion_allowed = [true] }` | Accepts exactly the JSON value `true`; `false`, `"true"` and `1` are refused. |
+
+Adopted: the reaper's token has `list` on `transit/keys` and `delete` on `transit/keys/ii-e-*`
+only. The key holder marks each new key deletable (`deletion_allowed` = `true` only; it can
+never unmark one), and `create_version` refuses a key that is not marked.
+
+Verified on OpenBao 2.7.3 with the repository's policy files (a dev server for the full
+matrix, and the production-like Compose stack with the application's own client):
+
+- **Foreign key** (created by root and even marked deletable): the reaper token cannot
+  configure it (403) or delete it (403); it is still there after reaper passes.
+- **Valid due `ii-e-` key**, created and marked by the key-holder token: deleted by the
+  reaper; unwrap afterwards refused; a fresh key is kept.
+- **Reaper refused (403):** config of any key (`deletion_allowed`, `exportable`,
+  `min_decryption_version`), create (with or without parameters), rotate (with or without
+  parameters), trim, read, encrypt, decrypt, export, backup, `sys/mounts`. Delete of an
+  unmarked `ii-e-` key fails (400) and is counted as `failed`.
+- **Key holder refused (403):** unmark (`false`), mark a foreign key, `exportable`,
+  `allow_plaintext_backup`, `min_decryption_version`, create exportable / other type / other
+  name, read a foreign key, export, backup, delete, list, `sys/mounts`, token creation.
+  Allowed: create `aes256-gcm96`, mark deletable, read, encrypt, decrypt, renew; and rotate
+  its own keys (K-4).
+- The production-profile key holder created its 6 epoch keys, all marked deletable; the
+  reaper container's pass reported `failed: 0`.
 

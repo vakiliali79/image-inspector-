@@ -3,9 +3,11 @@
 It models what ``image_inspector.kms.openbao`` and the reaper rely on, as observed against
 OpenBao 2.7.3 (docs/OPENBAO_FA.md, "verification"):
 
-- ``ii-keyholder`` token: create ``ii-e-*`` keys (``aes256-gcm96`` only), read them,
-  encrypt/decrypt with ``associated_data``; nothing else (403).
-- ``ii-reaper`` token: list keys, set ``deletion_allowed``, delete; nothing else (403).
+- ``ii-keyholder`` token: create ``ii-e-*`` keys (``aes256-gcm96`` only), mark them
+  deletable (``deletion_allowed`` = true only), read them, encrypt/decrypt with
+  ``associated_data``; nothing else (403).
+- ``ii-reaper`` token: list key names and delete ``ii-e-*`` keys; nothing else (403), no
+  configuration at all.
 - Deletion needs ``deletion_allowed``; a deleted key is gone (404) and a re-created key
   of the same name cannot decrypt the old ciphertext.
 - ``sealed`` makes every request answer 503, as a sealed server does.
@@ -75,6 +77,20 @@ class FakeOpenBao:
     def _keyholder(
         self, method: str, parts: list[str], body: dict[str, Any]
     ) -> tuple[int, dict[str, Any] | None]:
+        if (
+            len(parts) == 4
+            and parts[:2] == ["transit", "keys"]
+            and parts[2].startswith("ii-e-")
+            and parts[3] == "config"
+            and method == "POST"
+        ):
+            if body != {"deletion_allowed": True}:  # `true` is the only allowed value
+                return 403, {"errors": ["permission denied"]}
+            key = self.keys.get(parts[2])
+            if key is None:
+                return 400, {"errors": ["no existing key named " + parts[2]]}
+            key.deletion_allowed = True
+            return 204, None
         if len(parts) != 3 or parts[0] != "transit" or not parts[2].startswith("ii-e-"):
             return 403, {"errors": ["permission denied"]}
         kind, name = parts[1], parts[2]
@@ -118,15 +134,12 @@ class FakeOpenBao:
             if not self.keys:
                 return 404, {"errors": []}
             return 200, {"data": {"keys": sorted(self.keys)}}
-        if len(parts) == 4 and parts[:2] == ["transit", "keys"] and parts[3] == "config":
-            if method != "POST" or set(body) != {"deletion_allowed"}:
-                return 403, {"errors": ["permission denied"]}
-            key = self.keys.get(parts[2])
-            if key is None:
-                return 400, {"errors": ["no existing key named " + parts[2]]}
-            key.deletion_allowed = bool(body["deletion_allowed"])
-            return 204, None
-        if len(parts) == 3 and parts[:2] == ["transit", "keys"] and method == "DELETE":
+        if (
+            len(parts) == 3
+            and parts[:2] == ["transit", "keys"]
+            and parts[2].startswith("ii-e-")
+            and method == "DELETE"
+        ):
             key = self.keys.get(parts[2])
             if key is not None and not key.deletion_allowed:
                 return 400, {"errors": ["deletion is not allowed for this key"]}

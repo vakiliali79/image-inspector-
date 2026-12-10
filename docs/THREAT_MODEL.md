@@ -61,8 +61,8 @@ Telegram ──(HTTPS)── bot process ──(Unix socket, SO_PEERCRED)── 
   credential; the master key never leaves the KMS. With the self-hosted OpenBao backend
   (KMS steps 1–3, [OPENBAO_FA.md](OPENBAO_FA.md)) the "KMS" is a container on the same
   host, reached over a Unix socket whose group admits only the key holder and the reaper.
-  Scheduled destruction is done by the reaper (own uid, own token that can only list and
-  delete). T7 then becomes a local fault (reaper stopped, OpenBao sealed), and an attacker
+  Scheduled destruction is done by the reaper (own uid, own token that can only list key
+  names and delete `ii-e-*` keys; the key holder marks its keys deletable at creation). T7 then becomes a local fault (reaper stopped, OpenBao sealed), and an attacker
   with root on the live host is out of scope as before; see SECURITY_REVIEW §5 (K-1…K-9).
 - **B4 data at rest:** everything sensitive on disk is sealed with AES-256-GCM and an AAD
   that names table, column, row and owner, so moving ciphertext between rows or users fails.

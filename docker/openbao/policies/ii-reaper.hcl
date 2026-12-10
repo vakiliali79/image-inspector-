@@ -1,27 +1,25 @@
 # Reaper: deletes epoch keys whose destruction time (fixed in the key's name at creation)
 # has passed, and invalid `ii-e-` keys (image_inspector/kms/reaper.py).
 #
-# Only exact one-segment paths are granted. A rule on `transit/keys/ii-e-*` would also
-# match `.../rotate` and would let a POST create keys (OpenBao ignores parameters an
-# endpoint does not use, so `required_parameters` cannot prevent that) - verified on
-# OpenBao 2.7.3. With these rules the reaper can list key names, set `deletion_allowed`
-# and delete; it cannot create, rotate, read, encrypt, decrypt, export, back up, trim or
-# change any other setting. Its code only ever touches names that start with `ii-e-`,
-# and this OpenBao holds no other Transit keys.
+# Delete only, and only for names that start with `ii-e-`. The key holder marks each of
+# its keys deletable (`deletion_allowed = true`) when it creates it, so the reaper needs
+# no configuration right at all. Verified on OpenBao 2.7.3:
+# - a key with another name cannot be configured or deleted with this token, even when
+#   it is marked deletable;
+# - the reaper cannot create, rotate, read, encrypt, decrypt, export, back up, trim or
+#   configure any key.
+# Not possible, and why it is not done: a rule granting `update` on `ii-e-*` (to let the
+# reaper set `deletion_allowed` itself) also matches the key's own path and `/rotate`, and
+# OpenBao ignores parameters an endpoint does not use, so that token could create and
+# rotate keys whatever `allowed_parameters`/`required_parameters` say. A rule on
+# `transit/keys/+/config` loses to `ii-e-*` by precedence, and `+` cannot match part of
+# a name (`ii-e-+` matches nothing).
 path "transit/keys" {
   capabilities = ["list"]
 }
 
-path "transit/keys/+" {
+path "transit/keys/ii-e-*" {
   capabilities = ["delete"]
-}
-
-path "transit/keys/+/config" {
-  capabilities = ["update"]
-  allowed_parameters = {
-    "deletion_allowed" = []
-  }
-  required_parameters = ["deletion_allowed"]
 }
 
 path "auth/token/renew-self" {
