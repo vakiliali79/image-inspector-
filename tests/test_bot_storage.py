@@ -532,3 +532,32 @@ async def test_review_pass_can_be_disabled(bot: BotHarness) -> None:
     await _send_photo(h)
     assert h.vision.reviews == []
     assert h.session.texts()[-1].startswith("<b>🧾")
+
+
+# ------------------------------------------------------------------ P11: API job actions
+
+
+async def test_bot_runs_retries_and_cancels_recorded_by_the_api(bot: BotHarness) -> None:
+    import asyncio
+
+    from image_inspector.bot.handlers import sync_api_jobs
+
+    h = bot
+    image_id = await _send_photo(h)
+    calls_before = len(h.vision.images)
+    vault = _vault(h)
+    uk = h.user_key()
+    # A retry recorded by the API process: the bot admits and runs it (no Telegram reply).
+    job = await h.ctx.db.run(lambda: vault.create_job(uk, image_id, requested_by="api"))
+    assert await sync_api_jobs(h.ctx) == (1, 0)
+    await asyncio.wait_for(asyncio.gather(*list(h.ctx.background)), 10)
+    assert len(h.vision.images) == calls_before + 1
+    state = await h.ctx.db.run(lambda: vault.job_state(uk, job))
+    assert state == ("completed", "ok")
+    assert await sync_api_jobs(h.ctx) == (0, 0)  # nothing twice
+    # A cancel recorded by the API for a job still queued: cancelled, never sent.
+    job2 = await h.ctx.db.run(lambda: vault.create_job(uk, image_id, requested_by="api"))
+    await h.ctx.db.run(lambda: vault.request_cancel(uk, job2))
+    assert await sync_api_jobs(h.ctx) == (0, 1)
+    assert await h.ctx.db.run(lambda: vault.job_state(uk, job2)) == ("cancelled", "cancelled")
+    assert len(h.vision.images) == calls_before + 1

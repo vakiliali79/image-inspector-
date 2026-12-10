@@ -285,6 +285,15 @@ class StorageBridge:
 
         return await self._db.run(work)
 
+    async def api_jobs(self) -> list[tuple[str, str, str]]:
+        return await self._db.run(self._storage.vault.api_jobs)
+
+    async def cancel_requests(self) -> list[tuple[str, str, str]]:
+        return await self._db.run(self._storage.vault.cancel_requests)
+
+    async def cancel_queued(self, user_key: str, job_id: str) -> bool:
+        return await self._db.run(self._storage.vault.cancel_queued, user_key, job_id)
+
     async def needs_review_count(self, user_key: str) -> int:
         """Images that need the user's review (P10); edited in the Mini App only."""
         service = ReviewService(self._storage.vault)

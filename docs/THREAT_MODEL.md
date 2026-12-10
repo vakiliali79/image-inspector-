@@ -173,3 +173,27 @@ Residual risks (P10):
 - Audit rows of an image are deleted with the image on purge (Plan §8: deletion wins over
   history). The deletion ledger keeps the purge fact, not the edits.
 - Delete and restore audit rows carry no value (content-free).
+
+## 10. P11 additions: the Mini App API process
+
+| Abuse case | Control | Evidence |
+|---|---|---|
+| IDOR: a user reads or changes another user's image, record, field or job by ID (the main risk) | Every query is scoped by `user_key` from the session; objects are loaded by `(id, user_key)`; a foreign, unknown or malformed ID is 404 with the same body | `tests/test_webapi.py::test_idor_every_route_with_a_foreign_id_is_404` (all 18 ID routes, image bytes included), `test_lists_never_contain_another_users_data`, `test_malformed_ids_and_unknown_paths_are_404` |
+| Forged, replayed or old `initData` | HMAC validation with constant-time compare; one `hash`; duplicate keys refused; `auth_date` at most 1 hour old, not in the future; user ID from the validated `user` field only | `test_init_data_valid`, `test_init_data_refused` (10 cases), `test_init_data_bool_user_id_is_refused` |
+| Stolen session token used for long | Opaque random token, stored hashed in memory; 15-minute idle, 12-hour absolute; delete-all ends every session; no cookies (no CSRF) | `test_session_idle_and_absolute_expiry`, `test_sessions_are_bounded_and_stored_hashed`, `test_delete_all`, `test_harness_clock_drives_auth` |
+| A compromised API process acts as the bot, calls the processor or reaches the KMS | The API gets only the derived WebApp secret, `PSEUDONYM_KEY` and the key-holder socket; it refuses to start when it sees the bot token, the processor key or the KMS credential; it never writes the deletion ledger | `test_api_settings_refuse_bot_secrets`, `test_api_refuses_to_start_with_bot_secrets`, `test_delete_restore_purge_and_empty_trash` (the API vault cannot purge) |
+| A route that performs a financial action or an admin content view | Route allow-list compared with the router; forbidden words checked | `test_route_allow_list` |
+| Original upload or embedded metadata (EXIF, GPS) leaks | Only the prepared derivative and the thumbnail are served; detail responses carry no EXIF, blob IDs, paths or `user_key` | `test_image_routes_stream_derivatives_only`, `test_metadata_and_identifiers_never_in_responses` |
+| Content or tokens in logs | One declared, content-free event per request (route name, method, status, duration); no path, ID, query, body or token | `test_logs_carry_no_content` |
+| Brute force and floods | Per-IP, per-user and per-user write limits; session starts per IP; 64 KiB body limit; JSON only | `test_rate_limits`, `test_editing_routes` (413, 400, 422) |
+| Clickjacking, MIME sniffing, referrer leaks, caching | CSP `default-src 'none'` with frame ancestors limited to Telegram's web origins; `nosniff`; `no-referrer`; `no-store` on every response | `test_security_headers_and_csp` |
+
+Residual risks (P11):
+
+- Sessions live in the API's memory: an API restart signs everyone out (by design), and
+  more than one API instance would need shared session storage.
+- The API runs as the same user as the bot on the shared data volume (P15 decides the
+  container users); the least-privilege boundary is the secrets it holds, not the
+  filesystem.
+- Searching encrypted values decrypts up to 2,000 recent records per request (bounded).
+- Public exposure (TLS, reverse proxy, firewall) is out of scope until P15.

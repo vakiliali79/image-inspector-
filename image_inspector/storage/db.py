@@ -55,6 +55,7 @@ from image_inspector.storage.migrate import (
     MigrationReport,
     expire_pre_migration,
     migrate,
+    require_current,
     target_version,
 )
 
@@ -168,8 +169,12 @@ class Database:
         *,
         clock: Callable[[], datetime] = _utc_now,
         backup_dir: Path | None = None,
+        owner: bool = True,
     ) -> None:
+        """``owner``: this process owns the schema and migrates it (the bot). The API
+        process opens with ``owner=False`` and refuses any version mismatch."""
         self._path = path
+        self._owner = owner
         self._clock = clock
         self._backup_dir = backup_dir or path.parent / PRE_MIGRATION_DIRNAME
         self._conn: sqlite3.Connection | None = None
@@ -209,7 +214,11 @@ class Database:
             conn.execute("PRAGMA secure_delete=ON")
             conn.execute("PRAGMA foreign_keys=ON")
             conn.execute("PRAGMA busy_timeout=5000")
-            self.migration = migrate(conn, self._backup_dir, int(self._clock().timestamp() * 1000))
+            if self._owner:
+                stamp = int(self._clock().timestamp() * 1000)
+                self.migration = migrate(conn, self._backup_dir, stamp)
+            else:
+                require_current(conn)
         except StorageError:
             conn.close()
             raise

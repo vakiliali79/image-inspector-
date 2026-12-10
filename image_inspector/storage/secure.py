@@ -21,7 +21,7 @@ import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Final
+from typing import Final, cast
 
 from image_inspector import epochs
 from image_inspector.clock import Clock
@@ -108,7 +108,15 @@ class TickReport:
     backup: str | None = None
     handed_over: bool = False
     purged: int = 0
+    deletions: int = 0
     topped_up: int = 0
+
+
+class _NoLedger:
+    """The API process's stand-in for the deletion ledger: it never writes one."""
+
+    def append(self, *_args: object) -> tuple[int, str]:
+        raise StorageError("the API process does not purge; the bot does")
 
 
 @dataclass
@@ -215,6 +223,24 @@ class SecureStorage:
         self.started = True
         return report
 
+    def attach(self) -> None:
+        """Start for the API process (Plan §14.1): no bootstrap, roll, backup, replay or
+        ledger write; the bot owns those. Needs the bot to have started storage once and
+        the key holder to serve the current epoch. A permanent deletion requested here is
+        completed by the bot (``Vault.request_purge``); the API's vault refuses to purge."""
+        self.blobs.open()
+        try:
+            self.keys.register()
+        except (KeyHolderUnavailableError, KeyHolderRefusedError):
+            raise KeysUnavailableError("key holder unavailable") from None
+        if self.keys.current_epoch() is None or not self.keys.available():
+            raise KeysUnavailableError("storage not ready")
+        self.vault = Vault(
+            self.conn, self.keys, self.blobs, cast(Ledger, _NoLedger()), self.clock,
+            self.quota_bytes,
+        )  # fmt: skip
+        self.started = True
+
     def _check_ledger(self, state: LedgerState, report: StartReport) -> None:
         report.broken_ledger_copies = len(state.broken)
         for _ in state.broken:
@@ -316,10 +342,14 @@ class SecureStorage:
                     with contextlib.suppress(KeyHolderUnavailableError, KeyHolderRefusedError):
                         report.handed_over = self.kh.handover()
                     self.last_hourly = None  # run the hourly work after a roll
+        # Every tick: purges and "delete all" requested through the API are due at once
+        # (both indexed queries; idempotent and resumable).
+        with contextlib.suppress(StorageError):
+            report.purged = self.vault.auto_purge()
+        with contextlib.suppress(StorageError):
+            report.deletions = self.vault.complete_deletions()
         if self.last_hourly is None or now - self.last_hourly >= HOURLY:
             self.last_hourly = now
-            with contextlib.suppress(StorageError):
-                report.purged = self.vault.auto_purge()
             with contextlib.suppress(Exception):
                 self.backups.verify()
             if self.ledger is not None:

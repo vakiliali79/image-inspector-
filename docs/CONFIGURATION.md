@@ -186,6 +186,31 @@ an old `.env` are ignored.
 | `VISION_MAX_SIDE` | integer, 1024–8192 | `4096` | The original resolution is kept up to this longest side; larger images are reduced (DeepSeek accepts at most 8192 px per side). |
 | `VISION_JPEG_QUALITY` | integer, 60–95 | `92` | Quality of the JPEG sent to the API. It is lowered automatically only if the file would exceed 20 MiB. |
 
+## Mini App API process (P11)
+
+`python -m image_inspector.webapi` runs the API as a **separate process** with its own
+settings (`image_inspector/webapi/config.py`). It refuses to start when it can see
+`BOT_TOKEN`, `DEEPSEEK_API_KEY` or `KMS_CREDENTIAL` (environment or secrets directory).
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `WEBAPP_SECRET` | — (required, secret) | 64 lowercase hex characters: `HMAC_SHA256("WebAppData", bot_token)`. Derived by the owner with `python -m image_inspector.webapi derive-secret OUTPUT` (writes a 0600 file, prints nothing secret). |
+| `PSEUDONYM_KEY` | — (required, secret) | The same key as the bot (maps Telegram IDs to `user_key`). |
+| `ALLOWED_USER_IDS` | empty (everyone) | The same allow-list as the bot. |
+| `DATA_DIR` | — (required) | The bot's data directory (shared volume). |
+| `KEYHOLDER_SOCKET` | — (required) | The key-holder socket. |
+| `USER_STORAGE_QUOTA_BYTES`, `USER_DAILY_IMAGE_LIMIT`, `USER_MONTHLY_IMAGE_LIMIT`, `USER_MONTHLY_COST_CEILING_USD` | as the bot | Shown by `GET /limits` and `GET /me/storage`; must match the bot's values. |
+| `API_HOST` | `127.0.0.1` | Bind address. Outside `development`, only loopback is accepted before P15. |
+| `API_PORT` | `8081` | Bind port (1024–65535). |
+| `API_RATE_LIMIT_PER_MINUTE` | `120` | Requests per user per minute. |
+| `API_WRITE_RATE_LIMIT_PER_MINUTE` | `30` | Writes (POST/PATCH/DELETE) per user per minute. |
+| `API_IP_RATE_LIMIT_PER_MINUTE` | `600` | Requests per client IP per minute. |
+| `API_SESSION_RATE_LIMIT_PER_MINUTE` | `10` | Session starts per client IP per minute. |
+| `API_TRUST_FORWARDED_FOR` | `false` | Use the first `X-Forwarded-For` address as the client IP (only behind a trusted reverse proxy, P15). |
+
+`APP_ENV=production` is refused before P15. Sessions are held in memory: restarting the API
+ends every session (the Mini App signs in again with a fresh `initData`).
+
 ## Invalid combinations (rejected at startup)
 
 - `PSEUDONYM_KEY` equal to `BOT_TOKEN`.

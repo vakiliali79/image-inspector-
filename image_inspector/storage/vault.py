@@ -419,18 +419,52 @@ class Vault:
                 (job_id, user_key),
             )
 
-    def create_job(self, user_key: str, image_id: str, *, reused_from: str | None = None) -> str:
-        """A new job for an image already stored (explicit re-analysis, D14)."""
+    def create_job(
+        self, user_key: str, image_id: str, *, reused_from: str | None = None,
+        requested_by: str = "bot",
+    ) -> str:  # fmt: skip
+        """A new job for an image already stored (explicit re-analysis, D14). A job
+        ``requested_by='api'`` is run by the bot (the API never calls the processor)."""
         if self._image_row(user_key, image_id)[3] is not None:
             raise StorageError("image not found")  # in Recently Deleted: never re-analysed
         job_id = secrets.token_hex(16)
         with self._tx() as conn:
             conn.execute(
                 "INSERT INTO processing_jobs (id, user_key, image_id, stage, queued_at, status,"
-                " reused_from) VALUES (?, ?, ?, 'queued', ?, 'pending', ?)",
-                (job_id, user_key, image_id, self.clock.now(), reused_from),
+                " reused_from, requested_by) VALUES (?, ?, ?, 'queued', ?, 'pending', ?, ?)",
+                (job_id, user_key, image_id, self.clock.now(), reused_from, requested_by),
             )
         return job_id
+
+    def api_jobs(self) -> list[tuple[str, str, str]]:
+        """Queued jobs recorded by the API, oldest first: (user_key, job_id, image_id)."""
+        rows = self.conn.execute(
+            "SELECT j.user_key, j.id, j.image_id FROM processing_jobs j JOIN images i"
+            " ON i.id = j.image_id AND i.user_key = j.user_key WHERE j.requested_by = 'api'"
+            " AND j.stage = 'queued' AND j.cancel_requested = 0 AND i.deleted_at IS NULL"
+            " ORDER BY j.queued_at LIMIT 100"
+        ).fetchall()
+        return [(str(r[0]), str(r[1]), str(r[2])) for r in rows]
+
+    def cancel_requests(self) -> list[tuple[str, str, str]]:
+        """Unfinished jobs with a cancel request: (user_key, job_id, stage)."""
+        rows = self.conn.execute(
+            "SELECT user_key, id, stage FROM processing_jobs WHERE cancel_requested = 1"
+            " AND stage IN ('queued', 'pass1', 'pass2', 'persisting')"
+        ).fetchall()
+        return [(str(r[0]), str(r[1]), str(r[2])) for r in rows]
+
+    def cancel_queued(self, user_key: str, job_id: str) -> bool:
+        """Cancel a job that never left the queue (nothing was sent)."""
+        with self._tx() as conn:
+            return bool(
+                conn.execute(
+                    "UPDATE processing_jobs SET stage = 'cancelled', status = 'cancelled',"
+                    " pass2_state = 'skipped', finished_at = ? WHERE id = ? AND user_key = ?"
+                    " AND stage = 'queued'",
+                    (self.clock.now(), job_id, user_key),
+                ).rowcount
+            )
 
     def find_reusable(self, user_key: str, content_hmac: str) -> tuple[str, str] | None:
         """(image_id, job_id) of this user's newest **active** image with identical bytes
@@ -576,6 +610,55 @@ class Vault:
                     self._audit_image(conn, user_key, image_id, "restore", now)
                     changed += 1
         return changed
+
+    def request_purge(self, user_key: str, image_ids: list[str]) -> int:
+        """API side of a permanent delete (Plan §14.1): the image becomes inaccessible at
+        once (in Recently Deleted, due now) and the bot, the only writer of the deletion
+        ledger, purges it at its next maintenance tick."""
+        now = self.clock.now()
+        changed = 0
+        with self._tx() as conn:
+            for image_id in image_ids:
+                if conn.execute(
+                    "UPDATE images SET deleted_at = COALESCE(deleted_at, ?), purge_after = ?"
+                    " WHERE id = ? AND user_key = ? AND (purge_after IS NULL OR purge_after > ?)",
+                    (now, now, image_id, user_key, now),
+                ).rowcount:
+                    self._audit_image(conn, user_key, image_id, "permanent_delete", now)
+                    changed += 1
+        return changed
+
+    def request_delete_all(self, user_key: str) -> bool:
+        """API side of "delete all my data" (Plan §8.1). Every image becomes inaccessible at
+        once; the bot completes the deletion (ledger, keys, all rows) at its next tick.
+        Without stored content (no ``users`` row, nothing in the ledger) the remaining rows
+        are deleted here. Returns True when the bot has to complete it."""
+        now = self.clock.now()
+        with self._tx() as conn:
+            known = conn.execute(
+                "UPDATE users SET deletion_state = 'deleting' WHERE user_key = ?", (user_key,)
+            ).rowcount
+            if known:
+                conn.execute(
+                    "UPDATE images SET deleted_at = COALESCE(deleted_at, ?), purge_after = ?"
+                    " WHERE user_key = ?",
+                    (now, now, user_key),
+                )
+            else:
+                delete_user_rows(conn, user_key)
+        return bool(known)
+
+    def complete_deletions(self) -> int:
+        """Bot: finish every "delete all" recorded by the API. Returns the users done."""
+        users = [
+            str(r[0])
+            for r in self.conn.execute(
+                "SELECT user_key FROM users WHERE deletion_state = 'deleting'"
+            ).fetchall()
+        ]
+        for user_key in users:
+            self.delete_all(user_key)
+        return len(users)
 
     # ------------------------------------------------------------------ purge (Plan §8.3)
 

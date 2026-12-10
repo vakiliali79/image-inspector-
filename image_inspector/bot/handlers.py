@@ -150,6 +150,8 @@ declare_event(
     manual_review=BoolField(),
 )
 declare_event("jobs_recovered", requeued=IntField(0, 1_000_000), interrupted=IntField(0, 1_000_000))
+# P11: job actions recorded by the Mini App API and carried out by the bot.
+declare_event("api_jobs_synced", started=IntField(0, 1_000), cancelled=IntField(0, 1_000))
 
 
 def _error_type(exc: BaseException) -> str:
@@ -1555,6 +1557,50 @@ async def resume_jobs(ctx: BotContext) -> tuple[int, int]:
         task.add_done_callback(ctx.background.discard)
     log_event(logger, logging.INFO, "jobs_recovered", requeued=len(tasks), interrupted=interrupted)
     return len(tasks), interrupted
+
+
+async def sync_api_jobs(ctx: BotContext) -> tuple[int, int]:
+    """Carry out job actions the Mini App API recorded (Plan §14.1: the API process never
+    calls the processor). Cancel requests reach the jobs the bot holds (D15 applies);
+    retries recorded by the API are admitted within the same queue and limits and run in
+    the background (their result appears in the Mini App). Returns (started, cancelled)."""
+    bridge = ctx.storage
+    if bridge is None or not bridge.storage.started:
+        return 0, 0
+    cancelled = 0
+    for user_key, job_id, stage in await bridge.cancel_requests():
+        ticket = ctx.scheduler.get(job_id)
+        if ticket is not None:
+            if not ticket.cancel_requested and ctx.scheduler.cancel(job_id, user_key) in (
+                "queued", "in_flight"
+            ):  # fmt: skip
+                cancelled += 1
+        elif stage == "queued" and await bridge.cancel_queued(user_key, job_id):
+            cancelled += 1
+    started = 0
+    for user_key, job_id, image_id in await bridge.api_jobs():
+        if ctx.scheduler.get(job_id) is not None:
+            continue
+        decision = await _limit_check(ctx, user_key, None)
+        if decision is not None and not decision.allowed:
+            code = decision.code or ErrorCode.INTERNAL
+            await bridge.finish_job(user_key, job_id, "rejected", code.value, stage="failed")
+            continue
+        try:
+            ticket = ctx.scheduler.admit(user_key, job_id)
+        except AdmissionRefused:
+            await bridge.finish_job(
+                user_key, job_id, "rejected", ErrorCode.QUEUE_FULL.value, stage="failed"
+            )
+            continue
+        ticket.persisted = True
+        task = asyncio.create_task(_resume_one(ctx, ticket, user_key, image_id))
+        ctx.background.add(task)
+        task.add_done_callback(ctx.background.discard)
+        started += 1
+    if started or cancelled:
+        log_event(logger, logging.INFO, "api_jobs_synced", started=started, cancelled=cancelled)
+    return started, cancelled
 
 
 async def _resume_one(ctx: BotContext, ticket: Ticket, user_key: str, image_id: str) -> None:

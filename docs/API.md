@@ -1,0 +1,102 @@
+# Mini App API reference (P11)
+
+Base path: `/api/v1`. JSON only (`Content-Type: application/json` for request bodies; at
+most 64 KiB). Every route except `GET /health` and `POST /session` needs
+`Authorization: Bearer <token>`. No cookies.
+
+Source of truth: `image_inspector/webapi/app.py` (`ROUTES`); a test compares the router
+with that list. No route creates, posts, confirms, approves or settles any financial
+operation; no route offers an admin or cross-user view of content (Plan §11, §13, Q11).
+
+All information returned is **unverified extraction** (see `GET /help`).
+
+## Errors
+
+`{"error": "<code>"}` with a fixed code; never a stack trace or an internal message.
+
+| Status | Code | When |
+|---|---|---|
+| 400 | `bad_query`, `bad_json` | Malformed query parameter, cursor, date range or JSON |
+| 401 | `unauthenticated` | Missing, unknown or expired session; refused `initData` |
+| 403 | `not_allowed` | Telegram user not on the allow-list (session start only) |
+| 404 | `not_found` | Unknown **or another user's** ID (existence is never revealed); malformed IDs |
+| 409 | `conflict`, `not_cancellable`, `not_retryable`, `deletion_in_progress` | Optimistic-version conflict; job state; delete-all pending |
+| 413 | `too_large` | Body over 64 KiB |
+| 415 | `json_required` | Body not JSON |
+| 422 | `invalid_value`, `confirmation_required` | Value outside the allowed set or size |
+| 429 | `rate_limited` | With `Retry-After` |
+| 503 | `busy`, `storage_unavailable` | Database busy / key holder unavailable, with `Retry-After` |
+
+## Session
+
+| Route | Body | Answer |
+|---|---|---|
+| `POST /session` | `{"init_data": "<Telegram.WebApp.initData>"}` | `{"token", "expires_at", "idle_timeout_seconds": 900}` |
+| `DELETE /session` | — | `{"ok": true}` |
+| `GET /health` | — | `{"status": "ok"}` or 503 `unavailable` |
+
+`initData` is validated with Telegram's HMAC algorithm (constant-time) and must be at
+most one hour old. Sessions: 15-minute idle timeout, 12-hour absolute lifetime; the token
+is kept only as a hash in the API's memory.
+
+## Reading
+
+| Route | Query | Answer |
+|---|---|---|
+| `GET /dashboard` | `range=today\|7d\|30d\|90d\|365d` | counts, records per kind, categories, needs-review count, job states, usage totals |
+| `GET /images` | `from`, `to` (`YYYY-MM-DD`), `category`, `status=needs_review\|reviewed`, `query`, `cursor`, `limit` (1–100) | `{"items": [...], "next_cursor"}` newest first |
+| `GET /images/{id}` | — | metadata (no EXIF), jobs, Section 1 raw text, Section 2 corrected text, quality, records with fields and classifications, usage per request |
+| `GET /images/{id}/thumb`, `GET /images/{id}/image` | — | the thumbnail / prepared derivative, decrypted in memory, `Cache-Control: no-store`. The original upload is never served. |
+| `GET /images/{id}/audit` | — | the audit trail (old and new values decrypted) |
+| `GET /records` | `kind`, `category`, `role`, `from`, `to`, `query`, `cursor`, `limit` | records with fields (current and AI value, version, findings) |
+| `GET /records/{id}` | — | one record |
+| `GET /review-queue` | — | images needing review, oldest first |
+| `GET /fields/{id}/versions` | — | every version (AI version 1 first) |
+| `GET /jobs` | `state=queued\|running\|done\|failed\|cancelled\|interrupted` | the newest 200 jobs |
+| `GET /usage` | `range` or `from`/`to` | per day and pass: requests, tokens, estimated USD cost (`cost_is_estimate: true`) |
+| `GET /limits` | — | configured limits, today's and this month's usage |
+| `GET /me/storage` | — | used bytes, quota, active and recently deleted counts |
+| `GET /me/settings` | — | `{"detail", "attach_txt", "low_conf_list"}` |
+| `GET /help` | — | Persian help and the disclaimer |
+
+`query` searches the decrypted current field values of the newest 2,000 records (values
+are encrypted at rest, so SQL cannot search them).
+
+## Editing and review (Plan §21)
+
+| Route | Body |
+|---|---|
+| `PATCH /fields/{id}` | `{"value": "<text or null>", "expected_version": n}` → a new user version |
+| `POST /fields/{id}/undo` | `{"expected_version": n}` → restores the version the current one superseded |
+| `POST /fields/{id}/restore` | `{"version": v, "expected_version": n}` → appends a copy of version `v` (1 = AI value) |
+| `POST /records/{id}/classifications` | `{"dimension", "value"}` (closed sets per record kind) |
+| `POST /records/{id}/restore-ai` | `{"dimension"}` |
+| `POST /{images\|records\|fields}/{id}/marks` | `{"mark": "reviewed\|incorrect\|uncertain\|unreadable"}` |
+
+`expected_version` is the version the user edited; a stale value answers 409 `conflict`.
+A mark «بررسی‌شده» (reviewed) is not a financial confirmation.
+
+## Deletion
+
+| Route | Body | Effect |
+|---|---|---|
+| `POST /images/{id}/delete` | — | to Recently Deleted (30 days) |
+| `POST /images/restore` | `{"ids": [...]}` (1–100) | back from Recently Deleted |
+| `GET /trash` | `cursor`, `limit` | Recently Deleted |
+| `POST /images/{id}/purge` | — | 202: inaccessible at once; the bot purges at its next tick (≤ 1 minute) |
+| `POST /trash/empty` | — | 202: as purge, for everything in Recently Deleted |
+| `POST /me/delete-all` | `{"confirm": "DELETE_ALL"}` | 202: every image inaccessible at once, every session ended; the bot completes the deletion (ledger, keys, all rows) at its next tick |
+
+The API process never writes the deletion ledger: the bot remains its only writer.
+
+## Jobs
+
+| Route | Effect |
+|---|---|
+| `POST /jobs/{id}/cancel` | 202 for a queued or running job; the bot honours it within about 2 seconds (a stage that already started finishes; no later stage starts) |
+| `POST /jobs/{id}/retry` | 202 for a failed, interrupted or cancelled job: a new, charged job for the same image, run by the bot within the queue and the limits (one queued retry per image) |
+
+## Settings
+
+`POST /me/settings` with any of `detail` (`short`\|`full`), `attach_txt` (bool),
+`low_conf_list` (bool).

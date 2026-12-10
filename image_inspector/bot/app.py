@@ -35,6 +35,7 @@ from image_inspector.bot.handlers import (
     CorrelationAndErrorBoundary,
     build_router,
     resume_jobs,
+    sync_api_jobs,
 )
 from image_inspector.bot.limits import AdmissionControl
 from image_inspector.bot.storage_bridge import StorageBridge
@@ -61,6 +62,7 @@ logger = logging.getLogger(__name__)
 
 MAINTENANCE_INTERVAL_SECONDS: Final[float] = 3600.0
 STORAGE_TICK_SECONDS: Final[float] = 60.0
+API_SYNC_SECONDS: Final[float] = 2.0  # P11: cancel and retry requests from the Mini App
 # Recycle this long before the key lifetime limit; the watchdog exits at the limit.
 LIFETIME_MARGIN_SECONDS: Final[float] = 3600.0
 EXIT_LIFETIME: Final[int] = 81
@@ -332,6 +334,17 @@ async def _storage_loop(services: Services, dispatcher: Dispatcher) -> None:
                 log_event(logger, logging.ERROR, "maintenance_failed")
 
 
+async def _api_sync_loop(ctx: BotContext) -> None:
+    """Every 2 seconds: carry out job actions recorded by the Mini App API (P11)."""
+    while True:
+        await asyncio.sleep(API_SYNC_SECONDS)
+        with correlation_scope():
+            try:
+                await sync_api_jobs(ctx)
+            except Exception:
+                log_event(logger, logging.ERROR, "maintenance_failed")
+
+
 def start_watchdog(bridge: StorageBridge) -> threading.Thread:
     """Exit at the hard key lifetime limit, independently of the event loop (Plan §7.3)."""
 
@@ -397,6 +410,7 @@ async def run_bot(settings: Settings) -> bool:
             await resume_jobs(ctx)
     maintenance = asyncio.create_task(_maintenance(services, settings, ctx), name="maintenance")
     storage_task = asyncio.create_task(_storage_loop(services, dispatcher), name="storage")
+    api_sync = asyncio.create_task(_api_sync_loop(ctx), name="api-sync")
     if services.storage is not None:
         start_watchdog(services.storage)
     try:
@@ -415,7 +429,7 @@ async def run_bot(settings: Settings) -> bool:
         for job in list(ctx.background) + breaker_saves:
             with contextlib.suppress(BaseException):
                 await job
-        for task in (maintenance, storage_task):
+        for task in (maintenance, storage_task, api_sync):
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
