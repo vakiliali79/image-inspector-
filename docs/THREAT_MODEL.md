@@ -238,3 +238,22 @@ Residual risks:
 - The bridge is tested against the documented protocol, not inside real Telegram clients;
   that is the owner's manual acceptance.
 
+
+## 13. Consolidated status (P14)
+
+The consolidated review of §1–§12 is [SECURITY_REVIEW.md](SECURITY_REVIEW.md); the data
+inventory and privacy audit are [PRIVACY.md](PRIVACY.md); the recovery procedures are
+[RECOVERY.md](RECOVERY.md).
+
+| Abuse case | Control | Evidence (P14) |
+|---|---|---|
+| Hostile or malformed images (bombs, truncation, polyglots, random bytes) | Header-first validation, pixel limits before decoding, re-encoding to a stripped derivative, worker limits | `tests/test_adversarial_images.py` (property-based), with the earlier corpus; found and fixed F-10 (Pillow warnings escaping the decoder) |
+| Plaintext left at rest anywhere along the whole flow | Encryption of every content column and blob; temporary files removed; exports removed after download | `tests/test_integration_e2e.py` (scan of all roots after each step, with a planted-leak self-check) |
+| Cross-user access under load | `user_key` scoping | `scripts/load_api.py`: 0 foreign IDs in 11,702 responses |
+| Loss of the data disk | Off-site set plus a surviving ledger copy; tombstones applied first | `tests/test_dr_drill.py::test_data_disk_loss_restore_from_offsite` |
+| Loss of the whole server | **Refused** (fail-closed) | `test_total_server_loss_is_refused_fail_closed`; finding **F-1 (high, open)** |
+| Vulnerable dependencies | Hash-pinned locks; `pip-audit` | No known vulnerabilities (2026-12-10) |
+| Vulnerable OS packages in the image | Image scan | **Not done** (F-2) |
+
+Residual risks (consolidated): F-1 to F-9 (F-10 fixed) in SECURITY_REVIEW.md §2, plus the residual
+risks of §5 and §7–§12, which are unchanged.

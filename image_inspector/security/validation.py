@@ -86,6 +86,10 @@ def decode_and_sanitize(path: Path, *, max_pixels: int, min_side: int) -> Saniti
         raise ImageRejectedError(ErrorCode.UNSUPPORTED_FORMAT)
     try:
         with warnings.catch_warnings():
+            # Pillow's other warnings on damaged files (corrupt EXIF, malformed TIFF tags)
+            # are silenced: the outcome is decided by the exceptions below, and a warning
+            # would otherwise reach stderr as an undeclared, unstructured line (P14 F-10).
+            warnings.simplefilter("ignore")
             warnings.simplefilter("error", Image.DecompressionBombWarning)
             with Image.open(path, formats=sorted(ALLOWED_FORMATS)) as opened:
                 fmt = opened.format

@@ -1,8 +1,10 @@
-# Operations (draft)
+# Operations
 
-Draft sections written in Phase P7 (2026-12-09). The complete runbook is P14; production
-procedures are P15. Nothing here has been run against a production system: production
-refuses to enable storage until a production KMS adapter exists (P15). Settings are in
+Final development version (P14, 2026-12-10); first drafted in P7. Nothing here has been
+run against a production system: production refuses to enable storage until a production
+KMS adapter exists (P15), and nothing has been deployed (see
+[DEPLOYMENT.md](DEPLOYMENT.md)). Incident procedures are in [RECOVERY.md](RECOVERY.md); the
+security findings in [SECURITY_REVIEW.md](SECURITY_REVIEW.md). Settings are in
 [CONFIGURATION.md](CONFIGURATION.md); the design is
 [phases/CATEGORIZATION_PLAN.md](phases/CATEGORIZATION_PLAN.md) §7–§8.
 
@@ -64,6 +66,8 @@ returns, restart the key holder; it reloads only epochs that are not past their 
 
 ## 4. Restore
 
+Full incident procedures: [RECOVERY.md](RECOVERY.md). In short:
+
 Stop the bot first (the tool takes the bot's lock and refuses otherwise). Run with the
 key-holder settings plus `BACKUP_DIR`/`OFFSITE_DIR`:
 
@@ -110,3 +114,43 @@ repaired automatically from the other (alert). If both copies are lost:
   `THIRD_PARTY_LICENSES.md`; GPL/AGPL runtime dependencies are not allowed.
 - Security updates: run `uv run --frozen pip-audit -r requirements.lock` (dev only,
   Apache-2.0) in each phase and before every release; update the pin, re-run the full gate.
+
+## 8. Processes and start order
+
+1. Key holder (`python -m image_inspector.keyholder`).
+2. Bot (`python -m image_inspector`): queue, workers, daily roll, backups, verifier,
+   retention jobs.
+3. Mini App API (`python -m image_inspector.webapi`): least privilege (derived WebApp
+   secret only); it never receives an epoch key and never calls the image processor.
+   Purges, delete-all, cancel and retry are recorded by the API and carried out by the bot
+   (`PHASE_11.md` §2). It serves the Mini App at `/app/` and the API at `/api/v1/`.
+
+Stop in the reverse order. While the key holder or the database is unavailable the API
+answers `503` with `Retry-After`; a bot restart during API use is covered by
+`test_webapi.py::test_bot_restart_during_api_use`.
+
+## 9. Health and alerts
+
+- API: `GET /api/v1/health` (no authentication, no content).
+- Queue: the bot's queue events and limits ([phases/PHASE_8.md](phases/PHASE_8.md)).
+- Key management alerts: §2.
+- Every log line is a declared, content-free event (`test_log_schemas.py`); logs never hold
+  image content, extracted values, Telegram user IDs or image IDs in paths.
+
+Production monitoring and alert delivery are P15.
+
+## 10. Exports
+
+Exports are built in the API's memory (it needs about twice `EXPORT_MAX_BYTES` free during
+a generation), kept as a temporary file until a single download or 10 minutes, and removed
+at restart. The download token is in the URL: the P15 reverse proxy must not log query
+strings.
+
+## 11. Capacity (development measurement)
+
+`scripts/load_api.py` drives the real API with the real key holder and storage. On a
+4-vCPU development container (client and server sharing one event loop), 50 concurrent
+clients over 20 users with 25 images each gave 583 requests/s, p95 115 ms, p99 198 ms, all
+`200`, and no foreign ID in any response (`phases/PHASE_14.md` §4). Re-measure on the
+production host in P15.
+

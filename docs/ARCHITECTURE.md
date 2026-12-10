@@ -8,6 +8,14 @@
 > history only. The current design is in
 > [phases/DEEPSEEK_MIGRATION.md](phases/DEEPSEEK_MIGRATION.md).
 
+> **Current system (P7–P14, 2026-12-10).** Since this proposal, the system grew into three
+> processes plus external services: the **key holder** (sole holder of epoch keys and the
+> KMS credential), the **bot** (Telegram, persistent queue, two passes through the image
+> processor, encrypted storage, deletion lifecycle, daily roll, backups) and the **Mini App
+> API** (`image_inspector/webapi/`, sessions from Telegram launch data, the read API, edits
+> and marks, export, and the Mini App files under `image_inspector/webapp/` served at
+> `/app/`). See §13 and [phases/CATEGORIZATION_PLAN.md](phases/CATEGORIZATION_PLAN.md) §7–§14.
+
 Status: Phase 0 proposal (revision 3). Module names and the layout are proposals that Phase 1 will fix in code.
 
 ## 1. Architectural principles
@@ -483,3 +491,23 @@ All of these behaviours must be tested on Linux (ACCEPTANCE_CRITERIA Phase 2, 3,
 - Volumes: `data/` (SQLite), `tmp/` (tmpfs if RAM allows, else a disk volume), read-only `models/`.
 - Long polling, so no exposed ports.
 - A health check verifies that the bot loop is alive (heartbeat file) and that at least one worker is `READY`.
+
+## 13. Current process view (P14)
+
+```
+Telegram ──► bot ──► queue ──► pass 1 / pass 2 (image processor, external HTTPS)
+               │                     │
+               ├── encrypted blobs ◄─┘    key holder ◄──► KMS (external; emulator in dev/test)
+               ├── SQLite (ciphertext content columns, pseudonymous user keys)
+               ├── deletion ledger (two copies) ──► backups (local + off-site, 6 days)
+               │
+Mini App (Telegram WebView) ──HTTPS──► API process (/app/ files, /api/v1/) ──► SQLite
+                                         └── key holder: unwraps per-user keys; never sees epoch keys
+```
+
+- **Trust boundaries:** [THREAT_MODEL.md](THREAT_MODEL.md) §3, §10–§13.
+- **One writer of the ledger:** purges and delete-all requested through the API are carried
+  out by the bot (`phases/PHASE_11.md` §2).
+- **Deployment:** not done; readiness in [DEPLOYMENT.md](DEPLOYMENT.md). Recovery in
+  [RECOVERY.md](RECOVERY.md).
+
