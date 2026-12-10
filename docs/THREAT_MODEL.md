@@ -197,3 +197,22 @@ Residual risks (P11):
   filesystem.
 - Searching encrypted values decrypts up to 2,000 recent records per request (bounded).
 - Public exposure (TLS, reverse proxy, firewall) is out of scope until P15.
+
+## 11. Data export (P12)
+
+| Threat | Mitigation | Test (`tests/test_export.py`) |
+|---|---|---|
+| Exporting another user's data (IDOR, injected filters, a `user_key` field) | The request is resolved server-side against the session's `user_key`. Every ID is checked by `(id, user_key)`, and one foreign ID gives 404 for the whole request. Filter keys and values come from allow-lists. Dates must fall in the 400-day window. There is no field that names a user. | `test_idor_and_filter_manipulation` |
+| Download link leaked or replayed | The token has 256 random bits and is kept only as a SHA-256, in memory. It is single use (consumed before the file is read) and valid for 10 minutes. It is never logged: the request log has route names only, and the access log is off. Responses carry `no-store` and `attachment`. | `test_link_is_single_use_and_expires_after_ten_minutes`, `test_nothing_in_logs` |
+| Export file read from disk or a backup | The file is sealed with a per-export AES-GCM key held only in the API's memory. It is mode 0600 under a 0700 directory, with a random name. The plaintext ZIP is built in memory and never written. A restart deletes every file. | `test_export_file_is_encrypted_and_private`, `test_restart_removes_files_and_closes_rows` |
+| Export outlives a deletion | The file and key are deleted when the user deletes or purges an included image through the API (at once), and when the bot does so (sweeper every 30 s, and a check before issuing a link and before every download). They are also deleted at delete-all, on cancel, at link expiry and after 1 hour. | `test_file_and_key_deleted_when_an_item_is_deleted`, `test_item_deleted_by_the_bot_is_caught_by_the_sweeper`, `test_delete_all_removes_exports_and_history`, `test_sweeper_removes_unlinked_exports_after_an_hour` |
+| Location and device metadata leaving with an image | The cleaned derivative is the default. Exact originals need the `originals` part plus the confirmation token, which the frontend sends only after showing the warning (D16). | `test_images_cleaned_by_default_originals_only_after_confirmation` |
+| Full card, account and IBAN numbers in the export | Structured columns are masked (last 4 digits shown) unless the user chooses full numbers. Raw text is excluded unless selected. Masking never changes a stored value. | `test_identifiers_masked_unless_full_numbers_chosen` |
+| CSV formula injection | Cells starting with `=`, `+`, `@`, a tab, a carriage return, or `-` not followed by a digit get a `'` prefix in the CSV only. JSON stays exact. | `test_csv_persian_text_formula_neutralisation_and_ai_user_columns`, `test_neutralise_rules` |
+| Search text stored at rest | The history row records only `has_query: true`. | `test_search_query_is_not_stored_in_history` |
+| Resource exhaustion | One open export per user, an image cap, a size cap (checked before and after building), and the general rate limits. | `test_caps_and_one_export_at_a_time` |
+| Partial or corrupt files after a crash or a full disk | The package is written to a `.part` file and renamed only when complete. On failure the partial file is removed and the row becomes `failed` with a code. | `test_crash_during_generation`, `test_disk_full`, `test_cancel_while_building` |
+
+Residual risks:
+- After download, the file is outside the application's control. The dialog, `README_FA.txt` and the help say so.
+- The token sits in a URL, so a proxy that logs URLs would record it. Mitigations: single use, a 10-minute life, and no reverse proxy before P15. Configuring the P15 proxy not to log query paths is an owner step.

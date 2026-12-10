@@ -207,6 +207,11 @@ settings (`image_inspector/webapi/config.py`). It refuses to start when it can s
 | `API_IP_RATE_LIMIT_PER_MINUTE` | `600` | Requests per client IP per minute. |
 | `API_SESSION_RATE_LIMIT_PER_MINUTE` | `10` | Session starts per client IP per minute. |
 | `API_TRUST_FORWARDED_FOR` | `false` | Use the first `X-Forwarded-For` address as the client IP (only behind a trusted reverse proxy, P15). |
+| `EXPORT_MAX_IMAGES` | `500` | Images per export (1–5000); a larger selection is refused with `too_many_items` (P12). |
+| `EXPORT_MAX_BYTES` | `209715200` (200 MiB) | Size cap of one export (1 MiB–2 GiB): checked on the estimated image bytes before generation (`413 export_too_large`) and on the finished package (status `failed`, `too_large`). The package is built in the API's memory, so the API container needs about twice this much free memory during a generation. |
+
+Export files are written to `DATA_DIR/exports/` (directory 0700, files 0600, encrypted with a
+per-export key held only in the API's memory; every file there is deleted when the API starts).
 
 `APP_ENV=production` is refused before P15. Sessions are held in memory: restarting the API
 ends every session (the Mini App signs in again with a fresh `initData`).

@@ -51,6 +51,8 @@ ignore = []
 "image_inspector/bot/messages_fa.py" = ["RUF001"]
 "image_inspector/bot/vision_fa.py" = ["RUF001"]
 "image_inspector/webapi/help_fa.py" = ["RUF001"]
+"image_inspector/export/readme_fa.py" = ["RUF001"]
+"tests/test_export.py" = ["RUF001"]
 # The DeepSeek prompt example and the mask characters are Persian/Unicode by design.
 "image_inspector/vision/*.py" = ["RUF001"]
 "tests/test_report*.py" = ["RUF001", "RUF003"]

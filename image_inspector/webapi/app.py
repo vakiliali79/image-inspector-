@@ -34,6 +34,17 @@ from aiohttp import web
 
 from image_inspector.clock import Clock
 from image_inspector.errors import StorageError
+from image_inspector.export.manager import (
+    SWEEP_SECONDS,
+    ExportManager,
+    ExportTooLargeRequestError,
+)
+from image_inspector.export.spec import (
+    NothingToExportError,
+    SpecError,
+    TooManyItemsError,
+    parse_spec,
+)
 from image_inspector.keyholder.client import KeyHolderRefusedError, KeyHolderUnavailableError
 from image_inspector.log_fields import BoolField, EnumField, IntField
 from image_inspector.logging_setup import declare_event, log_event
@@ -110,8 +121,16 @@ ROUTES: Final[tuple[tuple[str, str, str], ...]] = (
     ("GET", "/me/settings", "settings_get"),
     ("POST", "/me/settings", "settings_set"),
     ("POST", "/me/delete-all", "delete_all"),
+    ("GET", "/exports", "exports"),
+    ("POST", "/exports", "export_create"),
+    ("GET", "/exports/{id}", "export"),
+    ("POST", "/exports/{id}/link", "export_link"),
+    ("POST", "/exports/{id}/cancel", "export_cancel"),
+    ("GET", "/exports/download/{token}", "export_download"),
 )
-PUBLIC_ROUTES: Final[frozenset[str]] = frozenset({"health", "session_start"})
+# export_download is authenticated by its single-use token alone (Plan §22.2): a download
+# started by Telegram's client cannot carry the session header.
+PUBLIC_ROUTES: Final[frozenset[str]] = frozenset({"health", "session_start", "export_download"})
 ROUTE_NAMES: Final[frozenset[str]] = frozenset(name for _, _, name in ROUTES)
 SUBJECTS: Final[dict[str, str]] = {"images": "image", "records": "record", "fields": "field"}
 
@@ -147,6 +166,7 @@ class ApiContext:
     user_limiter: RateLimiter
     write_limiter: RateLimiter
     session_limiter: RateLimiter
+    exports: ExportManager
     trust_forwarded_for: bool = False
     epoch: int | None = field(default=None)
 
@@ -238,6 +258,14 @@ async def error_middleware(request: web.Request, handler: Handler) -> web.Stream
         raise ApiError(exc.status, codes.get(exc.status, "http_error")) from None
     except NotFoundError:
         raise ApiError(404, "not_found") from None
+    except SpecError as exc:
+        raise ApiError(422, exc.code) from None
+    except TooManyItemsError:
+        raise ApiError(422, "too_many_items") from None
+    except NothingToExportError:
+        raise ApiError(422, "nothing_to_export") from None
+    except ExportTooLargeRequestError:
+        raise ApiError(413, "export_too_large") from None
     except ConflictError:
         raise ApiError(409, "conflict") from None
     except InvalidValueError:
@@ -577,6 +605,7 @@ async def image_delete(request: web.Request) -> web.Response:
     ctx = request.app[CTX]
     if not await _run(request, ctx.storage.vault.soft_delete, _uk(request), [_id(request)]):
         raise ApiError(404, "not_found")
+    await ctx.exports.reconcile(_uk(request))
     return _json({"state": "deleted"})
 
 
@@ -584,6 +613,7 @@ async def image_purge(request: web.Request) -> web.Response:
     ctx = request.app[CTX]
     if not await _run(request, ctx.storage.vault.request_purge, _uk(request), [_id(request)]):
         raise ApiError(404, "not_found")
+    await ctx.exports.reconcile(_uk(request))
     return _json({"state": "purge_pending"}, 202)
 
 
@@ -635,7 +665,9 @@ async def trash_empty(request: web.Request) -> web.Response:
         ids = [i.id for i in ctx.storage.vault.list_images(user_key, deleted=True)]
         return ctx.storage.vault.request_purge(user_key, ids) if ids else 0
 
-    return _json({"purge_pending": await ctx.db.run(work)}, 202)
+    count = await ctx.db.run(work)
+    await ctx.exports.reconcile(user_key)
+    return _json({"purge_pending": count}, 202)
 
 
 async def delete_all(request: web.Request) -> web.Response:
@@ -644,6 +676,7 @@ async def delete_all(request: web.Request) -> web.Response:
     if data.get("confirm") != DELETE_ALL_CONFIRMATION:
         raise ApiError(422, "confirmation_required")
     user_key = _uk(request)
+    await ctx.exports.drop_user(user_key)
     pending = await _run(request, ctx.storage.vault.request_delete_all, user_key)
     ctx.sessions.end_user(user_key)
     return _json({"state": "deletion_pending" if pending else "deleted"}, 202)
@@ -773,6 +806,59 @@ async def settings_set(request: web.Request) -> web.Response:
     return _json(_settings_json(new))
 
 
+# ------------------------------------------------------------------ export (P12)
+
+_TOKEN_CHARS: Final[frozenset[str]] = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+)
+
+
+async def exports(request: web.Request) -> web.Response:
+    ctx = request.app[CTX]
+    return _json({"items": await ctx.exports.history(_uk(request))})
+
+
+async def export_create(request: web.Request) -> web.Response:
+    """Builds the export in the background; the request never names a user."""
+    ctx = request.app[CTX]
+    spec = parse_spec(await _body(request), now=ctx.clock.now())
+    export_id = await ctx.exports.create(_uk(request), spec)
+    return _json({"id": export_id, "status": "queued"}, 202)
+
+
+async def export(request: web.Request) -> web.Response:
+    ctx = request.app[CTX]
+    return _json(await ctx.exports.detail(_uk(request), _id(request)))
+
+
+async def export_link(request: web.Request) -> web.Response:
+    """The single-use download link (valid 10 minutes); shown once."""
+    ctx = request.app[CTX]
+    token, expires = await ctx.exports.issue_link(_uk(request), _id(request))
+    return _json({"url": f"{API}/exports/download/{token}",
+                  "expires_at": queries._iso(expires)})  # fmt: skip
+
+
+async def export_cancel(request: web.Request) -> web.Response:
+    ctx = request.app[CTX]
+    await ctx.exports.cancel(_uk(request), _id(request))
+    return _json({"status": "cancelled"})
+
+
+async def export_download(request: web.Request) -> web.Response:
+    ctx = request.app[CTX]
+    token = request.match_info.get("token", "")
+    if len(token) != 43 or not set(token) <= _TOKEN_CHARS:
+        raise ApiError(404, "not_found")
+    data = await ctx.exports.download(token)
+    stamp = datetime.fromtimestamp(ctx.clock.now(), UTC).strftime("%Y%m%d-%H%M")
+    headers = {
+        "Cache-Control": "no-store",
+        "Content-Disposition": f'attachment; filename="image-inspector-export-{stamp}.zip"',
+    }
+    return web.Response(body=data, content_type="application/zip", headers=headers)
+
+
 # ------------------------------------------------------------------ application
 
 _HANDLERS: Final[dict[str, Handler]] = {
@@ -787,7 +873,9 @@ _HANDLERS: Final[dict[str, Handler]] = {
     "field_restore": field_restore, "field_undo": field_undo, "jobs": jobs,
     "job_cancel": job_cancel, "job_retry": job_retry, "usage": usage, "limits": limits,
     "me_storage": me_storage, "settings_get": settings_get, "settings_set": settings_set,
-    "delete_all": delete_all,
+    "delete_all": delete_all, "exports": exports, "export_create": export_create,
+    "export": export, "export_link": export_link, "export_cancel": export_cancel,
+    "export_download": export_download,
 }  # fmt: skip
 
 
@@ -806,10 +894,23 @@ async def _refresh_keys(app: web.Application) -> None:
             log_event(logger, logging.WARNING, "api_error", error_type="keys")
 
 
+async def _sweep_exports(app: web.Application) -> None:
+    ctx = app[CTX]
+    while True:
+        await asyncio.sleep(SWEEP_SECONDS)
+        try:
+            await ctx.exports.sweep()
+        except Exception:  # keep serving; the next sweep tries again
+            log_event(logger, logging.WARNING, "api_error", error_type="storage")
+
+
 async def _background(app: web.Application) -> Any:
-    task = asyncio.create_task(_refresh_keys(app))
+    await app[CTX].exports.start()
+    tasks = [asyncio.create_task(_refresh_keys(app)), asyncio.create_task(_sweep_exports(app))]
     yield
-    task.cancel()
+    for task in tasks:
+        task.cancel()
+    await app[CTX].exports.stop()
 
 
 def create_app(ctx: ApiContext, *, background: bool = True) -> web.Application:

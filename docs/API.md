@@ -100,3 +100,33 @@ The API process never writes the deletion ledger: the bot remains its only write
 
 `POST /me/settings` with any of `detail` (`short`\|`full`), `attach_txt` (bool),
 `low_conf_list` (bool).
+
+## 11. P12 additions: data export (Plan §22)
+
+Format of the package: `docs/EXPORT_FORMAT.md`.
+
+| Method and path | Body / answer |
+|---|---|
+| `POST /exports` | Body: exactly one of `image_ids` (≤ 500), `record_ids` (≤ 500) or `filters`; `parts` (subset of `records`, `raw`, `corrected`, `versions`, `review`, `processing`, `usage`, `images`, `originals`; `records` always included); `full_numbers` (bool, default `false`); `acknowledge: "OUTSIDE_CONTROL"` (required: the user saw that a downloaded file is outside the application's control); `originals_confirm: "ORIGINALS_WITH_METADATA"` (required with `originals`, after the metadata warning). Answer `202 {"id", "status": "queued"}`. |
+| `GET /exports` | `{"items": [...]}`: the newest 50 of the history (time, selection description, parts, image count, size, status, failure code; never content or the search text). |
+| `GET /exports/{id}` | One history item. `status`: `queued`, `building`, `ready`, `downloaded`, `expired`, `cancelled`, `failed`, `removed`. `failure`: `too_large`, `disk_full`, `storage`, `internal`, `restart`, `items_changed`. |
+| `POST /exports/{id}/link` | For a `ready` export, once: `{"url": "/api/v1/exports/download/<token>", "expires_at"}`. The link is valid for 10 minutes and for one download. A second call is `409`. |
+| `POST /exports/{id}/cancel` | A `queued`, `building` or `ready` export: the work stops, and the file and its key are deleted. Otherwise `409`. |
+| `GET /exports/download/{token}` | **Public route**: the token is the credential (a download started by Telegram's client cannot carry the session header). Answer: the ZIP, `Content-Type: application/zip`, `Content-Disposition: attachment`, `Cache-Control: no-store`. After the response, the file and key are deleted. A used, expired, unknown or malformed token gives `404 not_found`. So does an export whose images or account changed. |
+
+`filters` keys:
+- `from`, `to` (`YYYY-MM-DD`, at most 400 days), or `range` (`today`, `7d`, `30d`, `90d`, `365d`);
+- `kind` (`receipt`, `transaction`, `card`, `account`);
+- `category` (receipt categories), `type` (transaction types), `role` (card and account roles);
+- `status` (`needs_review`, `reviewed`);
+- `query` (1–100 characters, searched in the current values of the newest 2,000 records).
+
+Any other key or value gives `422 invalid_filter`. `{}` selects every active image.
+
+New error codes:
+- `422`: `acknowledgement_required`, `invalid_selection`, `invalid_parts`,
+  `originals_confirmation_required`, `invalid_filter`, `too_many_items`, `nothing_to_export`;
+- `413`: `export_too_large`;
+- `409`: `conflict` (another export is open, the export is not ready, or a link was already issued).
+
+A foreign or unknown ID anywhere in the request gives `404 not_found`, and nothing is exported.

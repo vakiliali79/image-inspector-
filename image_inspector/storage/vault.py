@@ -76,7 +76,8 @@ def delete_image_rows(conn: sqlite3.Connection, image_id: str, user_key: str | N
 
 
 _USER_TABLES: Final[tuple[str, ...]] = (
-    "key_store", "images", "exports", "user_settings", "user_daily_usage", "events", "users",
+    "key_store", "images", "export_items", "exports", "user_settings", "user_daily_usage",
+    "events", "users",
 )  # fmt: skip
 
 

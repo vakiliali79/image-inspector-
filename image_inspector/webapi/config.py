@@ -61,6 +61,8 @@ class ApiSettings(BaseSettings):
     api_ip_rate_limit_per_minute: int = Field(default=600, ge=10, le=60_000)
     api_session_rate_limit_per_minute: int = Field(default=10, ge=1, le=600)
     api_trust_forwarded_for: bool = False
+    export_max_images: int = Field(default=500, ge=1, le=5_000)
+    export_max_bytes: int = Field(default=200 * 1024**2, ge=1024**2, le=2 * 1024**3)
 
     @field_validator("allowed_user_ids", mode="before")
     @classmethod

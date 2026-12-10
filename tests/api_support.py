@@ -16,6 +16,7 @@ from urllib.parse import urlencode
 
 from aiohttp.test_utils import TestClient, TestServer
 
+from image_inspector.export.manager import ExportManager
 from image_inspector.review.schema import parse_review
 from image_inspector.review.validate import validate
 from image_inspector.security.pseudonym import Pseudonymizer
@@ -157,6 +158,7 @@ def make_context(
         user_limiter=RateLimiter(clock, limits.get("user", 100_000)),
         write_limiter=RateLimiter(clock, limits.get("write", 100_000)),
         session_limiter=RateLimiter(clock, limits.get("session", 100_000)),
+        exports=ExportManager(db, storage, clock, max_images=500, max_bytes=10 * 1024**2),
     )  # fmt: skip
 
 
@@ -175,12 +177,14 @@ async def open_api(h: Harness, **limits: int) -> AsyncIterator[Api]:
     )  # fmt: skip
     await db.run(api_storage.attach)
     ctx = make_context(api_storage, db, pseudonymizer, **limits)
+    await ctx.exports.start()
     client = TestClient(TestServer(create_app(ctx, background=False)))
     await client.start_server()
     api = Api(h, bot_db, bot, db, ctx, client, pseudonymizer, a, b)
     try:
         yield api
     finally:
+        await ctx.exports.stop()
         await client.close()
         await db.close()
         bot_db.close()

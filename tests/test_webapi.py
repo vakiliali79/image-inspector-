@@ -253,7 +253,16 @@ FORBIDDEN_ROUTE_WORDS = (
 
 async def test_idor_every_route_with_a_foreign_id_is_404(api: Api) -> None:
     a = api.a
-    ids = {"images": a.image, "records": a.receipt, "fields": a.amount, "jobs": a.job}
+    resp = await api.post("/exports", {"image_ids": [a.image], "acknowledge": "OUTSIDE_CONTROL"})
+    export_id = (await resp.json())["id"]
+    await api.ctx.exports.join()
+    ids = {
+        "images": a.image,
+        "records": a.receipt,
+        "fields": a.amount,
+        "jobs": a.job,
+        "exports": export_id,
+    }
     bodies: dict[str, Any] = {
         "record_classification": {"dimension": "receipt_category", "value": "paya"},
         "record_restore_ai": {"dimension": "receipt_category"},
@@ -275,7 +284,7 @@ async def test_idor_every_route_with_a_foreign_id_is_404(api: Api) -> None:
             assert resp.status == 404, (name, subject, resp.status)
             assert await resp.json() == {"error": "not_found"}
             checked += 1
-    assert checked == 18  # 6 image, 3 record, 3 marks, 4 field and 2 job routes
+    assert checked == 21  # 6 image, 3 record, 3 marks, 4 field, 2 job and 3 export routes
     # Batch restore with A's IDs restores nothing of A's.
     await api.post(f"/images/{a.image}/delete")
     resp = await api.post("/images/restore", {"ids": [a.image]}, user_id=USER_B)

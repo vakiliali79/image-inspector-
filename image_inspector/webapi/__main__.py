@@ -23,6 +23,7 @@ from aiohttp import web
 
 from image_inspector.clock import clock_from_env
 from image_inspector.errors import ConfigError
+from image_inspector.export.manager import ExportManager
 from image_inspector.keyholder.client import KeyHolderClient
 from image_inspector.logging_setup import configure_logging, log_event, register_secret
 from image_inspector.security.pseudonym import Pseudonymizer
@@ -62,6 +63,13 @@ def build_context(settings: ApiSettings, db: AsyncDatabase, storage: SecureStora
         user_limiter=RateLimiter(clock, settings.api_rate_limit_per_minute),
         write_limiter=RateLimiter(clock, settings.api_write_rate_limit_per_minute),
         session_limiter=RateLimiter(clock, settings.api_session_rate_limit_per_minute),
+        exports=ExportManager(
+            db,
+            storage,
+            clock,
+            max_images=settings.export_max_images,
+            max_bytes=settings.export_max_bytes,
+        ),
         trust_forwarded_for=settings.api_trust_forwarded_for,
     )
 
