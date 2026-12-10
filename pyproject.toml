@@ -27,6 +27,8 @@ dev = [
     "mypy==2.4.1",
     # Dependency vulnerability audit (P7 engineering requirement). Apache-2.0, dev only.
     "pip-audit==2.10.1",
+    # Mini App UI tests (P13) against the preinstalled Chromium. Apache-2.0, dev only.
+    "playwright==1.63.0",
 ]
 
 [tool.uv]
@@ -53,6 +55,8 @@ ignore = []
 "image_inspector/webapi/help_fa.py" = ["RUF001"]
 "image_inspector/export/readme_fa.py" = ["RUF001"]
 "tests/test_export.py" = ["RUF001"]
+# The Mini App tests look for the Persian texts the user sees.
+"tests/test_webapp*.py" = ["RUF001"]
 # The DeepSeek prompt example and the mask characters are Persian/Unicode by design.
 "image_inspector/vision/*.py" = ["RUF001"]
 "tests/test_report*.py" = ["RUF001", "RUF003"]

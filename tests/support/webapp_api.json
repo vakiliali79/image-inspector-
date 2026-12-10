@@ -1,0 +1,592 @@
+{
+ "/dashboard": {
+  "average_seconds": null,
+  "categories": {
+   "card_to_card": 1
+  },
+  "from": "2025-12-03T00:00:00Z",
+  "images": 1,
+  "jobs": {
+   "cancelled": 0,
+   "done": 1,
+   "failed": 0,
+   "interrupted": 0,
+   "queued": 0,
+   "running": 0
+  },
+  "needs_review": 0,
+  "quality": {
+   "readable": 1
+  },
+  "records": {
+   "account": 0,
+   "card": 1,
+   "receipt": 1,
+   "transaction": 0
+  },
+  "to": "2026-01-01T01:00:01Z",
+  "usage": {
+   "estimated_cost_usd": 0,
+   "input_tokens": 0,
+   "output_tokens": 0,
+   "requests": 0,
+   "total_tokens": 0,
+   "usage_unknown": 0
+  }
+ },
+ "/exports": {
+  "items": [
+   {
+    "created_at": "2025-12-31T09:00:00Z",
+    "expires_at": "2025-12-31T10:00:00Z",
+    "failure": null,
+    "finished_at": "2025-12-31T09:00:05Z",
+    "full_numbers": false,
+    "id": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "images": 1,
+    "link_expires_at": null,
+    "parts": [
+     "records",
+     "raw"
+    ],
+    "selection": {
+     "filters": {
+      "range": "30d"
+     }
+    },
+    "size": 4096,
+    "status": "ready"
+   },
+   {
+    "created_at": "2025-12-30T09:00:00Z",
+    "expires_at": null,
+    "failure": "too_large",
+    "finished_at": "2025-12-30T09:00:01Z",
+    "full_numbers": true,
+    "id": "ffffffffffffffffffffffffffffffff",
+    "images": 0,
+    "link_expires_at": null,
+    "parts": [
+     "records"
+    ],
+    "selection": {
+     "filters": {}
+    },
+    "size": null,
+    "status": "failed"
+   }
+  ]
+ },
+ "/fields/{id}/versions": {
+  "findings": [],
+  "id": "b31129e640c8a04dda9da685c1e2c219",
+  "image_id": "cf752d65b56c3ee40bbf8d63203b1f9f",
+  "name": "amount",
+  "record_id": "37ea1df7b8170fe655ec44d1d055bdbb",
+  "status": "readable",
+  "versions": [
+   {
+    "actor": "ai",
+    "created_at": "2026-01-01T01:00:00Z",
+    "restores": null,
+    "source": "ai_pass2",
+    "supersedes": null,
+    "value": "21125000",
+    "version": 1
+   },
+   {
+    "actor": "user",
+    "created_at": "2026-01-01T02:00:00Z",
+    "restores": null,
+    "source": "user",
+    "supersedes": 1,
+    "value": "21125500",
+    "version": 2
+   }
+  ]
+ },
+ "/help": {
+  "disclaimer": "همهٔ اطلاعات، استخراج‌شده از تصویر و تأییدنشده است. این برنامه رسید را اصالت‌سنجی نمی‌کند، انجام شدن واریز یا انتقال را تأیید نمی‌کند و هیچ تراکنش، پرداخت یا تسویه‌ای انجام نمی‌دهد.",
+  "sections": [
+   {
+    "body": "متن تصویرهای ارسالی شما با «پردازشگر تصویر» خوانده می‌شود (مرحلهٔ اول)، سپس بازبینی و اصلاح می‌شود (مرحلهٔ دوم). ارقام و شناسه‌ها همان‌گونه که در تصویر درج شده‌اند نمایش داده می‌شوند و هرجا تفاوت یا تردیدی باشد علامت می‌خورند.",
+    "title": "این برنامه چه می‌کند؟"
+   },
+   {
+    "body": "در گفت‌وگو با ربات، تصویر را به‌صورت عکس یا فایل بفرستید. ربات وضعیت پردازش را نشان می‌دهد و پس از پایان، نتیجه را می‌فرستد. در این برنامه می‌توانید تاریخچه، رکوردها، صف پردازش، مصرف و خروجی را ببینید.",
+    "title": "روش استفاده از ربات"
+   },
+   {
+    "body": "قالب‌های پشتیبانی‌شده: JPEG، PNG، WEBP، BMP، TIFF (از تصاویر چندصفحه‌ای فقط صفحهٔ اول). حداکثر حجم فایل، ابعاد و تعداد تصویر در دقیقه را راهنمای ربات (/help) نشان می‌دهد. محدودیت‌های روزانه و ماهانهٔ شما در بخش «مصرف» آمده است.",
+    "title": "قالب‌ها و محدودیت‌ها"
+   },
+   {
+    "body": "نور کافی و یکنواخت، بدون لرزش و بازتاب، کاغذ صاف و کامل در کادر، و تصویر از روبه‌رو. اعدادی که در تصویر خوانا نیستند حدس زده نمی‌شوند و «نامشخص» علامت می‌خورند.",
+    "title": "نکته‌هایی برای خوانایی بهتر"
+   },
+   {
+    "body": "مرحلهٔ اول فقط آنچه را در تصویر دیده می‌شود استخراج می‌کند. مرحلهٔ دوم همان نتیجه را با تصویر مقایسه، اصلاح و دسته‌بندی می‌کند. هر دو نتیجه جداگانه نگه داشته می‌شوند تا تفاوت‌ها و اصلاح‌ها قابل بررسی باشند.",
+    "title": "چرا دو مرحله؟"
+   },
+   {
+    "body": "هر مقدار را می‌توانید ویرایش کنید؛ مقدار اولیهٔ پردازشگر همیشه نگه داشته می‌شود و قابل بازگردانی است. «بررسی‌شده» فقط یعنی شما آن را دیده‌اید و به معنی تأیید مالی نیست.",
+    "title": "ویرایش و بازبینی"
+   },
+   {
+    "body": "موارد حذف‌شده 30 روز در «حذف‌شده‌های اخیر» می‌مانند و بعد برای همیشه حذف می‌شوند. حذف دائمی بلافاصله دسترسی را قطع می‌کند. نسخه‌های پشتیبان حداکثر 7 روز پس از حذف باقی می‌مانند و از طریق برنامه قابل دسترسی نیستند. شمارش‌های روزانهٔ استفادهٔ شما (بدون محتوا) تا 400 روز می‌ماند و با «حذف همهٔ داده‌ها» پاک می‌شود.",
+    "title": "حذف و نگهداری داده"
+   },
+   {
+    "body": "می‌توانید از داده‌های خود یک فایل ZIP (JSON و CSV) بگیرید. پیوند دانلود فقط یک بار و تا 10 دقیقه کار می‌کند. تصویر اصلی (با فراداده) فقط با انتخاب و تأیید جداگانهٔ شما در خروجی می‌آید. فایل دانلودشده خارج از کنترل برنامه است: حذف موقت، حذف همهٔ داده‌ها و انقضای پشتیبان‌ها به آن نمی‌رسد.",
+    "title": "خروجی گرفتن از داده‌ها"
+   },
+   {
+    "body": "مصرف توکن هر درخواست و هزینهٔ آن به دلار نمایش داده می‌شود؛ هزینه برآورد است و صورت‌حساب نیست.",
+    "title": "هزینه"
+   },
+   {
+    "body": "تصویر اصلی، نسخهٔ آماده‌شده، تصویر کوچک و متن‌ها رمزگذاری‌شده و فقط برای شما ذخیره می‌شوند. تصویر اصلی به‌دلیل فراداده‌هایش (مانند موقعیت مکانی) در برنامه نمایش داده نمی‌شود. برای تحلیل، تصویر به «پردازشگر تصویر» فرستاده می‌شود که سرویسی خارجی و بیرون از این سرور است. مدیران فقط آمار کلی و بدون محتوا را می‌بینند؛ آمار کلی تا 365 روز نگه داشته می‌شود. فضای ذخیرهٔ هر کاربر محدود است (شامل حذف‌شده‌ها) و تصاویر قدیمی خودکار حذف نمی‌شوند.",
+    "title": "حریم خصوصی"
+   },
+   {
+    "body": "این برنامه فقط اطلاعات را استخراج و مرتب می‌کند. رسید را اصالت‌سنجی نمی‌کند، واریز یا انتقال را تأیید نمی‌کند و هیچ تراکنش یا پرداختی ایجاد، ثبت یا تسویه نمی‌کند. پیش از هر تصمیم مالی، اطلاعات را با منبع اصلی تطبیق دهید.",
+    "title": "محدودیت‌های مالی"
+   }
+  ]
+ },
+ "/images": {
+  "items": [
+   {
+    "categories": [
+     "card_to_card"
+    ],
+    "format": "JPEG",
+    "height": 10,
+    "id": "cf752d65b56c3ee40bbf8d63203b1f9f",
+    "job": {
+     "finished_at": "2026-01-01T01:00:00Z",
+     "id": "4262206f1e7ed33bf8fdd8a0215335e6",
+     "pass1": "ok",
+     "pass2": "ok",
+     "queued_at": "2026-01-01T01:00:00Z",
+     "reason": null,
+     "state": "done"
+    },
+    "quality": {
+     "issues": [],
+     "processing_status": "readable"
+    },
+    "received_at": "2026-01-01T01:00:00Z",
+    "review": {
+     "needs_review": false,
+     "state": "unreviewed"
+    },
+    "source": "photo",
+    "stored_bytes": 159,
+    "usage": {
+     "estimated_cost_usd": null,
+     "total_tokens": 0,
+     "usage_unknown": 0
+    },
+    "width": 10
+   }
+  ],
+  "next_cursor": null
+ },
+ "/images/{id}": {
+  "categories": [
+   "card_to_card"
+  ],
+  "format": "JPEG",
+  "height": 10,
+  "id": "cf752d65b56c3ee40bbf8d63203b1f9f",
+  "job": {
+   "finished_at": "2026-01-01T01:00:00Z",
+   "id": "4262206f1e7ed33bf8fdd8a0215335e6",
+   "pass1": "ok",
+   "pass2": "ok",
+   "queued_at": "2026-01-01T01:00:00Z",
+   "reason": null,
+   "state": "done"
+  },
+  "jobs": [
+   {
+    "finished_at": "2026-01-01T01:00:00Z",
+    "id": "4262206f1e7ed33bf8fdd8a0215335e6",
+    "pass1": "ok",
+    "pass2": "ok",
+    "queued_at": "2026-01-01T01:00:00Z",
+    "reason": null,
+    "state": "done"
+   }
+  ],
+  "quality": {
+   "issues": [],
+   "processing_status": "readable",
+   "technical_reason": null
+  },
+  "received_at": "2026-01-01T01:00:00Z",
+  "records": [
+   {
+    "classifications": {
+     "receipt_category": {
+      "ai_value": "card_to_card",
+      "source": "ai_pass2",
+      "value": "card_to_card"
+     }
+    },
+    "fields": [
+     {
+      "ai_value": "21125000",
+      "edited": false,
+      "findings": [],
+      "id": "b31129e640c8a04dda9da685c1e2c219",
+      "name": "amount",
+      "review_state": "unreviewed",
+      "source": "ai_pass2",
+      "status": "readable",
+      "value": "21125000",
+      "version": 1
+     }
+    ],
+    "id": "37ea1df7b8170fe655ec44d1d055bdbb",
+    "image_id": "cf752d65b56c3ee40bbf8d63203b1f9f",
+    "kind": "receipt",
+    "manual_review": false,
+    "ordinal": 0,
+    "received_at": "2026-01-01T01:00:00Z",
+    "review_state": "unreviewed"
+   },
+   {
+    "classifications": {
+     "card_role": {
+      "ai_value": "destination",
+      "source": "ai_pass2",
+      "value": "destination"
+     },
+     "card_visibility": {
+      "ai_value": "full",
+      "source": "ai_pass2",
+      "value": "full"
+     }
+    },
+    "fields": [
+     {
+      "ai_value": "6037991234567893",
+      "edited": false,
+      "findings": [],
+      "id": "ec36e29008ee8d848541b7871a690df9",
+      "name": "card_number",
+      "review_state": "unreviewed",
+      "source": "ai_pass2",
+      "status": "readable",
+      "value": "6037991234567893",
+      "version": 1
+     }
+    ],
+    "id": "9ebea5c2398bb03aee34dd7139832f92",
+    "image_id": "cf752d65b56c3ee40bbf8d63203b1f9f",
+    "kind": "card",
+    "manual_review": false,
+    "ordinal": 1,
+    "received_at": "2026-01-01T01:00:00Z",
+    "review_state": "unreviewed"
+   }
+  ],
+  "review": {
+   "needs_review": false,
+   "state": "unreviewed"
+  },
+  "section1": {
+   "job_id": "4262206f1e7ed33bf8fdd8a0215335e6",
+   "raw_text": "amount: 21125000\ndestination card: 6037991234567893\n"
+  },
+  "section2": {
+   "corrected_text": "amount: 21125000\ndestination card: 6037991234567893\n",
+   "corrections": [],
+   "status": "ok",
+   "suspicious_numbers": [],
+   "uncertain": []
+  },
+  "source": "photo",
+  "stored_bytes": 159,
+  "usage": [],
+  "width": 10
+ },
+ "/images/{id}/audit": {
+  "items": [
+   {
+    "action": "edit_field",
+    "at": "2025-12-31T08:00:00Z",
+    "id": 1,
+    "new_value": "21125500",
+    "old_value": "21125000",
+    "subject_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "subject_type": "field"
+   }
+  ]
+ },
+ "/jobs": {
+  "items": [
+   {
+    "finished_at": "2026-01-01T01:00:00Z",
+    "id": "4262206f1e7ed33bf8fdd8a0215335e6",
+    "image_id": "cf752d65b56c3ee40bbf8d63203b1f9f",
+    "pass1": "ok",
+    "pass2": "ok",
+    "queued_at": "2026-01-01T01:00:00Z",
+    "reason": null,
+    "state": "done"
+   },
+   {
+    "finished_at": "2025-12-31T07:00:00Z",
+    "id": "99999999999999999999999999999999",
+    "image_id": "cf752d65b56c3ee40bbf8d63203b1f9f",
+    "pass1": "ok",
+    "pass2": "ok",
+    "queued_at": "2026-01-01T01:00:00Z",
+    "reason": "api_timeout",
+    "state": "failed"
+   }
+  ]
+ },
+ "/limits": {
+  "cost_is_estimate": true,
+  "daily_images": 50,
+  "monthly_cost_ceiling_usd": null,
+  "monthly_images": 1000,
+  "storage_quota_bytes": 2147483648,
+  "this_month": {
+   "cost_usd_including_reserved": 0.0,
+   "images": 0
+  },
+  "today": {
+   "images": 0
+  }
+ },
+ "/me/settings": {
+  "attach_txt": false,
+  "detail": "short",
+  "low_conf_list": true
+ },
+ "/me/storage": {
+  "images": 1,
+  "quota_bytes": 2147483648,
+  "recently_deleted": 0,
+  "used_bytes": 240
+ },
+ "/records": {
+  "items": [
+   {
+    "classifications": {
+     "card_role": {
+      "ai_value": "destination",
+      "source": "ai_pass2",
+      "value": "destination"
+     },
+     "card_visibility": {
+      "ai_value": "full",
+      "source": "ai_pass2",
+      "value": "full"
+     }
+    },
+    "fields": [
+     {
+      "ai_value": "6037991234567893",
+      "edited": false,
+      "findings": [],
+      "id": "ec36e29008ee8d848541b7871a690df9",
+      "name": "card_number",
+      "review_state": "unreviewed",
+      "source": "ai_pass2",
+      "status": "readable",
+      "value": "6037991234567893",
+      "version": 1
+     }
+    ],
+    "id": "9ebea5c2398bb03aee34dd7139832f92",
+    "image_id": "cf752d65b56c3ee40bbf8d63203b1f9f",
+    "kind": "card",
+    "manual_review": false,
+    "ordinal": 1,
+    "received_at": "2026-01-01T01:00:00Z",
+    "review_state": "unreviewed"
+   },
+   {
+    "classifications": {
+     "receipt_category": {
+      "ai_value": "card_to_card",
+      "source": "ai_pass2",
+      "value": "card_to_card"
+     }
+    },
+    "fields": [
+     {
+      "ai_value": "21125000",
+      "edited": false,
+      "findings": [],
+      "id": "b31129e640c8a04dda9da685c1e2c219",
+      "name": "amount",
+      "review_state": "unreviewed",
+      "source": "ai_pass2",
+      "status": "readable",
+      "value": "21125000",
+      "version": 1
+     }
+    ],
+    "id": "37ea1df7b8170fe655ec44d1d055bdbb",
+    "image_id": "cf752d65b56c3ee40bbf8d63203b1f9f",
+    "kind": "receipt",
+    "manual_review": false,
+    "ordinal": 0,
+    "received_at": "2026-01-01T01:00:00Z",
+    "review_state": "unreviewed"
+   }
+  ],
+  "next_cursor": null
+ },
+ "/records/{id}": {
+  "classifications": {
+   "receipt_category": {
+    "ai_value": "card_to_card",
+    "source": "ai_pass2",
+    "value": "card_to_card"
+   }
+  },
+  "fields": [
+   {
+    "ai_value": "21125000",
+    "edited": false,
+    "findings": [],
+    "id": "b31129e640c8a04dda9da685c1e2c219",
+    "name": "amount",
+    "review_state": "unreviewed",
+    "source": "ai_pass2",
+    "status": "readable",
+    "value": "21125000",
+    "version": 1
+   }
+  ],
+  "id": "37ea1df7b8170fe655ec44d1d055bdbb",
+  "image_id": "cf752d65b56c3ee40bbf8d63203b1f9f",
+  "kind": "receipt",
+  "manual_review": false,
+  "ordinal": 0,
+  "received_at": "2026-01-01T01:00:00Z",
+  "review_state": "unreviewed"
+ },
+ "/review-queue": {
+  "items": [
+   {
+    "categories": [
+     "card_to_card"
+    ],
+    "format": "JPEG",
+    "height": 10,
+    "id": "cf752d65b56c3ee40bbf8d63203b1f9f",
+    "job": {
+     "finished_at": "2026-01-01T01:00:00Z",
+     "id": "4262206f1e7ed33bf8fdd8a0215335e6",
+     "pass1": "ok",
+     "pass2": "ok",
+     "queued_at": "2026-01-01T01:00:00Z",
+     "reason": null,
+     "state": "done"
+    },
+    "quality": {
+     "issues": [],
+     "processing_status": "readable"
+    },
+    "received_at": "2026-01-01T01:00:00Z",
+    "review": {
+     "needs_review": false,
+     "state": "unreviewed"
+    },
+    "source": "photo",
+    "stored_bytes": 159,
+    "usage": {
+     "estimated_cost_usd": null,
+     "total_tokens": 0,
+     "usage_unknown": 0
+    },
+    "width": 10
+   }
+  ]
+ },
+ "/trash": {
+  "items": [
+   {
+    "categories": [
+     "card_to_card"
+    ],
+    "deleted_at": "2025-12-25T10:00:00Z",
+    "format": "JPEG",
+    "height": 10,
+    "id": "cf752d65b56c3ee40bbf8d63203b1f9f",
+    "job": {
+     "finished_at": "2026-01-01T01:00:00Z",
+     "id": "4262206f1e7ed33bf8fdd8a0215335e6",
+     "pass1": "ok",
+     "pass2": "ok",
+     "queued_at": "2026-01-01T01:00:00Z",
+     "reason": null,
+     "state": "done"
+    },
+    "purge_after": "2026-01-24T10:00:00Z",
+    "quality": {
+     "issues": [],
+     "processing_status": "readable"
+    },
+    "received_at": "2026-01-01T01:00:00Z",
+    "review": {
+     "needs_review": false,
+     "state": "unreviewed"
+    },
+    "source": "photo",
+    "stored_bytes": 159,
+    "usage": {
+     "estimated_cost_usd": null,
+     "total_tokens": 0,
+     "usage_unknown": 0
+    },
+    "width": 10
+   }
+  ],
+  "next_cursor": null
+ },
+ "/usage": {
+  "cost_is_estimate": true,
+  "days": [
+   {
+    "day": "2025-12-30",
+    "estimated_cost_usd": 0.0004,
+    "input_tokens": 900,
+    "output_tokens": 300,
+    "pass": "pass1",
+    "requests": 2,
+    "total_tokens": 1200,
+    "usage_unknown": 0
+   },
+   {
+    "day": "2025-12-31",
+    "estimated_cost_usd": 0.0007,
+    "input_tokens": 1400,
+    "output_tokens": 600,
+    "pass": "pass2",
+    "requests": 1,
+    "total_tokens": 2000,
+    "usage_unknown": 0
+   }
+  ],
+  "from": "2025-12-03T00:00:00Z",
+  "to": "2026-01-01T01:00:01Z",
+  "totals": {
+   "estimated_cost_usd": 0.0011,
+   "input_tokens": 2300,
+   "output_tokens": 900,
+   "requests": 3,
+   "total_tokens": 3200,
+   "usage_unknown": 0
+  }
+ }
+}

@@ -11,3 +11,7 @@
 # Repository checks (they read .gitignore, .env.example, docs/, compose.yaml)
 # run on the host only; these files are intentionally not in the image.
 tests/test_repo_hygiene.py
+# The Mini App browser tests (P13) need Chromium, which the image does not ship; they run
+# on the host (make check), like the repository checks.
+tests/test_webapp_ui.py
+tests/test_webapp_e2e.py

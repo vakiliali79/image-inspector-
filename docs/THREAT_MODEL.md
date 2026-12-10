@@ -216,3 +216,25 @@ Residual risks (P11):
 Residual risks:
 - After download, the file is outside the application's control. The dialog, `README_FA.txt` and the help say so.
 - The token sits in a URL, so a proxy that logs URLs would record it. Mitigations: single use, a 10-minute life, and no reverse proxy before P15. Configuring the P15 proxy not to log query paths is an owner step.
+
+## 12. The Mini App frontend (P13)
+
+| Threat | Mitigation | Test |
+|---|---|---|
+| Script injection through stored values (extracted text, edited values, file-derived strings) | Every value is set with `textContent`; there is no `innerHTML`, `insertAdjacentHTML`, `eval`, `new Function` or string timer in the code. The CSP allows only same-origin scripts and no inline script or style. | `test_webapp_ui.py::test_stored_values_are_text_not_markup`, `test_csp_blocks_inline_script`; `test_webapp_static.py::test_no_unsafe_dom_or_storage_api`, `test_html_has_no_inline_script_or_style`, `test_shell_csp_is_strict` |
+| Session token theft from storage or URLs | The token lives in a module variable only: no `localStorage`, `sessionStorage`, IndexedDB, cookie or URL. Requests use `credentials: 'omit'` and `no-referrer`. The launch data stays in memory. | `test_no_token_in_storage_url_or_cookies`, the end-to-end test's storage check, `test_no_unsafe_dom_or_storage_api` |
+| Data sent to third parties | No external runtime request: no CDN, analytics, web font service or Telegram script. CSP `connect-src`, `img-src`, `font-src` are `'self'` (images also `blob:`). | `test_only_same_origin_requests`, `test_no_external_urls`, `test_telegram_script_is_not_vendored_or_loaded` |
+| Shoulder-surfing and screenshots of identifiers | Card, account and sheba numbers are masked by default (last 4 digits), in fields and in free text (digit runs of 10 or more); showing them needs a tap. | `test_identifiers_masked_by_default`, `test_extracted_text_masked_by_default`, end-to-end test |
+| Clickjacking | `frame-ancestors` only Telegram's web origins. | `test_webapi.py::test_shell_is_served_with_its_own_csp` |
+| Path traversal or file disclosure through the static route | Files are an in-memory allow-list keyed by exact relative path; nothing is read from disk per request. | `test_shell_serves_only_listed_files` |
+| Forged events from other frames | The bridge accepts `postMessage` events only from `https://web.telegram.org`, parses JSON and uses the data only for colours, insets and button IDs. | code review (`js/tg.js`); behaviour in real clients is part of the owner's manual acceptance |
+| Accidental destructive actions | Delete, purge, empty trash, delete-all, cancel and export of originals need a confirmation (Telegram's native popup, else an accessible dialog). Delete-all needs a checkbox and two confirmations. | `test_delete_all_needs_two_confirmations`, `test_export_requires_acknowledgement_and_confirms_originals`, `test_dialog_fallback_is_accessible` |
+| Provider name shown to users | The UI says «پردازشگر تصویر». | `test_no_provider_name` (every file), `test_provider_name_not_rendered` |
+
+Residual risks:
+- A compromised Telegram client or web origin can still read what it displays; the app
+  cannot protect against its own host.
+- After «نمایش», a full number is on screen until hidden or the screen changes.
+- The bridge is tested against the documented protocol, not inside real Telegram clients;
+  that is the owner's manual acceptance.
+

@@ -23,6 +23,12 @@ from each distribution's metadata; all are on or compatible with the NFR-LIC-02 
 (MIT-0 is MIT without the attribution condition; PSF-2.0 as below). The `cryptography`
 wheel bundles a statically linked OpenSSL 3 (Apache-2.0). No GPL/AGPL component.
 
+**Phase 13 (2026-12-10):** `playwright` added as a development tool (browser tests of the
+Mini App) with `greenlet` and `pyee`; licences read from each distribution's metadata. The
+Mini App frontend ships one third-party file, the Vazirmatn font subset (SIL OFL 1.1), and
+deliberately does not ship Telegram's Mini App script (no licence statement): see
+`docs/THIRD_PARTY.md`.
+
 ## Runtime dependencies (shipped in the Docker runtime image)
 
 | Package | Version | Licence | Required by |
@@ -135,6 +141,9 @@ compiled into the wheel was **not verified** beyond reading that file.
 | pluggy | 1.7.0 | MIT | pytest |
 | pygments | 2.21.0 | BSD-2-Clause | pytest |
 | sortedcontainers | 2.4.0 | Apache-2.0 | hypothesis |
+| playwright | 1.63.0 | Apache-2.0 | Mini App browser tests (Phase 13); drives the preinstalled Chromium |
+| greenlet | 3.5.6 | MIT AND PSF-2.0 | playwright |
+| pyee | 13.0.1 | MIT | playwright |
 
 MPL-2.0 (hypothesis, pathspec) is a file-level copyleft licence. Both packages are
 development tools only: they are used unmodified, are not distributed in the runtime image,

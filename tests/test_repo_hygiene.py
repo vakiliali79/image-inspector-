@@ -7,6 +7,7 @@ import pytest
 
 from image_inspector.config import load_settings
 from image_inspector.errors import ConfigError
+from tests.test_webapp_static import FONT_SHA256
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -20,6 +21,9 @@ FORBIDDEN_SOURCE_CHARS = {
 
 def _source_files() -> list[Path]:
     files = [*ROOT.glob("image_inspector/**/*.py"), *ROOT.glob("tests/**/*.py")]
+    # The Mini App (P13): escapes (\\u200c in JS, &#x200c; in HTML), never literal characters.
+    web = ROOT.glob("image_inspector/webapp/**/*")
+    files += [p for p in web if p.suffix in (".js", ".css", ".html")]
     files += [
         ROOT / name
         for name in (
@@ -156,3 +160,10 @@ def test_deepseek_key_is_never_committed() -> None:
     env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
     assert re.search(r"^DEEPSEEK_API_KEY=$", env_example, re.MULTILINE)
     assert "sk-" not in env_example
+
+
+def test_bundled_font_is_documented() -> None:
+    """The Mini App font (P13) is listed with its hash, source and licence."""
+    text = (ROOT / "docs" / "THIRD_PARTY.md").read_text(encoding="utf-8")
+    assert FONT_SHA256 in text
+    assert "SIL Open Font License 1.1" in text

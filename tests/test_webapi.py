@@ -22,6 +22,7 @@ from image_inspector.logging_setup import safe_record
 from image_inspector.storage.db import DB_FILENAME, Database
 from image_inspector.storage.vault import content_aad
 from image_inspector.webapi import app as app_module
+from image_inspector.webapi import static as static_module
 from image_inspector.webapi.auth import (
     SESSION_ABSOLUTE,
     SESSION_IDLE,
@@ -230,12 +231,16 @@ async def test_every_private_route_needs_a_session(api: Api) -> None:
 async def test_route_allow_list(api: Api) -> None:
     app = api.client.app
     assert app is not None
+    routes = [r for r in app.router.routes() if r.resource is not None and r.method != "HEAD"]
     actual = {
         (r.method, r.resource.canonical.removeprefix("/api/v1"))
-        for r in app.router.routes()
-        if r.resource is not None and r.method != "HEAD"
+        for r in routes
+        if r.name not in app_module.STATIC_ROUTE_NAMES
     }
     assert actual == {(m, p) for m, p, _ in app_module.ROUTES}
+    static = {(r.method, r.resource.canonical) for r in routes
+              if r.name in app_module.STATIC_ROUTE_NAMES}  # fmt: skip
+    assert static == {("GET", "/app"), ("GET", "/app/"), ("GET", "/app/{path}")}
     for _, path, name in app_module.ROUTES:
         text = (path + name).lower()
         for word in FORBIDDEN_ROUTE_WORDS:
@@ -339,6 +344,50 @@ async def test_security_headers_and_csp(api: Api) -> None:
         assert "Set-Cookie" not in h
 
 
+# ------------------------------------------------------------------ Mini App shell (P13)
+
+
+async def test_shell_is_served_with_its_own_csp(api: Api) -> None:
+    resp = await api.client.get("/app", allow_redirects=False)
+    assert resp.status == 302
+    assert resp.headers["Location"] == "/app/"
+    resp = await api.client.get("/app/")
+    assert resp.status == 200
+    assert resp.headers["Content-Type"] == "text/html; charset=utf-8"
+    assert resp.headers["Content-Security-Policy"] == static_module.SHELL_CSP
+    assert resp.headers["Cache-Control"] == "no-cache"
+    assert resp.headers["X-Content-Type-Options"] == "nosniff"
+    assert resp.headers["Referrer-Policy"] == "no-referrer"
+    assert "Set-Cookie" not in resp.headers
+    assert '<html lang="fa" dir="rtl"' in await resp.text()
+    etag = resp.headers["ETag"]
+    again = await api.client.get("/app/", headers={"If-None-Match": etag})
+    assert again.status == 304
+    assert await again.read() == b""
+    for path, kind in (("js/main.js", "text/javascript; charset=utf-8"),
+                       ("css/app.css", "text/css; charset=utf-8"),
+                       ("fonts/vazirmatn-subset.woff2", "font/woff2")):  # fmt: skip
+        resp = await api.client.get("/app/" + path)
+        assert resp.status == 200, path
+        assert resp.headers["Content-Type"] == kind
+        assert await resp.read() == (static_module.ROOT / path).read_bytes()
+
+
+async def test_shell_serves_only_listed_files(api: Api) -> None:
+    for path in ("/app/nope.js", "/app/../pyproject.toml", "/app/%2e%2e/pyproject.toml",
+                 "/app/js/../../webapi/app.py", "/app/fonts/", "/app/js",
+                 "/app/..%2f..%2fpyproject.toml", "/app/js/main.js.map",
+                 "/app/index.html/", "/app//etc/passwd"):  # fmt: skip
+        resp = await api.client.get(path)
+        assert resp.status == 404, path
+        assert await resp.json() == {"error": "not_found"}
+    resp = await api.client.post("/app/", json={})
+    assert resp.status == 405
+    # Public: no session needed, and a bad one is not an error.
+    resp = await api.client.get("/app/js/api.js", headers={"Authorization": "Bearer nope"})
+    assert resp.status == 200
+
+
 async def test_image_routes_stream_derivatives_only(api: Api) -> None:
     resp = await api.get(f"/images/{api.a.image}/thumb")
     assert resp.status == 200
@@ -403,6 +452,24 @@ class _Collect(logging.Handler):
 
     def emit(self, record: logging.LogRecord) -> None:
         self.records.append(record)
+
+
+async def test_shell_requests_are_logged_without_paths(api: Api) -> None:
+    collect = _Collect()
+    root = logging.getLogger()
+    root.addHandler(collect)
+    old_level = root.level
+    root.setLevel(logging.DEBUG)
+    try:
+        await api.client.get("/app/js/screens/history.js")
+        await api.client.get("/app/secret-name.js")
+    finally:
+        root.removeHandler(collect)
+        root.setLevel(old_level)
+    dumped = json.dumps([safe_record(r) for r in collect.records], default=str)
+    assert "webapp_file" in dumped
+    assert "history.js" not in dumped
+    assert "secret-name" not in dumped
 
 
 async def test_logs_carry_no_content(api: Api) -> None:

@@ -61,13 +61,16 @@ from image_inspector.webapi import queries
 from image_inspector.webapi.auth import AuthError, SessionStore, validate_init_data
 from image_inspector.webapi.help_fa import HELP
 from image_inspector.webapi.ratelimit import RateLimiter
+from image_inspector.webapi.static import PREFIX as APP_PREFIX
+from image_inspector.webapi.static import TELEGRAM_FRAME_ANCESTORS, StaticFile
+from image_inspector.webapi.static import load as load_static
+from image_inspector.webapi.static import respond as static_response
 
 logger = logging.getLogger(__name__)
 
 API: Final[str] = "/api/v1"
 MAX_BODY_BYTES: Final[int] = 64 * 1024
 MAX_BATCH: Final[int] = 100
-TELEGRAM_FRAME_ANCESTORS: Final[str] = "https://web.telegram.org https://*.telegram.org"
 CSP: Final[str] = (
     "default-src 'none'; frame-ancestors " + TELEGRAM_FRAME_ANCESTORS + "; base-uri 'none';"
     " form-action 'none'"
@@ -131,12 +134,19 @@ ROUTES: Final[tuple[tuple[str, str, str], ...]] = (
 # export_download is authenticated by its single-use token alone (Plan §22.2): a download
 # started by Telegram's client cannot carry the session header.
 PUBLIC_ROUTES: Final[frozenset[str]] = frozenset({"health", "session_start", "export_download"})
+# The Mini App shell (P13): outside /api/v1, public (static files only, no data).
+STATIC_ROUTES: Final[tuple[tuple[str, str, str], ...]] = (
+    ("GET", APP_PREFIX, "webapp_root"),
+    ("GET", APP_PREFIX + "/", "webapp_index"),
+    ("GET", APP_PREFIX + "/{path:.+}", "webapp_file"),
+)
+STATIC_ROUTE_NAMES: Final[frozenset[str]] = frozenset(n for _, _, n in STATIC_ROUTES)
 ROUTE_NAMES: Final[frozenset[str]] = frozenset(name for _, _, name in ROUTES)
 SUBJECTS: Final[dict[str, str]] = {"images": "image", "records": "record", "fields": "field"}
 
 declare_event(
     "api_request",
-    route=EnumField(ROUTE_NAMES | {"unknown"}),
+    route=EnumField(ROUTE_NAMES | STATIC_ROUTE_NAMES | {"unknown"}),
     method=EnumField({"GET", "POST", "PATCH", "DELETE", "PUT", "HEAD", "OPTIONS", "OTHER"}),
     status=IntField(100, 599),
     duration_ms=IntField(0, 3_600_000),
@@ -176,6 +186,7 @@ class ApiContext:
 
 
 CTX: Final[web.AppKey[ApiContext]] = web.AppKey("ctx", ApiContext)
+STATIC: Final[web.AppKey[dict[str, StaticFile]]] = web.AppKey("static", dict[str, StaticFile])
 USER_KEY: Final[web.RequestKey[str]] = web.RequestKey("user_key", str)
 TOKEN: Final[web.RequestKey[str]] = web.RequestKey("token", str)
 
@@ -197,7 +208,7 @@ def _json(data: object, status: int = 200) -> web.Response:
 
 def _route_name(request: web.Request) -> str:
     name = request.match_info.route.name
-    return name if name in ROUTE_NAMES else "unknown"
+    return name if name in ROUTE_NAMES or name in STATIC_ROUTE_NAMES else "unknown"
 
 
 def _client_ip(request: web.Request, ctx: ApiContext) -> str:
@@ -294,7 +305,7 @@ async def auth_middleware(request: web.Request, handler: Handler) -> web.StreamR
         log_event(logger, logging.WARNING, "api_rate_limited", scope="ip")
         raise ApiError(429, "rate_limited", retry_after=wait)
     name = _route_name(request)
-    if name in PUBLIC_ROUTES or name == "unknown":
+    if name in PUBLIC_ROUTES or name in STATIC_ROUTE_NAMES or name == "unknown":
         return await handler(request)
     header = request.headers.get("Authorization", "")
     token = header[7:].strip() if header[:7].lower() == "bearer " else ""
@@ -913,6 +924,26 @@ async def _background(app: web.Application) -> Any:
     await app[CTX].exports.stop()
 
 
+async def webapp_root(request: web.Request) -> web.Response:
+    return web.Response(status=302, headers={"Location": APP_PREFIX + "/"})
+
+
+async def webapp_index(request: web.Request) -> web.Response:
+    return static_response(request, request.app[STATIC]["index.html"])
+
+
+async def webapp_file(request: web.Request) -> web.Response:
+    item = request.app[STATIC].get(request.match_info["path"])
+    if item is None:
+        raise ApiError(404, "not_found")
+    return static_response(request, item)
+
+
+_STATIC_HANDLERS: Final[dict[str, Callable[[web.Request], Awaitable[web.Response]]]] = {
+    "webapp_root": webapp_root, "webapp_index": webapp_index, "webapp_file": webapp_file,
+}  # fmt: skip
+
+
 def create_app(ctx: ApiContext, *, background: bool = True) -> web.Application:
     app = web.Application(
         client_max_size=MAX_BODY_BYTES,
@@ -921,6 +952,9 @@ def create_app(ctx: ApiContext, *, background: bool = True) -> web.Application:
     app[CTX] = ctx
     for method, path, name in ROUTES:
         app.router.add_route(method, API + path, _HANDLERS[name], name=name)
+    app[STATIC] = load_static()
+    for method, path, name in STATIC_ROUTES:
+        app.router.add_route(method, path, _STATIC_HANDLERS[name], name=name)
     if background:
         app.cleanup_ctx.append(_background)
     return app

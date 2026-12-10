@@ -130,3 +130,47 @@ New error codes:
 - `409`: `conflict` (another export is open, the export is not ready, or a link was already issued).
 
 A foreign or unknown ID anywhere in the request gives `404 not_found`, and nothing is exported.
+
+## 12. P13 additions: the Mini App shell and data for its screens
+
+### 12.1 Static files (outside `/api/v1`)
+
+| Method and path | Answer |
+|---|---|
+| `GET /app` | `302` to `/app/`. |
+| `GET /app/` | The Mini App page (`index.html`). |
+| `GET /app/{path}` | One of the files under `image_inspector/webapp/` with an allow-listed extension (`.html`, `.css`, `.js`, `.woff2`, `.txt`), by its exact relative path. Anything else is `404 {"error": "not_found"}`. |
+
+- The files are read into memory once at start-up (`webapi/static.py`). The request path is
+  only a key into that map: it is never joined to a filesystem path, so `..`, encoded
+  separators and directory paths are 404.
+- Public routes: static files carry no data. They still pass the per-IP rate limit and the
+  content-free request log (route name `webapp_root`, `webapp_index` or `webapp_file`;
+  never the path).
+- Headers: the shell's own CSP (below), `Cache-Control: no-cache` with an `ETag`
+  (`If-None-Match` gives `304`), and the common `nosniff`, `no-referrer`, CORP, COOP and
+  `Permissions-Policy` headers.
+- Shell CSP: `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:;
+  font-src 'self'; connect-src 'self'; frame-ancestors https://web.telegram.org
+  https://*.telegram.org; base-uri 'none'; form-action 'none'`. `blob:` images are the
+  thumbnails and prepared copies that the app fetches with its session header and shows
+  through object URLs.
+- The Mini App's URL for the bot's menu button is `https://<host>/app/` once public hosting
+  exists (P15, owner action). Nothing is hosted now.
+
+### 12.2 Fields added for the screens
+
+- `GET /images` and `GET /images/{id}`: each image has `quality`
+  (`processing_status` and `issues` of the latest assessment, or `null`) and `usage`
+  (`total_tokens`, `estimated_cost_usd`, `usage_unknown` over the image's processor
+  calls).
+- `GET /trash`: items also have `deleted_at` and `purge_after`.
+- `GET /images/{id}`: `section2` adds `corrections`, `uncertain` and
+  `suspicious_numbers` (the decrypted pass-2 lists). `quality` keeps `issues`.
+- `GET /dashboard`: adds `quality` (quality assessments per `processing_status`, for active
+  images received in the range; an image processed again counts once per assessed job)
+  and `average_seconds` (mean start-to-finish time of successful jobs in the range, or
+  `null`).
+- `GET /help`: more sections (how to use the bot, formats and limits, readability tips,
+  the two passes, privacy, financial limitations).
+

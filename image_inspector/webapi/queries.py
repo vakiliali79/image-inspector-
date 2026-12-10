@@ -204,6 +204,37 @@ def _review_state(conn: sqlite3.Connection, user_key: str, image_id: str) -> Jso
     return {"state": state, "needs_review": bool(needs) and state != "reviewed"}
 
 
+def _image_quality(conn: sqlite3.Connection, user_key: str, image_id: str) -> Json | None:
+    """Quality of the newest assessed job: processing status and issue chips."""
+    row = conn.execute(
+        "SELECT q.job_id, q.processing_status FROM quality_assessments q JOIN processing_jobs j"
+        " ON j.id = q.job_id AND j.user_key = q.user_key WHERE j.image_id = ? AND q.user_key = ?"
+        " ORDER BY j.queued_at DESC LIMIT 1",
+        (image_id, user_key),
+    ).fetchone()
+    if row is None:
+        return None
+    issues = conn.execute(
+        "SELECT issue FROM quality_issues WHERE job_id = ? AND user_key = ? ORDER BY issue",
+        (row[0], user_key),
+    ).fetchall()
+    return {"processing_status": row[1], "issues": [str(i[0]) for i in issues]}
+
+
+def _image_usage(conn: sqlite3.Connection, user_key: str, image_id: str) -> Json:
+    row = conn.execute(
+        "SELECT COALESCE(SUM(u.total_tokens), 0), SUM(u.estimated_cost_micro),"
+        " SUM(u.usage_available = 0) FROM token_usage u JOIN processing_jobs j"
+        " ON j.id = u.job_id AND j.user_key = u.user_key WHERE j.image_id = ? AND u.user_key = ?",
+        (image_id, user_key),
+    ).fetchone()
+    return {
+        "total_tokens": int(row[0]),
+        "estimated_cost_usd": None if row[1] is None else row[1] / 1_000_000,
+        "usage_unknown": int(row[2] or 0),
+    }
+
+
 def image_summary(conn: sqlite3.Connection, user_key: str, row: Any) -> Json:
     image_id = str(row[0])
     return {
@@ -217,6 +248,8 @@ def image_summary(conn: sqlite3.Connection, user_key: str, row: Any) -> Json:
         "job": _latest_job(conn, user_key, image_id),
         "categories": _image_categories(conn, user_key, image_id),
         "review": _review_state(conn, user_key, image_id),
+        "quality": _image_quality(conn, user_key, image_id),
+        "usage": _image_usage(conn, user_key, image_id),
     }
 
 
@@ -286,6 +319,13 @@ def list_images(
     args.append(limit + 1)
     rows = conn.execute("".join(sql), args).fetchall()
     items = [image_summary(conn, user_key, r) for r in rows[:limit]]
+    if deleted:
+        for item in items:
+            when = conn.execute(
+                "SELECT deleted_at, purge_after FROM images WHERE id = ? AND user_key = ?",
+                (item["id"], user_key),
+            ).fetchone()
+            item["deleted_at"], item["purge_after"] = _iso(when[0]), _iso(when[1])
     nxt = encode_cursor(float(rows[limit - 1][1]), str(rows[limit - 1][0])) if len(
         rows) > limit else None  # fmt: skip
     return {"items": items, "next_cursor": nxt}
@@ -349,15 +389,27 @@ def image_detail(vault: Vault, user_key: str, image_id: str) -> Json:
                                     text_row[1]),
         }  # fmt: skip
         corr = conn.execute(
-            "SELECT corrected_text, status FROM correction_results WHERE job_id = ?"
-            " AND user_key = ?",
+            "SELECT corrected_text, status, corrections_json, uncertain_json, suspicious_json"
+            " FROM correction_results WHERE job_id = ? AND user_key = ?",
             (job_id, user_key),
         ).fetchone()
         if corr is not None:
+
+            def listed(column: str, sealed: object) -> list[Any]:
+                text = reader.open(image_id, "correction_results", column, job_id, sealed)
+                try:
+                    value = json.loads(text) if text else []
+                except ValueError:
+                    raise StorageError("value damaged") from None
+                return value if isinstance(value, list) else []
+
             out["section2"] = {
                 "status": corr[1],
                 "corrected_text": reader.open(image_id, "correction_results",
                                               "corrected_text", job_id, corr[0]),
+                "corrections": listed("corrections_json", corr[2]),
+                "uncertain": listed("uncertain_json", corr[3]),
+                "suspicious_numbers": listed("suspicious_json", corr[4]),
             }  # fmt: skip
     quality = conn.execute(
         "SELECT q.processing_status, q.technical_reason FROM quality_assessments q"
@@ -365,8 +417,10 @@ def image_detail(vault: Vault, user_key: str, image_id: str) -> Json:
         " WHERE j.image_id = ? AND q.user_key = ? ORDER BY j.queued_at DESC LIMIT 1",
         (image_id, user_key),
     ).fetchone()
+    issues = (out["quality"] or {}).get("issues", [])
     out["quality"] = None if quality is None else {
-        "processing_status": quality[0], "technical_reason": quality[1]}  # fmt: skip
+        "processing_status": quality[0], "technical_reason": quality[1], "issues": issues,
+    }  # fmt: skip
     record_ids = [
         str(r[0])
         for r in conn.execute(
@@ -667,6 +721,22 @@ def dashboard(vault: Vault, user_key: str, frm: float, to: float) -> Json:
         ).fetchall()
     )
     jobs = list_jobs(conn, user_key, None)
+    quality = dict(
+        conn.execute(
+            "SELECT q.processing_status, COUNT(*) FROM quality_assessments q JOIN processing_jobs j"
+            " ON j.id = q.job_id AND j.user_key = q.user_key JOIN images i ON i.id = j.image_id"
+            " AND i.user_key = j.user_key WHERE q.user_key = ? AND i.deleted_at IS NULL"
+            " AND i.received_at >= ? AND i.received_at < ? GROUP BY q.processing_status",
+            (user_key, frm, to),
+        ).fetchall()
+    )
+    duration = conn.execute(
+        "SELECT AVG(j.finished_at - j.started_at) FROM processing_jobs j JOIN images i"
+        " ON i.id = j.image_id AND i.user_key = j.user_key WHERE j.user_key = ?"
+        " AND j.status = 'ok' AND j.started_at IS NOT NULL AND j.finished_at IS NOT NULL"
+        " AND i.received_at >= ? AND i.received_at < ?",
+        (user_key, frm, to),
+    ).fetchone()[0]
     return {
         "from": _iso(frm),
         "to": _iso(to),
@@ -676,4 +746,6 @@ def dashboard(vault: Vault, user_key: str, frm: float, to: float) -> Json:
         "needs_review": ReviewService(vault).needs_review_count(user_key),
         "jobs": {s: sum(1 for j in jobs if j["state"] == s) for s in sorted(JOB_STATES)},
         "usage": usage(conn, user_key, frm, to)["totals"],
+        "quality": quality,
+        "average_seconds": None if duration is None else round(float(duration), 1),
     }

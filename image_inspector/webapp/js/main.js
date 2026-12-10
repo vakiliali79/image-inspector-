@@ -1,0 +1,192 @@
+// Mini App shell (P13): theme, safe areas, session start, tab bar and screen stack.
+
+import { ApiError, api, ensureSession, setInitData } from './api.js';
+import { tg } from './tg.js';
+import { failure, h, icon, loading } from './ui.js';
+import * as dashboard from './screens/dashboard.js';
+import * as history from './screens/history.js';
+import * as image from './screens/image.js';
+import * as records from './screens/records.js';
+import * as record from './screens/record.js';
+import * as review from './screens/review.js';
+import * as more from './screens/more.js';
+import * as queue from './screens/queue.js';
+import * as usage from './screens/usage.js';
+import * as exportCenter from './screens/export.js';
+import * as settings from './screens/settings.js';
+import * as trash from './screens/trash.js';
+import * as help from './screens/help.js';
+import * as deleteAll from './screens/deleteall.js';
+
+/** @typedef {{render: (el: HTMLElement, params: any, nav: Nav) => void|(() => void), title: string}} Screen */
+/** @typedef {{go: (name: string, params?: any) => void, back: () => void, tab: (name: string) => void, setBadge: (n: number) => void, signedOut: () => void}} Nav */
+
+/** @type {Record<string, Screen>} */
+const SCREENS = {
+  dashboard, history, image, records, record, review, more, queue, usage,
+  export: exportCenter, settings, trash, help, deleteall: deleteAll,
+};
+const TABS = [
+  ['dashboard', 'داشبورد', 'home'],
+  ['history', 'تاریخچه', 'history'],
+  ['records', 'سوابق مالی', 'records'],
+  ['review', 'بازبینی', 'review'],
+  ['more', 'بیشتر', 'more'],
+];
+
+/** @type {Array<{name: string, params: any, scroll: number}>} */
+let stack = [];
+/** @type {void|(() => void)} */
+let cleanup;
+
+// ------------------------------------------------------------------ appearance
+
+/** @param {string} hex */
+function luminance(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex || '');
+  if (!m) return null;
+  const n = parseInt(m[1], 16);
+  const ch = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((c) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+}
+
+/** @param {Record<string, string>} theme */
+function applyTheme(theme) {
+  const bg = luminance(theme.bg_color || '');
+  const dark = bg === null ? matchMedia('(prefers-color-scheme: dark)').matches : bg < 0.3;
+  const root = document.documentElement;
+  root.dataset.theme = dark ? 'dark' : 'light';
+  // Only the accent follows Telegram; the glass palette is ours (contrast checked).
+  if (/^#[0-9a-f]{6}$/i.test(theme.button_color || '')) root.style.setProperty('--tg-accent', theme.button_color);
+  tg.setHeaderColor(dark ? '#0b1020' : '#eef2fb');
+}
+
+/** @param {any} inset @param {string} prefix */
+function applyInsets(inset, prefix) {
+  if (!inset) return;
+  for (const side of ['top', 'bottom', 'left', 'right']) {
+    const v = Number(inset[side]);
+    if (Number.isFinite(v)) document.documentElement.style.setProperty(`--${prefix}-${side}`, `${v}px`);
+  }
+}
+
+function lowPower() {
+  const nav = /** @type {any} */ (navigator);
+  const weak = (nav.hardwareConcurrency && nav.hardwareConcurrency <= 4) || (nav.deviceMemory && nav.deviceMemory <= 2);
+  const blur = CSS.supports('backdrop-filter', 'blur(1px)') || CSS.supports('-webkit-backdrop-filter', 'blur(1px)');
+  if (!blur || weak || matchMedia('(prefers-reduced-transparency: reduce)').matches) {
+    document.documentElement.classList.add('no-blur');
+  }
+}
+
+// ------------------------------------------------------------------ navigation
+
+const view = () => /** @type {HTMLElement} */ (document.getElementById('view'));
+
+function draw() {
+  if (typeof cleanup === 'function') cleanup();
+  cleanup = undefined;
+  const top = stack[stack.length - 1];
+  const screen = SCREENS[top.name];
+  const el = view();
+  el.replaceChildren();
+  el.dataset.screen = top.name;
+  document.title = screen.title;
+  const heading = h('h1', { class: 'title', tabindex: '-1', text: screen.title });
+  const body = h('div', { class: 'screen-body' });
+  const bar = h('header', { class: 'topbar' },
+    stack.length > 1 && !tg.inTelegram
+      ? h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'بازگشت', onclick: nav.back }, icon('back'))
+      : null,
+    heading);
+  el.append(bar, body);
+  cleanup = screen.render(body, top.params || {}, nav);
+  tg.backButton(stack.length > 1);
+  for (const b of document.querySelectorAll('#tabs button')) {
+    const on = /** @type {HTMLElement} */ (b).dataset.tab === stack[0].name;
+    b.setAttribute('aria-current', on ? 'page' : 'false');
+  }
+  scrollTo(0, top.scroll || 0);
+  heading.focus({ preventScroll: true });
+}
+
+/** @type {Nav} */
+const nav = {
+  go(name, params) {
+    if (!SCREENS[name]) return;
+    stack[stack.length - 1].scroll = scrollY;
+    stack.push({ name, params, scroll: 0 });
+    tg.haptic('light');
+    draw();
+  },
+  back() {
+    if (stack.length <= 1) return;
+    stack.pop();
+    draw();
+  },
+  tab(name) {
+    stack = [{ name, params: {}, scroll: 0 }];
+    draw();
+  },
+  setBadge(n) {
+    const badge = document.getElementById('review-badge');
+    if (!badge) return;
+    badge.textContent = n > 99 ? '99+' : String(n);
+    badge.hidden = !n;
+    badge.setAttribute('aria-label', `${n} مورد برای بازبینی`);
+  },
+  signedOut() {
+    stack = [];
+    document.getElementById('tabs')?.setAttribute('hidden', '');
+    view().replaceChildren(h('div', { class: 'state glass', 'data-state': 'signed-out' },
+      icon('shield'), h('p', { text: 'همهٔ داده\u200cهای شما حذف شد یا در حال حذف است. برای ادامه، برنامه را از داخل تلگرام دوباره باز کنید.' })));
+  },
+};
+
+function tabBar() {
+  const bar = h('nav', { id: 'tabs', class: 'tabs glass', 'aria-label': 'بخش\u200cهای اصلی' });
+  for (const [name, label, ic] of TABS) {
+    bar.append(h('button', { type: 'button', 'data-tab': name, onclick: () => { tg.haptic('selection'); nav.tab(name); } },
+      icon(ic), h('span', { text: label }),
+      name === 'review' ? h('span', { id: 'review-badge', class: 'badge', hidden: true }) : null));
+  }
+  return bar;
+}
+
+// ------------------------------------------------------------------ boot
+
+function init() {
+  lowPower();
+  applyTheme(tg.theme);
+  tg.on('theme_changed', (d) => applyTheme((d && d.theme_params) || {}));
+  tg.on('safe_area_changed', (d) => applyInsets(d, 'tg-safe'));
+  tg.on('content_safe_area_changed', (d) => applyInsets(d, 'tg-content'));
+  tg.on('back_button_pressed', () => nav.back());
+  addEventListener('keydown', (e) => { if (e.key === 'Escape') nav.back(); });
+  const app = /** @type {HTMLElement} */ (document.getElementById('app'));
+  app.replaceChildren(h('main', { id: 'view', class: 'view' }), tabBar());
+  tg.ready();
+  setInitData(tg.initData);
+  boot();
+}
+
+/** Start (or, after a failure, retry) the session and show the dashboard. */
+async function boot() {
+  document.getElementById('tabs')?.setAttribute('hidden', '');
+  view().replaceChildren(loading());
+  try {
+    await ensureSession();
+  } catch (err) {
+    const retry = err instanceof ApiError && (err.status === 0 || err.status >= 500) ? boot : null;
+    view().replaceChildren(failure(err, retry));
+    return;
+  }
+  document.getElementById('tabs')?.removeAttribute('hidden');
+  nav.tab('dashboard');
+  api.get('/dashboard?range=30d').then((d) => nav.setBadge(d.needs_review || 0), () => {});
+}
+
+init();
