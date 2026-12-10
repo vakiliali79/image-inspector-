@@ -324,6 +324,7 @@ def quota_exceeded(quota_text: str) -> str:
 
 UNKNOWN: Final[str] = "نامشخص"
 PASS1_LABEL: Final[str] = "استخراج اولیه"
+PASS2_LABEL: Final[str] = "بازبینی و اصلاح"
 USAGE_NOTE: Final[str] = f"هزینه{Z}ها تخمینی است و ممکن است با صورت{Z}حساب واقعی متفاوت باشد."
 
 
@@ -335,13 +336,15 @@ def usage_line(
     output_tokens: int | None,
     total_tokens: int | None,
     cost_usd: str | None,
+    label: str = PASS1_LABEL,
 ) -> str:
     """One request (Plan §9.4); unknown values are «نامشخص», never 0."""
+    pass_label = label
 
     def n(value: int | None) -> str:
         return UNKNOWN if value is None else str(value)
 
-    label = PASS1_LABEL if attempts == 1 else f"{PASS1_LABEL} (تلاش {attempt})"
+    label = pass_label if attempts == 1 else f"{pass_label} (تلاش {attempt})"
     cost = UNKNOWN if cost_usd is None else f"{cost_usd} دلار"
     return (
         f"{label}: ورودی {n(input_tokens)}، خروجی {n(output_tokens)}، "

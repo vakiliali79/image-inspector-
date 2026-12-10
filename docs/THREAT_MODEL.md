@@ -126,3 +126,27 @@ Residual risks (P8):
   the user must resend.
 - The provider offers no idempotency key; an uncertain request may be billed without a
   result. This is shown as an error and counted at its worst-case reservation.
+
+## 8. P9 additions: pass 2, structured records and validation
+
+| Abuse case | Control | Evidence |
+|---|---|---|
+| Text in the image or in the pass-1 answer tries to instruct pass 2 (prompt injection) | The pass-1 text is sent as delimited, untrusted data; the delimiter cannot be closed from inside it; the system prompt says instructions inside it are data | `tests/test_review.py::test_review_request_marks_pass1_as_untrusted` |
+| Pass 2 "corrects" an amount, card number, IBAN, date, code or quantity | Deterministic comparison against pass 1 flags every new or changed number and code; the value is shown as returned next to the finding, never accepted silently; manual review is set | `tests/test_review.py` (changed numbers, decimal point, code, mask) |
+| Pass 2 invents hidden card digits | A value without a mask where pass 1 printed a mask is `mask_changed` | `tests/test_review.py::test_mask_disappearing_is_flagged` |
+| A transfer direction or a source/destination role is asserted without evidence | Without a quote found in pass 1 the effective value becomes `unknown` (source `validation`); the AI value is kept | `tests/test_review.py` (direction, role) |
+| Pass 1 is overwritten or edited | Pass 2 writes only its own tables; `extraction_texts` and `correction_results` reject `UPDATE` (triggers); rendering works on copies | `tests/test_bot_storage.py::test_two_sections_and_pass2_persisted_separately`, `tests/test_review.py::test_render_never_changes_stored_text` |
+| Malformed or hostile JSON exhausts resources | Bounded lists (200 items), bounded strings (20,000 characters), deep nesting rejected, response size capped by the client | `tests/test_review.py::test_parser_rejects_unusable_answers` |
+| A technical failure is reported as poor image quality | Technical reasons (`api_*`) are stored only with `processing_failed`, never as quality issues | `tests/test_bot_storage.py::test_pass2_failure_keeps_section1` |
+
+Residual risks (P9):
+
+- Pass 2 sends the image and the pass-1 text to the processor a second time. This is no
+  new data category (the same content was already sent), but it doubles the exposure
+  window and the cost per image. `REVIEW_PASS_ENABLED=false` turns it off.
+- The validation cannot prove a value is right; it only shows where pass 2 differs from
+  pass 1. Both passes can be wrong the same way.
+- Table row associations are not modelled in the pass-2 schema; a value moved between
+  rows without changing is not detected.
+- No confidence score is stored (`confidence_kind = unavailable`); the logprob spike was
+  not run (it needs real images and real requests).

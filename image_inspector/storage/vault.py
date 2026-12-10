@@ -374,9 +374,13 @@ class Vault:
         status: str,
         reason: str | None,
         stage: str | None = None,
+        pass2: str | None = None,
     ) -> None:
         """Close a job. ``stage`` defaults to ``completed`` for ``ok`` and ``failed``
-        otherwise; ``cancelled`` and ``interrupted`` are passed explicitly (Plan §19.1)."""
+        otherwise; ``cancelled`` and ``interrupted`` are passed explicitly (Plan §19.1).
+        ``pass2``: the pass-2 outcome (``ok``, ``failed``, ``unusable``, ``skipped``)."""
+        if pass2 is not None and pass2 not in ("ok", "failed", "unusable", "skipped"):
+            raise StorageError("invalid pass-2 state")
         final = stage or ("completed" if status == "ok" else "failed")
         if final not in FINAL_STAGES:
             raise StorageError("invalid job stage")
@@ -384,9 +388,10 @@ class Vault:
             conn.execute(
                 "UPDATE processing_jobs SET stage = ?, status = ?, technical_reason = ?,"
                 " finished_at = ?, pass1_state = CASE WHEN ? = 'ok' THEN 'ok'"
-                " WHEN pass1_state = 'sent' OR ? = 'failed' THEN 'failed' ELSE pass1_state END"
+                " WHEN pass1_state = 'sent' OR ? = 'failed' THEN 'failed' ELSE pass1_state END,"
+                " pass2_state = COALESCE(?, pass2_state)"
                 " WHERE id = ? AND user_key = ?",
-                (final, status, reason, self.clock.now(), status, final, job_id, user_key),
+                (final, status, reason, self.clock.now(), status, final, pass2, job_id, user_key),
             )  # fmt: skip
 
     def set_stage(self, user_key: str, job_id: str, stage: str) -> None:
@@ -399,10 +404,12 @@ class Vault:
                 "UPDATE processing_jobs SET stage = ?,"
                 " started_at = CASE WHEN ? = 'pass1'"
                 " THEN COALESCE(started_at, ?) ELSE started_at END,"
-                " pass1_state = CASE WHEN ? = 'pass1' THEN 'sent' ELSE pass1_state END"
+                " pass1_state = CASE WHEN ? = 'pass1' THEN 'sent'"
+                " WHEN ? = 'pass2' THEN 'ok' ELSE pass1_state END,"
+                " pass2_state = CASE WHEN ? = 'pass2' THEN 'sent' ELSE pass2_state END"
                 " WHERE id = ? AND user_key = ? AND stage NOT IN ('completed', 'failed',"
                 " 'cancelled', 'interrupted')",
-                (stage, stage, self.clock.now(), stage, job_id, user_key),
+                (stage, stage, self.clock.now(), stage, stage, stage, job_id, user_key),
             )
 
     def request_cancel(self, user_key: str, job_id: str) -> None:

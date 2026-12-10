@@ -44,17 +44,26 @@ def clean(text: str) -> str:
     return text.translate(_BIDI_CONTROLS)
 
 
-def render_lines(result: VisionResult, usage: list[str] | None = None) -> list[Line]:
+def section1_lines(result: VisionResult) -> list[Line]:
+    """Section 1: the pass-1 text. The stored text is byte-exact (Plan §3.3); trimming
+    and bidi removal here act on a copy, for display only."""
     lines = [Line(TITLE, "heading"), Line("")]
-    # The stored pass-1 text is byte-exact (Plan §3.3); trimming is presentation only.
     lines += [Line(clean(row).rstrip(), "raw") for row in result.text.strip().splitlines()]
     if result.truncated:
         lines += [Line(""), Line(TRUNCATED)]
+    return lines
+
+
+def _tail(usage: list[str] | None) -> list[Line]:
+    lines: list[Line] = []
     if usage:
         # Per-request usage block (Plan §9.4, Q4); our own fixed text, never model output.
         lines += [Line("")] + [Line(text) for text in usage]
-    lines += [Line(""), Line(DISCLAIMER)]
-    return lines
+    return [*lines, Line(""), Line(DISCLAIMER)]
+
+
+def render_lines(result: VisionResult, usage: list[str] | None = None) -> list[Line]:
+    return section1_lines(result) + _tail(usage)
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,16 +73,52 @@ class Rendered:
     txt_reason: Literal["none", "long", "requested"]
 
 
+def _cap(lines: list[Line], tail: list[Line]) -> tuple[list[str], bool]:
+    messages = split_messages(lines)
+    if len(messages) <= MAX_MESSAGES:
+        return messages, False
+    end = split_messages(tail)
+    return messages[: MAX_MESSAGES - len(end)] + end, True
+
+
 def render(result: VisionResult, *, attach_txt: bool, usage: list[str] | None = None) -> Rendered:
     """HTML messages (each within Telegram's limit) and an optional .txt attachment."""
     lines = render_lines(result, usage)
-    messages = split_messages(lines)
-    reason: Literal["none", "long", "requested"] = "requested" if attach_txt else "none"
-    if len(messages) > MAX_MESSAGES:
-        reason = "long"
-        tail = split_messages([Line(TOO_LONG), Line(""), Line(DISCLAIMER)])
-        messages = messages[: MAX_MESSAGES - len(tail)] + tail
+    messages, long = _cap(lines, [Line(TOO_LONG), Line(""), Line(DISCLAIMER)])
+    reason: Literal["none", "long", "requested"] = (
+        "long" if long else "requested" if attach_txt else "none"
+    )
     attachments: list[tuple[str, bytes]] = []
     if reason != "none":
         attachments = [(TXT_NAME, to_txt("گزارش تحلیل تصویر (تأییدنشده)", lines))]
+    return Rendered(messages, attachments, reason)
+
+
+def render_section1(result: VisionResult) -> list[str]:
+    """Section 1 sent at once when pass 2 follows (Q3): no usage and no disclaimer yet;
+    they come at the very end, after Section 2. Above the message cap the rest is in the
+    .txt file sent with Section 2."""
+    messages, _ = _cap(section1_lines(result), [Line(TOO_LONG)])
+    return messages
+
+
+def render_section2(
+    result: VisionResult,
+    section2: list[Line],
+    *,
+    attach_txt: bool,
+    usage: list[str] | None = None,
+) -> Rendered:
+    """Section 2 at the end, then the usage block and the disclaimer (Plan §3.3). The
+    .txt attachment, when sent, holds both sections clearly separated."""
+    lines = section2 + _tail(usage)
+    messages, long = _cap(lines, [Line(TOO_LONG), *_tail(usage)])
+    section1_long = len(split_messages(section1_lines(result))) > MAX_MESSAGES - 1
+    reason: Literal["none", "long", "requested"] = (
+        "long" if (long or section1_long) else "requested" if attach_txt else "none"
+    )
+    attachments: list[tuple[str, bytes]] = []
+    if reason != "none":
+        everything = [*section1_lines(result), Line(""), Line("— — —"), Line(""), *lines]
+        attachments = [(TXT_NAME, to_txt("گزارش تحلیل تصویر (تأییدنشده)", everything))]
     return Rendered(messages, attachments, reason)

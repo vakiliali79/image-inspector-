@@ -160,6 +160,9 @@ class Settings(BaseSettings):
     deepseek_model: str = "deepseek-flash"
     deepseek_timeout_seconds: int = Field(default=180, ge=10, le=600)
     deepseek_max_tokens: int = Field(default=4096, ge=512, le=16_384)
+    # Pass 2: contextual correction and structuring (P9; Plan §3.1).
+    review_pass_enabled: bool = True
+    review_max_tokens: int = Field(default=8192, ge=1024, le=32_768)
     # Prepared image sent to the API: longest side (DeepSeek allows 8192 px) and JPEG
     # quality. The original resolution is kept when it is within the limit.
     vision_max_side: int = Field(default=4096, ge=1024, le=8192)

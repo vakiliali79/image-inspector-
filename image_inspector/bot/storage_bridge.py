@@ -11,7 +11,11 @@ from dataclasses import dataclass
 from typing import Final
 
 from image_inspector import pricing
+from image_inspector.review import prompt as review_prompt
+from image_inspector.review.schema import ReviewOutput
+from image_inspector.review.validate import Validation
 from image_inspector.storage.db import AsyncDatabase
+from image_inspector.storage.records import RecordStore
 from image_inspector.storage.secure import SecureStorage, TickReport
 from image_inspector.storage.vault import ImageInfo, UsageAttempt
 from image_inspector.vision.client import AttemptUsage
@@ -19,6 +23,7 @@ from image_inspector.workers.protocol import MAX_THUMB_BYTES
 
 PASS_EXTRACTION: Final[str] = "extraction"  # noqa: S105 - a pass name, not a secret
 PROMPT_VERSION: Final[str] = "pass1-v1"
+PASS_CORRECTION: Final[str] = "correction"  # noqa: S105 - a pass name, not a secret
 
 
 @dataclass(frozen=True)
@@ -184,16 +189,54 @@ class StorageBridge:
         await self._db.run(self._storage.vault.record_extraction, user_key, job_id, raw_text)
 
     async def finish_job(
-        self, user_key: str, job_id: str, status: str, reason: str | None, stage: str | None = None
+        self,
+        user_key: str,
+        job_id: str,
+        status: str,
+        reason: str | None,
+        stage: str | None = None,
+        pass2: str | None = None,
     ) -> None:
         vault = self._storage.vault
         await self._db.run(
-            lambda: vault.finish_job(user_key, job_id, status=status, reason=reason, stage=stage)
+            lambda: vault.finish_job(
+                user_key, job_id, status=status, reason=reason, stage=stage, pass2=pass2
+            )
         )
 
+    # ------------------------------------------------------------------ pass 2 (P9)
+
+    async def store_review(
+        self, user_key: str, job_id: str, review: ReviewOutput, check: Validation
+    ) -> list[str]:
+        store = RecordStore(self._storage.vault)
+        return await self._db.run(
+            lambda: store.store_review(
+                user_key, job_id, review, check, prompt_version=review_prompt.PROMPT_VERSION
+            )
+        )
+
+    async def store_review_failure(
+        self, user_key: str, job_id: str, *, status: str, reason: str
+    ) -> None:
+        store = RecordStore(self._storage.vault)
+        await self._db.run(
+            lambda: store.store_review_failure(
+                user_key, job_id, status=status, reason=reason,
+                prompt_version=review_prompt.PROMPT_VERSION,
+            )
+        )  # fmt: skip
+
+    async def read_correction(self, user_key: str, job_id: str) -> tuple[str, str] | None:
+        store = RecordStore(self._storage.vault)
+        return await self._db.run(lambda: store.read_correction(user_key, job_id))
+
     def _price(
-        self, attempts: tuple[AttemptUsage, ...]
+        self, attempts: tuple[AttemptUsage, ...], pass_name: str = PASS_EXTRACTION
     ) -> tuple[list[PricedAttempt], list[UsageAttempt]]:
+        prompt_version = (
+            PROMPT_VERSION if pass_name == PASS_EXTRACTION else review_prompt.PROMPT_VERSION
+        )
         conn = self._storage.conn
         now = self._storage.clock.now()
         version = pricing.select(conn, self._model, now)
@@ -208,8 +251,8 @@ class StorageBridge:
             priced.append(PricedAttempt(a, cost))
             rows.append(
                 UsageAttempt(
-                    pass_name=PASS_EXTRACTION, attempt=a.attempt, model=self._model,
-                    prompt_version=PROMPT_VERSION, outcome=a.outcome, duration_ms=a.duration_ms,
+                    pass_name=pass_name, attempt=a.attempt, model=self._model,
+                    prompt_version=prompt_version, outcome=a.outcome, duration_ms=a.duration_ms,
                     input_tokens=a.prompt_tokens if a.usage_available else None,
                     output_tokens=a.completion_tokens if a.usage_available else None,
                     total_tokens=a.total_tokens if a.usage_available else None,
@@ -224,13 +267,17 @@ class StorageBridge:
         return priced, rows
 
     async def record_usage(
-        self, user_key: str, job_id: str | None, attempts: tuple[AttemptUsage, ...]
+        self,
+        user_key: str,
+        job_id: str | None,
+        attempts: tuple[AttemptUsage, ...],
+        pass_name: str = PASS_EXTRACTION,
     ) -> list[PricedAttempt]:
         """Price every attempt; store the rows when the job exists. Returns the priced
         attempts for the usage line and the aggregates."""
 
         def work() -> list[PricedAttempt]:
-            priced, rows = self._price(attempts)
+            priced, rows = self._price(attempts, pass_name)
             if job_id is not None and rows:
                 self._storage.vault.record_usage(user_key, job_id, rows)
             return priced

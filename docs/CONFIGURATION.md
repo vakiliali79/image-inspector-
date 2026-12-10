@@ -181,6 +181,8 @@ an old `.env` are ignored.
 | `DEEPSEEK_MODEL` | string | `deepseek-flash` | The vision model. `deepseek-flash` accepts images; `deepseek-v4-pro` does not. |
 | `DEEPSEEK_TIMEOUT_SECONDS` | integer, 10–600 | `180` | Total time for one API request. |
 | `DEEPSEEK_MAX_TOKENS` | integer, 512–16384 | `4096` | Output limit for the text answer. A reply cut at this limit is still shown, marked as possibly incomplete. |
+| `REVIEW_PASS_ENABLED` | boolean | `true` | Pass 2 (P9): contextual correction, structured extraction and categorization after Section 1, with the same processor and model. Off = the single-section report of earlier phases. Pass 2 is a second, charged request per image; its usage is shown on its own line. |
+| `REVIEW_MAX_TOKENS` | integer, 1024–32768 | `8192` | Output limit of the pass-2 JSON answer. Also used for the pass-2 worst-case cost reservation. A cut-off answer that is not valid JSON counts as an unusable pass 2. |
 | `VISION_MAX_SIDE` | integer, 1024–8192 | `4096` | The original resolution is kept up to this longest side; larger images are reduced (DeepSeek accepts at most 8192 px per side). |
 | `VISION_JPEG_QUALITY` | integer, 60–95 | `92` | Quality of the JPEG sent to the API. It is lowered automatically only if the file would exceed 20 MiB. |
 

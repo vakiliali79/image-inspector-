@@ -125,6 +125,7 @@ def vision_config(settings: Settings) -> VisionConfig:
         model=settings.deepseek_model,
         timeout_seconds=float(settings.deepseek_timeout_seconds),
         max_tokens=settings.deepseek_max_tokens,
+        review_max_tokens=settings.review_max_tokens,
     )
 
 

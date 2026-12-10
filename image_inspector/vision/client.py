@@ -52,6 +52,7 @@ from image_inspector.queue.resilience import (
     RetryPolicy,
     parse_retry_after,
 )
+from image_inspector.review import prompt as review_prompt
 from image_inspector.vision.prompt import SYSTEM_PROMPT, USER_PROMPT
 
 logger = logging.getLogger(__name__)
@@ -149,6 +150,7 @@ class VisionConfig:
     model: str
     timeout_seconds: float
     max_tokens: int
+    review_max_tokens: int = 8192
 
 
 @dataclass(frozen=True, slots=True)
@@ -230,6 +232,32 @@ def build_request(model: str, image_jpeg: bytes, max_tokens: int) -> dict[str, A
                 ],
             },
         ],
+        "thinking": {"type": "disabled"},
+        "temperature": 0,
+        "max_tokens": max_tokens,
+        "stream": False,
+    }
+
+
+def build_review_request(
+    model: str, image_jpeg: bytes, raw_text: str, max_tokens: int
+) -> dict[str, Any]:
+    """Pass 2 (Plan §3.1 step 6): the same prepared image and the complete pass-1 text,
+    marked as untrusted, with JSON output requested; thinking disabled as in pass 1."""
+    data_url = "data:image/jpeg;base64," + base64.b64encode(image_jpeg).decode("ascii")
+    return {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": review_prompt.SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image_url", "image_url": {"url": data_url, "detail": "high"}},
+                    {"type": "text", "text": review_prompt.user_prompt(raw_text)},
+                ],
+            },
+        ],
+        "response_format": {"type": "json_object"},
         "thinking": {"type": "disabled"},
         "temperature": 0,
         "max_tokens": max_tokens,
@@ -479,6 +507,27 @@ class DeepSeekVision:
             raise VisionError(ErrorCode.VISION_NOT_CONFIGURED)
         body = json.dumps(
             build_request(self._config.model, image_jpeg, self._config.max_tokens),
+            ensure_ascii=False,
+        ).encode("utf-8")
+        return await self.send(body, len(image_jpeg) // 1024, stop=stop)
+
+    async def extract(
+        self, image_jpeg: bytes, *, stop: Callable[[], bool] | None = None
+    ) -> VisionResult:
+        """``ImageProcessor.extract`` (Plan §23): pass 1."""
+        return await self.analyse(image_jpeg, stop=stop)
+
+    async def review(
+        self, image_jpeg: bytes, raw_text: str, *, stop: Callable[[], bool] | None = None
+    ) -> VisionResult:
+        """``ImageProcessor.review`` (Plan §23): pass 2. The answer text is the JSON as
+        returned; it is parsed by :mod:`image_inspector.review.schema`."""
+        if not self.configured:
+            raise VisionError(ErrorCode.VISION_NOT_CONFIGURED)
+        body = json.dumps(
+            build_review_request(
+                self._config.model, image_jpeg, raw_text, self._config.review_max_tokens
+            ),
             ensure_ascii=False,
         ).encode("utf-8")
         return await self.send(body, len(image_jpeg) // 1024, stop=stop)

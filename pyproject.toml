@@ -54,6 +54,8 @@ ignore = []
 "image_inspector/vision/*.py" = ["RUF001"]
 "tests/test_report*.py" = ["RUF001", "RUF003"]
 "tests/test_bot*.py" = ["RUF001"]
+# Pass-2 tests compare Persian digits and separators against pass 1 by design.
+"tests/test_review.py" = ["RUF001"]
 "tests/test_vision*.py" = ["RUF001", "RUF003"]
 
 [tool.mypy]

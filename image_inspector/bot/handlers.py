@@ -7,6 +7,7 @@ to derive the pseudonymous ``user_key``; it is never passed further.
 
 import asyncio
 import contextlib
+import dataclasses
 import html
 import logging
 import math
@@ -36,7 +37,13 @@ from image_inspector.bot import messages_fa as fa
 from image_inspector.bot import vision_fa
 from image_inspector.bot.intake import INPUT_NAME, download_to_job, precheck
 from image_inspector.bot.limits import AdmissionControl
-from image_inspector.bot.storage_bridge import PricedAttempt, StorageBridge, price_only, totals
+from image_inspector.bot.storage_bridge import (
+    PASS_CORRECTION,
+    PricedAttempt,
+    StorageBridge,
+    price_only,
+    totals,
+)
 from image_inspector.config import Settings
 from image_inspector.errors import ErrorCode, ImageRejectedError, StorageError, VisionError
 from image_inspector.log_fields import (
@@ -57,10 +64,15 @@ from image_inspector.pricing import select as pricing_select
 from image_inspector.queue.idempotency import KeyedHashes, SeenSources
 from image_inspector.queue.scheduler import AdmissionRefused, FairScheduler, Ticket, TicketCancelled
 from image_inspector.queue.usage_limits import LimitDecision, UsageLimits, worst_case_micro
+from image_inspector.report.layout import Line
+from image_inspector.review import render as review_render
+from image_inspector.review.schema import parse_review
+from image_inspector.review.validate import validate
 from image_inspector.security.pseudonym import Pseudonymizer
 from image_inspector.security.tempfiles import TempStorage
 from image_inspector.storage.db import AsyncDatabase, EventStatus, UserSettings
 from image_inspector.storage.keys import KeysUnavailableError
+from image_inspector.storage.records import TECHNICAL_REASONS, technical_reason
 from image_inspector.storage.vault import DuplicateSourceError, QuotaExceededError
 from image_inspector.vision.client import AttemptUsage, VisionResult
 from image_inspector.workers.supervisor import JobOutcome
@@ -127,6 +139,16 @@ declare_event(
     "job_cancel_requested",
     outcome=EnumField({"queued", "in_flight", "not_cancellable", "unknown"}),
 )
+# P9 pass-2 events: counts and fixed reason classes only, never content.
+_REVIEW_REASONS = EnumField({"cancelled", "limit", *TECHNICAL_REASONS.values()})
+declare_event("review_skipped", reason=_REVIEW_REASONS)
+declare_event("review_failed", reason=_REVIEW_REASONS)
+declare_event(
+    "review_done",
+    records=IntField(0, 1000),
+    findings=IntField(0, 1000),
+    manual_review=BoolField(),
+)
 declare_event("jobs_recovered", requeued=IntField(0, 1_000_000), interrupted=IntField(0, 1_000_000))
 
 
@@ -143,6 +165,10 @@ class VisionAnalyser(Protocol):
 
     async def analyse(
         self, image_jpeg: bytes, *, stop: Callable[[], bool] | None = None
+    ) -> VisionResult: ...
+
+    async def review(
+        self, image_jpeg: bytes, raw_text: str, *, stop: Callable[[], bool] | None = None
     ) -> VisionResult: ...
 
 
@@ -646,22 +672,26 @@ class ReplyPlan:
     attachments: list[tuple[str, bytes]] = field(default_factory=list)
 
 
-def usage_lines(priced: list[PricedAttempt]) -> list[str]:
-    """The per-request usage block (Plan §9.4); unknown values never shown as 0."""
-    if not priced:
-        return []
-    lines = [
-        fa.usage_line(
-            attempt=a.usage.attempt,
-            attempts=len(priced),
-            input_tokens=a.usage.prompt_tokens if a.usage.usage_available else None,
-            output_tokens=a.usage.completion_tokens if a.usage.usage_available else None,
-            total_tokens=_total(a.usage),
-            cost_usd=format_usd(a.cost_micro),
-        )
-        for a in priced
-    ]
-    return [*lines, fa.USAGE_NOTE]
+def usage_lines(
+    priced: list[PricedAttempt], review: list[PricedAttempt] | None = None
+) -> list[str]:
+    """The per-request usage block (Plan §9.4): one line per request of each pass;
+    unknown values never shown as 0; the second request's consumption never hidden."""
+    lines = []
+    for items, label in ((priced, fa.PASS1_LABEL), (review or [], fa.PASS2_LABEL)):
+        lines += [
+            fa.usage_line(
+                attempt=a.usage.attempt,
+                attempts=len(items),
+                input_tokens=a.usage.prompt_tokens if a.usage.usage_available else None,
+                output_tokens=a.usage.completion_tokens if a.usage.usage_available else None,
+                total_tokens=_total(a.usage),
+                cost_usd=format_usd(a.cost_micro),
+                label=label,
+            )
+            for a in items
+        ]
+    return [*lines, fa.USAGE_NOTE] if lines else []
 
 
 def _total(usage: AttemptUsage) -> int | None:
@@ -1202,15 +1232,156 @@ async def _provider_stage(
             header = [fa.CANCELLED_RESULT_HEADER] if ticket.cancel_requested else []
             await view.show("\n".join([*header, fa.error(exc.code, correlation_id)]))
             return
-        priced = await _store_result(ctx, user_key, job_id, result)
-        await _record_request(ctx, ticket, user_key, "ok", None, _ms(started), priced)
-        plan = _result_plan(result, await _prefs(ctx, user_key), usage_lines(priced))
+        review_on = ctx.settings.review_pass_enabled
+        priced = await _store_result(ctx, user_key, job_id, result, finish=not review_on)
         markup = result_keyboard(image_id) if image_id is not None else None
         prefix = [fa.CANCELLED_RESULT_HEADER] if ticket.cancel_requested else None
-        await _send_plan(view, plan, markup, header=prefix, footer=warnings or None)
+        prefs = await _prefs(ctx, user_key)
+        if not review_on:
+            await _record_request(ctx, ticket, user_key, "ok", None, _ms(started), priced)
+            plan = _result_plan(result, prefs, usage_lines(priced))
+            await _send_plan(view, plan, markup, header=prefix, footer=warnings or None)
+            return
+        # Section 1 at once (Q3), then pass 2; Section 2 always comes last.
+        await _send_plan(view, ReplyPlan(vision_fa.render_section1(result), "HTML"), None,
+                         header=prefix)  # fmt: skip
+        status = JobView(view.chat)
+        await status.show(review_render.IN_PROGRESS, reply_markup=cancel_keyboard(ticket.job_id))
+        section2, reviewed, state = await _review_stage(
+            ctx, ticket, user_key, image, result, job_id, priced
+        )
+        await _record_request(ctx, ticket, user_key, "ok", None, _ms(started), priced + reviewed)
+        if bridge is not None and job_id is not None:
+            try:
+                await bridge.finish_job(user_key, job_id, "ok", None, pass2=state)
+            except StorageError as exc:
+                log_event(logger, logging.ERROR, "storage_failed", error_code=exc.code.value)
+        rendered = vision_fa.render_section2(
+            result, section2, attach_txt=prefs.attach_txt, usage=usage_lines(priced, reviewed)
+        )
+        log_event(
+            logger,
+            logging.INFO,
+            "report_built",
+            detail=prefs.detail,
+            messages=min(len(rendered.messages), 50),
+            txt=rendered.txt_reason,
+        )
+        plan = ReplyPlan(rendered.messages, "HTML", rendered.attachments)
+        late = [fa.CANCELLED_RESULT_HEADER] if ticket.cancel_requested and not prefix else None
+        await _send_plan(status, plan, markup, header=late, footer=warnings or None)
     finally:
         if ctx.limits is not None:
             ctx.limits.settle(ticket.job_id)
+
+
+async def _review_stage(
+    ctx: BotContext,
+    ticket: Ticket,
+    user_key: str,
+    image: bytes,
+    result: VisionResult,
+    job_id: str | None,
+    pass1: list[PricedAttempt],
+) -> tuple[list[Line], list[PricedAttempt], str]:
+    """Pass 2 (Plan §3.1 steps 6-9). Returns Section 2's lines, the priced pass-2
+    attempts and the pass-2 state. A failure keeps Section 1 and explains it (§3.4)."""
+    bridge = ctx.storage
+    if ticket.cancel_requested:  # D15: an in-flight cancellation starts no later stage
+        log_event(logger, logging.INFO, "review_skipped", reason="cancelled")
+        return review_render.failure_lines("cancelled"), [], "skipped"
+    if ctx.limits is not None:
+        reservation = await _review_reservation(ctx, ticket.job_id, pass1)
+        today = await ctx.db.today()
+        decision = await ctx.limits.check(user_key, today, reservation, job_id=ticket.job_id)
+        if not decision.allowed:
+            log_event(logger, logging.INFO, "review_skipped", reason="limit")
+            return review_render.failure_lines("limit"), [], "skipped"
+        ctx.limits.reserve(ticket.job_id, user_key, reservation)
+    if bridge is not None and job_id is not None:
+        with contextlib.suppress(StorageError):
+            await bridge.set_stage(user_key, job_id, "pass2")
+    try:
+        answer = await ctx.vision.review(image, result.text, stop=lambda: ticket.cancel_requested)
+    except VisionError as exc:
+        attempts = tuple(a for a in exc.attempts if isinstance(a, AttemptUsage))
+        priced = await _record_review_usage(ctx, user_key, job_id, attempts)
+        reason = technical_reason(exc.code)
+        log_event(logger, logging.INFO, "review_failed", reason=reason)
+        await _store_review_failure(ctx, user_key, job_id, "failed", reason)
+        return review_render.failure_lines(reason), priced, "failed"
+    priced = await _record_review_usage(ctx, user_key, job_id, answer.attempts)
+    parsed = parse_review(answer.text)
+    if parsed is None:
+        log_event(logger, logging.INFO, "review_failed", reason="api_bad_response")
+        await _store_review_failure(ctx, user_key, job_id, "unusable", "api_bad_response")
+        return review_render.failure_lines("api_bad_response"), priced, "unusable"
+    check = validate(result.text, parsed)
+    log_event(
+        logger,
+        logging.INFO,
+        "review_done",
+        records=min(len(parsed.records), 1000),
+        findings=min(len(check.findings), 1000),
+        manual_review=check.manual_review,
+    )
+    if bridge is not None and job_id is not None:
+        try:
+            await bridge.store_review(user_key, job_id, parsed, check)
+        except StorageError as exc:
+            log_event(logger, logging.ERROR, "storage_failed", error_code=exc.code.value)
+    return review_render.section2_lines(parsed, check, vision_fa.clean), priced, "ok"
+
+
+async def _review_reservation(
+    ctx: BotContext, job_id: str, pass1: list[PricedAttempt]
+) -> int | None:
+    """Worst case for the whole job before pass 2: pass 1 as priced (its worst-case
+    reservation when its cost is unknown) plus pass 2 at the highest price with its own
+    output limit. None when no pricing exists (the limit check then fails closed)."""
+    limits = ctx.limits
+    assert limits is not None  # noqa: S101 - only called with limits
+    cfg = dataclasses.replace(
+        limits.config,
+        max_output_tokens=ctx.settings.review_max_tokens,
+        reservation_input_tokens=2 * limits.config.reservation_input_tokens,
+    )
+    try:
+        conn = ctx.db.sync.connection
+        version = await ctx.db.run(pricing_select, conn, ctx.settings.deepseek_model, time.time())
+    except StorageError:
+        version = None
+    second = worst_case_micro(version, cfg)
+    if second is None:
+        return None
+    if pass1 and all(p.cost_micro is not None for p in pass1):
+        first = sum(p.cost_micro or 0 for p in pass1)
+    else:
+        first = limits.reservation(job_id)
+    return first + second
+
+
+async def _record_review_usage(
+    ctx: BotContext, user_key: str, job_id: str | None, attempts: tuple[AttemptUsage, ...]
+) -> list[PricedAttempt]:
+    if ctx.storage is None or job_id is None:
+        return await _price_only(ctx, attempts)
+    try:
+        return await ctx.storage.record_usage(user_key, job_id, attempts, PASS_CORRECTION)
+    except StorageError as exc:
+        log_event(logger, logging.ERROR, "storage_failed", error_code=exc.code.value)
+        return await _price_only(ctx, attempts)
+
+
+async def _store_review_failure(
+    ctx: BotContext, user_key: str, job_id: str | None, status: str, reason: str
+) -> None:
+    if ctx.storage is None or job_id is None:
+        return
+    try:
+        await ctx.storage.store_review_failure(user_key, job_id, status=status, reason=reason)
+    except StorageError as exc:
+        log_event(logger, logging.ERROR, "storage_failed", error_code=exc.code.value)
 
 
 async def _record_request(
@@ -1245,7 +1416,12 @@ async def _record_request(
 
 
 async def _store_result(
-    ctx: BotContext, user_key: str, job_id: str | None, result: VisionResult
+    ctx: BotContext,
+    user_key: str,
+    job_id: str | None,
+    result: VisionResult,
+    *,
+    finish: bool = True,
 ) -> list[PricedAttempt]:
     """Persist the pass-1 text exactly as received, the usage rows and the job state.
     Without storage, only price the attempts for the usage line."""
@@ -1255,7 +1431,8 @@ async def _store_result(
         await ctx.storage.set_stage(user_key, job_id, "persisting")
         priced = await ctx.storage.record_usage(user_key, job_id, result.attempts)
         await ctx.storage.record_extraction(user_key, job_id, result.text)
-        await ctx.storage.finish_job(user_key, job_id, "ok", None)
+        if finish:  # with pass 2 the job stays open until Section 2 is ready
+            await ctx.storage.finish_job(user_key, job_id, "ok", None, pass2="skipped")
     except StorageError as exc:
         log_event(logger, logging.ERROR, "storage_failed", error_code=exc.code.value)
         return await _price_only(ctx, result.attempts)

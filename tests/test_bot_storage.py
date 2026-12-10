@@ -29,6 +29,7 @@ from image_inspector.bot.handlers import (
 from image_inspector.bot.limits import AdmissionControl
 from image_inspector.clock import TEST_CLOCK_ENV
 from image_inspector.config import load_settings
+from image_inspector.errors import ErrorCode
 from image_inspector.queue.idempotency import KeyedHashes
 from image_inspector.queue.usage_limits import LimitConfig, UsageLimits
 from image_inspector.security.pseudonym import Pseudonymizer
@@ -118,7 +119,7 @@ def _markups(h: BotHarness) -> list[str]:
 async def test_image_is_stored_with_raw_text_and_delete_button(bot: BotHarness) -> None:
     h = bot
     image_id = await _send_photo(h)
-    assert h.session.texts()[-1].startswith("<b>🧾")
+    assert h.session.texts()[-1].startswith("<b>🧠")
     assert CB_IMG_DELETE + image_id in _markups(h)  # on the last message of the report
     vault = _vault(h)
     original = await h.ctx.db.run(lambda: vault.read_blob(h.user_key(), image_id, "original"))
@@ -374,3 +375,150 @@ async def test_two_simultaneous_duplicates_make_one_request(bot: BotHarness) -> 
     assert len(h.vision.images) == 1
     assert any(fa.DUPLICATE_REUSED in t for t in h.session.texts())
     assert await h.ctx.db.run(lambda: _vault(h).count_images(h.user_key())) == (1, 0)
+
+
+# ------------------------------------------------------------------ P9: pass 2
+
+
+def _one(h: BotHarness, sql: str, *params: object) -> list[tuple[object, ...]]:
+    return [tuple(r) for r in _vault(h).conn.execute(sql, params).fetchall()]
+
+
+async def test_two_sections_and_pass2_persisted_separately(bot: BotHarness) -> None:
+    from image_inspector.vision.client import AttemptUsage, VisionResult
+
+    h = bot
+    h.vision.result = VisionResult(ANSWER, attempts=(AttemptUsage(1, "ok", 5),))  # unknown usage
+    h.vision.review_result = dataclasses.replace(
+        h.vision.review_result,
+        attempts=(AttemptUsage(1, "ok", 7, prompt_tokens=100, completion_tokens=50,
+                               total_tokens=150),),
+    )  # fmt: skip
+    image_id = await _send_photo(h)
+    texts = h.session.texts()
+    s1 = next(i for i, t in enumerate(texts) if t.startswith("<b>🧾"))
+    s2 = next(i for i, t in enumerate(texts) if t.startswith("<b>🧠"))
+    assert s1 < s2 == len(texts) - 1  # Section 2 last
+    final = texts[-1]
+    assert fa.PASS1_LABEL in final and fa.PASS2_LABEL in final  # noqa: PT018
+    assert "ورودی نامشخص" in final  # unknown usage never shown as 0
+    assert "تأییدنشده" in final
+    assert h.vision.reviews == [ANSWER]  # the complete pass-1 text went to pass 2
+    vault = _vault(h)
+    job = await h.ctx.db.run(lambda: _one(h, "SELECT id, stage, pass2_state FROM processing_jobs"))
+    assert job[0][1:] == ("completed", "ok")
+    raw = await h.ctx.db.run(lambda: vault.read_extraction(h.user_key(), str(job[0][0])))
+    assert raw == ANSWER  # pass 1 never overwritten
+    rows = await h.ctx.db.run(
+        lambda: _one(h, "SELECT status, prompt_version FROM correction_results")
+    )
+    assert rows == [("ok", "pass2-v1")]
+    kinds = await h.ctx.db.run(lambda: _one(h, "SELECT kind FROM records ORDER BY ordinal"))
+    assert kinds == [("receipt",), ("card",)]
+    cls = await h.ctx.db.run(
+        lambda: _one(
+            h,
+            "SELECT dimension, value, source, is_current, confidence_kind"
+            " FROM classifications ORDER BY dimension",
+        )
+    )
+    assert ("card_role", "source", "ai_pass2", 1, "unavailable") in cls  # evidence in pass 1
+    usage = await h.ctx.db.run(
+        lambda: _one(h, "SELECT pass, input_tokens FROM token_usage ORDER BY pass")
+    )
+    assert usage == [("correction", 100), ("extraction", None)]  # unknown is NULL
+    versions = await h.ctx.db.run(lambda: _one(h, "SELECT version, source FROM field_versions"))
+    assert set(versions) == {(1, "ai_pass2")}
+    review = await h.ctx.db.run(
+        lambda: _one(
+            h,
+            "SELECT manual_review_required FROM review_states"
+            " WHERE subject_type = 'image' AND subject_id = ?",
+            image_id,
+        )
+    )
+    assert review == [(1,)]  # partially readable → manual review
+
+
+@pytest.mark.parametrize(
+    ("error", "answer", "reason", "state"),
+    [
+        (ErrorCode.VISION_TIMEOUT, None, "api_timeout", "failed"),
+        (ErrorCode.VISION_RATE_LIMITED, None, "api_rate_limit", "failed"),
+        (ErrorCode.VISION_REFUSED, None, "api_refused", "failed"),
+        (None, "not json at all", "api_bad_response", "unusable"),
+        (None, '{"corrected_text": "x", "records": [', "api_bad_response", "unusable"),
+    ],
+)
+async def test_pass2_failure_keeps_section1(
+    bot: BotHarness, error: ErrorCode | None, answer: str | None, reason: str, state: str
+) -> None:
+    from image_inspector.review.render import FAILED
+    from image_inspector.vision.client import VisionResult
+
+    h = bot
+    h.vision.review_error = error
+    if answer is not None:
+        h.vision.review_result = VisionResult(answer)
+    await _send_photo(h)
+    texts = h.session.texts()
+    assert any(t.startswith("<b>🧾") and "مبلغ" in t for t in texts)
+    assert FAILED in texts[-1]
+    assert "تأییدنشده" in texts[-1]
+    q = await h.ctx.db.run(
+        lambda: _one(h, "SELECT processing_status, technical_reason FROM quality_assessments")
+    )
+    assert q == [("processing_failed", reason)]  # technical, never a quality issue
+    assert await h.ctx.db.run(lambda: _one(h, "SELECT COUNT(*) FROM records")) == [(0,)]
+    job = await h.ctx.db.run(lambda: _one(h, "SELECT status, pass2_state FROM processing_jobs"))
+    assert job == [("ok", state)]
+
+
+async def test_cancel_during_pass1_starts_no_pass2(bot: BotHarness) -> None:
+    import asyncio
+
+    h = bot
+    h.session.files["p"] = images.make_jpeg_with_exif()
+    h.vision.block = asyncio.Event()
+    feeding = asyncio.create_task(
+        h.feed(message_update(document=("p", "image/jpeg", None, "x.jpg")))
+    )
+    await asyncio.wait_for(h.vision.started.wait(), 5)
+    job_id = next(d.removeprefix(CB_JOB_CANCEL) for d in _markups(h) if d.startswith(CB_JOB_CANCEL))
+    await h.feed(callback_update(CB_JOB_CANCEL + job_id))
+    h.vision.block.set()
+    await asyncio.wait_for(feeding, 10)
+    assert h.vision.reviews == []  # D15: no later stage
+    job = await h.ctx.db.run(lambda: _one(h, "SELECT pass2_state FROM processing_jobs"))
+    assert job == [("skipped",)]
+
+
+async def test_crash_between_passes_is_interrupted(bot: BotHarness) -> None:
+    h = bot
+    vault = _vault(h)
+    user = h.user_key()
+
+    def seed() -> str:
+        common = dict(source="document", fmt="JPEG", width=10, height=10, thumb=b"t")
+        _, job = vault.store_image(user, original=b"a", prepared=b"pa", **common)
+        vault.set_stage(user, job, "pass1")
+        vault.record_extraction(user, job, ANSWER)
+        vault.set_stage(user, job, "pass2")  # pass 2 was sent when the process died
+        return str(job)
+
+    job = await h.ctx.db.run(seed)
+    assert await resume_jobs(h.ctx) == (0, 1)
+    assert h.vision.images == []  # never re-sent
+    assert await h.ctx.db.run(lambda: vault.read_extraction(user, job)) == ANSWER
+    state = await h.ctx.db.run(
+        lambda: _one(h, "SELECT stage, pass1_state, pass2_state FROM processing_jobs")
+    )
+    assert state == [("interrupted", "ok", "sent")]
+
+
+async def test_review_pass_can_be_disabled(bot: BotHarness) -> None:
+    h = bot
+    h.ctx.settings = h.ctx.settings.model_copy(update={"review_pass_enabled": False})
+    await _send_photo(h)
+    assert h.vision.reviews == []
+    assert h.session.texts()[-1].startswith("<b>🧾")

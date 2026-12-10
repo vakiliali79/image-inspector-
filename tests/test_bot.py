@@ -2,6 +2,7 @@
 errors, cleanup and privacy (ACCEPTANCE_CRITERIA Phase 2)."""
 
 import asyncio
+import json
 import re
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
@@ -71,6 +72,9 @@ class FakeVision:
         self.block: asyncio.Event | None = None
         self.started = asyncio.Event()
         self.stops: list[Callable[[], bool] | None] = []
+        self.review_result = VisionResult(REVIEW_JSON)
+        self.review_error: ErrorCode | None = None
+        self.reviews: list[str] = []
 
     async def analyse(
         self, image_jpeg: bytes, *, stop: Callable[[], bool] | None = None
@@ -83,6 +87,34 @@ class FakeVision:
         if self.error is not None:
             raise VisionError(self.error)
         return self.result
+
+    async def review(
+        self, image_jpeg: bytes, raw_text: str, *, stop: Callable[[], bool] | None = None
+    ) -> VisionResult:
+        self.reviews.append(raw_text)
+        if self.review_error is not None:
+            raise VisionError(self.review_error)
+        return self.review_result
+
+
+# A pass-2 answer consistent with ANSWER (values exactly as in pass 1).
+REVIEW = {
+    "corrected_text": "این تصویر یک رسید انتقال کارت به کارت از بانک ملی است.",
+    "corrections": [],
+    "uncertain": ["شمارهٔ پیگیری بخشی ناخواناست"],
+    "suspicious_numbers": [],
+    "records": [
+        {"kind": "receipt", "fields": [{"name": "amount", "value": "۲۱٬۱۲۵٬۰۰۰ ریال",
+         "status": "readable", "evidence": "مبلغ: ۲۱٬۱۲۵٬۰۰۰ ریال"}],
+         "classification": {"receipt_category": "card_to_card"}},
+        {"kind": "card", "fields": [{"name": "card_number", "value": "6037-99**-****-1234",
+         "status": "masked", "evidence": "کارت مبدأ: 6037-99**-****-1234"}],
+         "classification": {"card_role": "source", "card_visibility": "masked"},
+         "evidence": {"role": "کارت مبدأ"}},
+    ],
+    "quality": {"processing_status": "partially_readable", "issues": []},
+}  # fmt: skip
+REVIEW_JSON = json.dumps(REVIEW, ensure_ascii=False)
 
 
 CORRELATION_RE = re.compile(r"کد پیگیری: [0-9a-f]{16}$")
@@ -551,8 +583,9 @@ async def test_telegram_errors_on_send_are_survived(make_harness: Factory) -> No
     h.session.files["d"] = images.make_image("PNG")
     h.session.fail_methods = {EditMessageText}
     await h.feed(message_update(document=("d", "image/png", None, "x.png")))
-    # edits failed, so the final result was sent as a new message instead
-    assert h.session.texts()[-1].startswith("<b>🧾")
+    # edits failed, so the results were sent as new messages instead
+    assert any(t.startswith("<b>🧾") for t in h.session.texts())
+    assert h.session.texts()[-1].startswith("<b>🧠")
     assert h.job_dirs() == []
     h.session.fail_methods = {SendMessage}
     await h.feed(message_update(text="/start"))  # must not raise
@@ -638,7 +671,7 @@ async def test_fixtures_through_real_workers(make_harness: Factory) -> None:
             )
             final = h.session.texts()[-1]
             if code is None:
-                assert final.startswith("<b>🧾")
+                assert final.startswith("<b>🧠")  # Section 2 last (Plan §3.3)
                 assert h.vision.images[-1].startswith(b"\xff\xd8\xff")
             else:
                 assert final == fa.error(code, None), name
@@ -655,12 +688,14 @@ async def test_vision_result_rendered_in_persian(make_harness: Factory) -> None:
     h = await _h(make_harness)
     h.session.files["d"] = images.make_image("PNG")
     await h.feed(message_update(document=("d", "image/png", None, "x.png")))
+    section1 = next(t for t in h.session.texts() if t.startswith("<b>🧾"))
     final = h.session.texts()[-1]
     # The model's text is shown as written: lines, original digits, masks, markers.
-    assert "مبلغ: ۲۱٬۱۲۵٬۰۰۰ ریال\nکارت مبدأ: 6037-99**-****-1234" in final
-    assert "۱۲۳؟ (بخشی ناخوانا)" in final
-    assert "&lt;b&gt;متن&lt;/b&gt; &amp; سایر" in final  # model text is escaped, not markup
-    assert "تأییدنشده" in final  # financial-safety disclaimer
+    assert "مبلغ: ۲۱٬۱۲۵٬۰۰۰ ریال\nکارت مبدأ: 6037-99**-****-1234" in section1
+    assert "۱۲۳؟ (بخشی ناخوانا)" in section1
+    assert "&lt;b&gt;متن&lt;/b&gt; &amp; سایر" in section1  # escaped, not markup
+    assert "تأییدنشده" not in section1  # the disclaimer comes last, after Section 2
+    assert "تأییدنشده" in final
     stats = await h.ctx.db.user_stats(h.user_key())
     assert stats.images == 1
 
