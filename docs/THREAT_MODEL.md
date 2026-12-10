@@ -150,3 +150,26 @@ Residual risks (P9):
   rows without changing is not detected.
 - No confidence score is stored (`confidence_kind = unavailable`); the logprob spike was
   not run (it needs real images and real requests).
+
+## 9. P10 additions: manual editing, review marks and the audit trail
+
+| Abuse case | Control | Evidence |
+|---|---|---|
+| A user reads or edits another user's field, record or image by guessing or reusing an ID | Every service call loads the row by `(id, user_key)` joined to an active image; another user's ID raises the same `NotFoundError` as a missing one; nothing is written | `tests/test_editing.py::test_another_users_ids_are_not_found`, `test_two_users_edit_their_own_records` |
+| The AI value is lost or rewritten by edits | `field_versions` is append-only (trigger); version 1 (`ai_pass2`) is never changed; restore and undo append a copy | `tests/test_editing.py::test_ai_version_survives_any_sequence` (property test), `test_versions_and_audit_rows_cannot_be_updated` |
+| The audit trail is altered to hide an edit | `audit_events` rejects `UPDATE` (trigger, recreated by migration 0004); the action is a closed list; rows go only with a purge of the whole image | `tests/test_editing.py::test_versions_and_audit_rows_cannot_be_updated`, `test_purge_removes_versions_and_audit_with_the_image` |
+| Edited values or audit values are readable at rest | Values, old and new audit values are sealed with the image key, the AAD binding account, image, table, column and row | `tests/test_editing.py::test_edit_appends_a_user_version_and_keeps_the_ai_value` |
+| Two clients edit the same field and one change is silently lost | Optimistic versioning: an edit names the version it edited; the second gets `ConflictError` | `tests/test_editing.py::test_concurrent_edits_second_gets_conflict` |
+| A crash during an edit leaves a half-written state | One transaction per action (version, audit, findings) | `tests/test_editing.py::test_crash_mid_edit_leaves_the_previous_version_current` |
+| A user value is "corrected" or blocked by the checks | Luhn, IBAN and digit-count checks on user values are recorded as findings only; the value is stored as entered | `tests/test_editing.py::test_user_values_are_kept_even_when_checks_fail` |
+| Editing becomes a financial action (confirm, post, settle a transaction) | The service's public operations are a fixed allow-list checked by a test; none creates, posts, confirms or settles anything | `tests/test_editing.py::test_public_operations_are_an_allow_list_without_financial_actions` |
+| Classification set to a value outside the schema | Closed value sets per record kind (`KIND_DIMENSIONS`, `DIMENSIONS`) | `tests/test_editing.py::test_classification_values_are_closed_sets` |
+
+Residual risks (P10):
+
+- The audit trail is tamper-evident only against the application (triggers). Someone
+  with write access to the database file can drop a trigger; the threat model of §5
+  (host compromise) applies.
+- Audit rows of an image are deleted with the image on purge (Plan §8: deletion wins over
+  history). The deletion ledger keeps the purge fact, not the edits.
+- Delete and restore audit rows carry no value (content-free).

@@ -539,28 +539,43 @@ class Vault:
 
     # ------------------------------------------------------------------ Recently Deleted
 
+    @staticmethod
+    def _audit_image(conn: sqlite3.Connection, user_key: str, image_id: str, action: str,
+                     now: float) -> None:  # fmt: skip
+        """Content-free audit row (no old or new value) for an image-level action (P10)."""
+        conn.execute(
+            "INSERT INTO audit_events (user_key, image_id, subject_type, subject_id, action,"
+            " at) VALUES (?, ?, 'image', ?, ?, ?)",
+            (user_key, image_id, image_id, action, now),
+        )
+
     def soft_delete(self, user_key: str, image_ids: list[str]) -> int:
         now = self.clock.now()
+        changed = 0
         with self._tx() as conn:
-            return sum(
-                conn.execute(
+            for image_id in image_ids:
+                if conn.execute(
                     "UPDATE images SET deleted_at = ?, purge_after = ? WHERE id = ? AND"
                     " user_key = ? AND deleted_at IS NULL",
                     (now, now + epochs.TRASH_RETENTION, image_id, user_key),
-                ).rowcount
-                for image_id in image_ids
-            )
+                ).rowcount:
+                    self._audit_image(conn, user_key, image_id, "delete", now)
+                    changed += 1
+        return changed
 
     def restore(self, user_key: str, image_ids: list[str]) -> int:
+        now = self.clock.now()
+        changed = 0
         with self._tx() as conn:
-            return sum(
-                conn.execute(
+            for image_id in image_ids:
+                if conn.execute(
                     "UPDATE images SET deleted_at = NULL, purge_after = NULL WHERE id = ? AND"
                     " user_key = ? AND deleted_at IS NOT NULL",
                     (image_id, user_key),
-                ).rowcount
-                for image_id in image_ids
-            )
+                ).rowcount:
+                    self._audit_image(conn, user_key, image_id, "restore", now)
+                    changed += 1
+        return changed
 
     # ------------------------------------------------------------------ purge (Plan §8.3)
 

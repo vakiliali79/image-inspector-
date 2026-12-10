@@ -486,6 +486,8 @@ def build_router() -> Router:
         text = fa.user_stats(
             images=own.images, errors=own.errors, average_ms=own.average_ms, days=own.days
         )
+        if ctx.storage is not None and await ctx.storage.available():
+            text += fa.needs_review(await ctx.storage.needs_review_count(user_key))
         if ctx.settings.is_admin(event_from_user.id):
             glob = await ctx.db.global_stats()
             text += fa.global_stats(

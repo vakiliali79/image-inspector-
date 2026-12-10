@@ -474,6 +474,16 @@ async def test_pass2_failure_keeps_section1(
     assert job == [("ok", state)]
 
 
+async def test_stats_shows_the_needs_review_count(bot: BotHarness) -> None:
+    h = bot
+    await h.feed(message_update(text="/stats"))
+    assert "تصاویر نیازمند بازبینی: 0" in h.session.texts()[-1]
+    h.vision.review_error = ErrorCode.VISION_TIMEOUT  # a pass-2 failure needs manual review
+    await _send_photo(h)
+    await h.feed(message_update(text="/stats"))
+    assert "تصاویر نیازمند بازبینی: 1" in h.session.texts()[-1]
+
+
 async def test_cancel_during_pass1_starts_no_pass2(bot: BotHarness) -> None:
     import asyncio
 

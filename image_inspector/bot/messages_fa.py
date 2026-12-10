@@ -148,6 +148,11 @@ def user_stats(*, images: int, errors: int, average_ms: int, days: int) -> str:
     )
 
 
+def needs_review(count: int) -> str:
+    """The P10 review count; editing happens in the Mini App only."""
+    return f"\n• تصاویر نیازمند بازبینی: {count}"
+
+
 def global_stats(
     *, images: int, errors: int, average_ms: int, days: int, users_with_settings: int
 ) -> str:

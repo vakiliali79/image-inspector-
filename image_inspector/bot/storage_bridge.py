@@ -15,6 +15,7 @@ from image_inspector.review import prompt as review_prompt
 from image_inspector.review.schema import ReviewOutput
 from image_inspector.review.validate import Validation
 from image_inspector.storage.db import AsyncDatabase
+from image_inspector.storage.editing import ReviewService
 from image_inspector.storage.records import RecordStore
 from image_inspector.storage.secure import SecureStorage, TickReport
 from image_inspector.storage.vault import ImageInfo, UsageAttempt
@@ -283,6 +284,11 @@ class StorageBridge:
             return priced
 
         return await self._db.run(work)
+
+    async def needs_review_count(self, user_key: str) -> int:
+        """Images that need the user's review (P10); edited in the Mini App only."""
+        service = ReviewService(self._storage.vault)
+        return await self._db.run(service.needs_review_count, user_key)
 
     # ------------------------------------------------------------------ deletion
 
