@@ -3,7 +3,7 @@ errors, cleanup and privacy (ACCEPTANCE_CRITERIA Phase 2)."""
 
 import asyncio
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -12,6 +12,7 @@ import pytest_asyncio
 from aiogram import Bot, Dispatcher
 from aiogram.methods import AnswerCallbackQuery, EditMessageText, GetFile, SendMessage
 
+from image_inspector.bot import app as app_module
 from image_inspector.bot import messages_fa as fa
 from image_inspector.bot import vision_fa
 from image_inspector.bot.app import build_dispatcher
@@ -27,6 +28,8 @@ from image_inspector.bot.limits import AdmissionControl
 from image_inspector.config import Settings, load_settings
 from image_inspector.errors import ErrorCode, VisionError
 from image_inspector.logging_setup import configure_logging
+from image_inspector.queue.idempotency import KeyedHashes
+from image_inspector.queue.usage_limits import UsageLimits
 from image_inspector.security.pseudonym import Pseudonymizer
 from image_inspector.security.tempfiles import TempStorage
 from image_inspector.storage.db import DB_FILENAME, AsyncDatabase, Database, UserSettings
@@ -65,9 +68,18 @@ class FakeVision:
         self.images: list[bytes] = []
         self.error: ErrorCode | None = None
         self.result = VisionResult(ANSWER)
+        self.block: asyncio.Event | None = None
+        self.started = asyncio.Event()
+        self.stops: list[Callable[[], bool] | None] = []
 
-    async def analyse(self, image_jpeg: bytes) -> VisionResult:
+    async def analyse(
+        self, image_jpeg: bytes, *, stop: Callable[[], bool] | None = None
+    ) -> VisionResult:
         self.images.append(image_jpeg)
+        self.stops.append(stop)
+        self.started.set()
+        if self.block is not None:
+            await self.block.wait()
         if self.error is not None:
             raise VisionError(self.error)
         return self.result
@@ -150,6 +162,9 @@ async def make_harness(valid_env: Path, monkeypatch: pytest.MonkeyPatch) -> Asyn
                 per_minute=settings.rate_limit_per_minute,
             ),
             vision=vision,
+            scheduler=app_module.scheduler(settings),
+            limits=UsageLimits(app_module.limit_config(settings), db.usage_window),
+            hashes=KeyedHashes(settings.pseudonym_key.get_secret_value().encode()),
         )
         session = FakeSession()
         harness = Harness(
@@ -454,24 +469,45 @@ async def test_rate_limit(make_harness: Factory) -> None:
     assert len(h.runner.inputs) == 1
 
 
-async def test_single_active_job_and_bounded_queue(make_harness: Factory) -> None:
-    h = await _h(make_harness, WORKER_COUNT="1", QUEUE_MAX_SIZE="1")
+async def test_bounded_queue_per_user_and_global(make_harness: Factory) -> None:
+    """P8 (Plan §19.2): per-user and global queue capacity are refused at intake with a
+    clear message; a user's second image is queued, not refused, below the user cap."""
+    h = await _h(make_harness, QUEUE_CAPACITY="2", USER_QUEUE_CAPACITY="1")
     h.session.files["d"] = images.make_image("PNG")
     h.runner.block = asyncio.Event()
     doc = ("d", "image/png", None, "x.png")
     first = asyncio.create_task(h.feed(message_update(document=doc, user_id=1)))
     await asyncio.wait_for(h.runner.started.wait(), 5)
+    await h.feed(message_update(document=doc, user_id=1))
+    assert h.session.texts()[-1] == fa.error(ErrorCode.USER_QUEUE_FULL, None)
     second = asyncio.create_task(h.feed(message_update(document=doc, user_id=2)))
     await asyncio.sleep(0.2)
-    assert fa.queued(1) in h.session.texts()  # queue position feedback
-    await h.feed(message_update(document=doc, user_id=1))
-    assert h.session.texts()[-1] == fa.error(ErrorCode.USER_BUSY, None)
     await h.feed(message_update(document=doc, user_id=3))
     assert h.session.texts()[-1] == fa.error(ErrorCode.QUEUE_FULL, None)
     h.runner.block.set()
     await asyncio.wait_for(asyncio.gather(first, second), 10)
-    assert h.ctx.admission.in_flight == 0
+    assert h.ctx.scheduler.unfinished() == 0
     assert h.job_dirs() == []
+
+
+async def test_provider_queue_shows_position(make_harness: Factory) -> None:
+    h = await _h(make_harness, PROVIDER_CONCURRENCY="1")
+    h.session.files["d"] = images.make_image("PNG")
+    h.vision.block = asyncio.Event()
+    doc = ("d", "image/png", None, "x.png")
+    first = asyncio.create_task(h.feed(message_update(document=doc, user_id=1)))
+    await asyncio.wait_for(h.vision.started.wait(), 5)
+    second = asyncio.create_task(h.feed(message_update(document=doc, user_id=2)))
+    for _ in range(50):
+        if fa.queued(1) in h.session.texts():
+            break
+        await asyncio.sleep(0.02)
+    assert fa.queued(1) in h.session.texts()
+    assert len(h.vision.images) == 1  # the second job waits for the provider slot
+    h.vision.block.set()
+    await asyncio.wait_for(asyncio.gather(first, second), 10)
+    assert len(h.vision.images) == 2
+    assert h.ctx.scheduler.unfinished() == 0
 
 
 # ------------------------------------------------------------------ failures and cleanup

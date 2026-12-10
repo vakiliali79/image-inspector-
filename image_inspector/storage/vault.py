@@ -42,6 +42,14 @@ declare_event(
 declare_event("orphan_blobs_removed", count=IntField(0, 10**9))
 
 
+OPEN_STAGES: Final[frozenset[str]] = frozenset({"queued", "pass1", "pass2", "persisting"})
+FINAL_STAGES: Final[frozenset[str]] = frozenset({"completed", "failed", "cancelled", "interrupted"})
+
+
+class DuplicateSourceError(StorageError):
+    """The Telegram message of this job was already accepted (P8 idempotency)."""
+
+
 def blob_aad(account_id: str, image_id: str, kind: str, blob_id: str) -> bytes:
     return aead.aad("blob", account_id, image_id, kind, blob_id)
 
@@ -257,11 +265,18 @@ class Vault:
         original: bytes,
         prepared: bytes,
         thumb: bytes,
+        content_hmac: str | None = None,
+        source_hash: str | None = None,
+        job_id: str | None = None,
     ) -> tuple[str, str]:
-        """Encrypt and persist an image and open a processing job. Returns
-        (image_id, job_id). The original bytes are stored exactly as received."""
+        """Encrypt and persist an image and open a processing job in stage ``queued``.
+        Returns (image_id, job_id). The original bytes are stored exactly as received.
+
+        ``source_hash`` (keyed hash of chat and message ID, P8) is inserted into
+        ``job_sources`` in the same transaction: a second delivery of the same message
+        fails with :class:`DuplicateSourceError` and stores nothing."""
         image_id = secrets.token_hex(16)
-        job_id = secrets.token_hex(16)
+        job_id = job_id or secrets.token_hex(16)
         now = self.clock.now()
         blob_ids = {kind: new_blob_id() for kind in BLOB_KINDS}
         written: list[str] = []
@@ -282,16 +297,26 @@ class Vault:
                 conn.execute(
                     "INSERT INTO images (id, user_key, received_at, source, format, width, height,"
                     " original_bytes, prepared_bytes, thumb_bytes, stored_bytes, blob_original,"
-                    " blob_prepared, blob_thumb) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    " blob_prepared, blob_thumb, content_hmac)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (image_id, user_key, now, source, fmt, width, height, len(original),
                      len(prepared), len(thumb), stored, blob_ids["original"],
-                     blob_ids["prepared"], blob_ids["thumb"]),
+                     blob_ids["prepared"], blob_ids["thumb"], content_hmac),
                 )  # fmt: skip
                 conn.execute(
                     "INSERT INTO processing_jobs (id, user_key, image_id, stage, queued_at,"
-                    " started_at, status) VALUES (?, ?, ?, 'processing', ?, ?, 'pending')",
-                    (job_id, user_key, image_id, now, now),
+                    " status, content_hmac) VALUES (?, ?, ?, 'queued', ?, 'pending', ?)",
+                    (job_id, user_key, image_id, now, content_hmac),
                 )
+                if source_hash is not None:
+                    try:
+                        conn.execute(
+                            "INSERT INTO job_sources (source_hash, user_key, job_id)"
+                            " VALUES (?, ?, ?)",
+                            (source_hash, user_key, job_id),
+                        )
+                    except sqlite3.IntegrityError:
+                        raise DuplicateSourceError("message already processed") from None
         except BaseException:
             for blob_id in written:
                 with contextlib.suppress(StorageError):
@@ -341,14 +366,122 @@ class Vault:
         except aead.CryptoError:
             raise StorageError("text damaged") from None
 
-    def finish_job(self, user_key: str, job_id: str, *, status: str, reason: str | None) -> None:
+    def finish_job(
+        self,
+        user_key: str,
+        job_id: str,
+        *,
+        status: str,
+        reason: str | None,
+        stage: str | None = None,
+    ) -> None:
+        """Close a job. ``stage`` defaults to ``completed`` for ``ok`` and ``failed``
+        otherwise; ``cancelled`` and ``interrupted`` are passed explicitly (Plan §19.1)."""
+        final = stage or ("completed" if status == "ok" else "failed")
+        if final not in FINAL_STAGES:
+            raise StorageError("invalid job stage")
         with self._tx() as conn:
             conn.execute(
-                "UPDATE processing_jobs SET stage = 'done', status = ?, technical_reason = ?,"
-                " finished_at = ?, pass1_state = ? WHERE id = ? AND user_key = ?",
-                (status, reason, self.clock.now(), "ok" if status == "ok" else "failed",
-                 job_id, user_key),
+                "UPDATE processing_jobs SET stage = ?, status = ?, technical_reason = ?,"
+                " finished_at = ?, pass1_state = CASE WHEN ? = 'ok' THEN 'ok'"
+                " WHEN pass1_state = 'sent' OR ? = 'failed' THEN 'failed' ELSE pass1_state END"
+                " WHERE id = ? AND user_key = ?",
+                (final, status, reason, self.clock.now(), status, final, job_id, user_key),
             )  # fmt: skip
+
+    def set_stage(self, user_key: str, job_id: str, stage: str) -> None:
+        """Move an open job to an intermediate stage (``queued``, ``pass1``, ``pass2``,
+        ``persisting``). Finished jobs are never changed (Plan §19.7)."""
+        if stage not in OPEN_STAGES:
+            raise StorageError("invalid job stage")
+        with self._tx() as conn:
+            conn.execute(
+                "UPDATE processing_jobs SET stage = ?,"
+                " started_at = CASE WHEN ? = 'pass1'"
+                " THEN COALESCE(started_at, ?) ELSE started_at END,"
+                " pass1_state = CASE WHEN ? = 'pass1' THEN 'sent' ELSE pass1_state END"
+                " WHERE id = ? AND user_key = ? AND stage NOT IN ('completed', 'failed',"
+                " 'cancelled', 'interrupted')",
+                (stage, stage, self.clock.now(), stage, job_id, user_key),
+            )
+
+    def request_cancel(self, user_key: str, job_id: str) -> None:
+        with self._tx() as conn:
+            conn.execute(
+                "UPDATE processing_jobs SET cancel_requested = 1 WHERE id = ? AND user_key = ?",
+                (job_id, user_key),
+            )
+
+    def create_job(self, user_key: str, image_id: str, *, reused_from: str | None = None) -> str:
+        """A new job for an image already stored (explicit re-analysis, D14)."""
+        if self._image_row(user_key, image_id)[3] is not None:
+            raise StorageError("image not found")  # in Recently Deleted: never re-analysed
+        job_id = secrets.token_hex(16)
+        with self._tx() as conn:
+            conn.execute(
+                "INSERT INTO processing_jobs (id, user_key, image_id, stage, queued_at, status,"
+                " reused_from) VALUES (?, ?, ?, 'queued', ?, 'pending', ?)",
+                (job_id, user_key, image_id, self.clock.now(), reused_from),
+            )
+        return job_id
+
+    def find_reusable(self, user_key: str, content_hmac: str) -> tuple[str, str] | None:
+        """(image_id, job_id) of this user's newest **active** image with identical bytes
+        and a completed pass 1. Deleted or purged images are never reused (§19.5)."""
+        row = self.conn.execute(
+            "SELECT i.id, j.id FROM images i JOIN processing_jobs j"
+            " ON j.image_id = i.id AND j.user_key = i.user_key"
+            " JOIN extraction_texts t ON t.job_id = j.id AND t.user_key = j.user_key"
+            " WHERE i.user_key = ? AND i.content_hmac = ? AND i.deleted_at IS NULL"
+            " AND j.status = 'ok' ORDER BY j.finished_at DESC LIMIT 1",
+            (user_key, content_hmac),
+        ).fetchone()
+        return (str(row[0]), str(row[1])) if row else None
+
+    def source_seen(self, source_hash: str) -> bool:
+        return (
+            self.conn.execute(
+                "SELECT 1 FROM job_sources WHERE source_hash = ?", (source_hash,)
+            ).fetchone()
+            is not None
+        )
+
+    def recover_jobs(self) -> tuple[list[tuple[str, str, str]], int]:
+        """Start-up recovery (Plan §19.7). Jobs still ``queued`` (stored, nothing sent)
+        are returned for re-queueing as (user_key, job_id, image_id); jobs whose request
+        may have been sent (``pass1``/``pass2``/``persisting``, legacy ``processing``)
+        without a stored result become ``interrupted`` and are never re-sent."""
+        now = self.clock.now()
+        with self._tx() as conn:
+            requeue = [
+                (str(r[0]), str(r[1]), str(r[2]))
+                for r in conn.execute(
+                    "SELECT j.user_key, j.id, j.image_id FROM processing_jobs j JOIN images i"
+                    " ON i.id = j.image_id AND i.user_key = j.user_key"
+                    " WHERE j.stage = 'queued' AND i.deleted_at IS NULL ORDER BY j.queued_at"
+                ).fetchall()
+            ]
+            interrupted = conn.execute(
+                "UPDATE processing_jobs SET stage = 'interrupted', status = 'interrupted',"
+                " technical_reason = 'E_INTERRUPTED', finished_at = ?,"
+                " pass1_state = CASE WHEN pass1_state = 'ok' THEN 'ok' ELSE 'unknown' END"
+                " WHERE stage IN ('pass1', 'pass2', 'persisting', 'processing')",
+                (now,),
+            ).rowcount
+            conn.execute(
+                "UPDATE processing_jobs SET stage = 'cancelled', status = 'cancelled',"
+                " finished_at = ? WHERE stage = 'queued' AND image_id IN"
+                " (SELECT id FROM images WHERE deleted_at IS NOT NULL)",
+                (now,),
+            )
+        return requeue, interrupted
+
+    def job_state(self, user_key: str, job_id: str) -> tuple[str, str] | None:
+        row = self.conn.execute(
+            "SELECT stage, status FROM processing_jobs WHERE id = ? AND user_key = ?",
+            (job_id, user_key),
+        ).fetchone()
+        return (str(row[0]), str(row[1])) if row else None
 
     def record_usage(self, user_key: str, job_id: str, attempts: list[UsageAttempt]) -> None:
         now = self.clock.now()

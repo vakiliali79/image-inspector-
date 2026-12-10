@@ -113,5 +113,24 @@ class AdmissionControl:
         position = max(0, len(self._active) - self._workers)
         return Admission(True, position=position)
 
+    def check_rate(self, user_key: str) -> ErrorCode | None:
+        """Per-user requests per minute only (P8: capacity and per-user concurrency are
+        the fair scheduler's job, ``queue/scheduler.py``). Records the request when
+        allowed; returns the refusal code otherwise. Same memory cap as ``try_admit``."""
+        if not self._open:
+            return ErrorCode.SHUTTING_DOWN
+        now = self._clock()
+        self._expire(now)
+        history = self._history.get(user_key)
+        if history is not None and len(history) >= self._per_minute:
+            return ErrorCode.RATE_LIMITED
+        if history is None and len(self._history) >= self._max_users:
+            return ErrorCode.QUEUE_FULL  # hard cap: fail closed
+        if history is None:
+            history = self._history[user_key] = deque()
+        history.append(now)
+        self._arrivals.append((now, user_key))
+        return None
+
     def release(self, user_key: str) -> None:
         self._active.discard(user_key)

@@ -13,8 +13,15 @@ refused; ``aborted``, ``insufficient_system_resource`` or an API error object �
 unavailable; an envelope that is not Chat Completions JSON, or no usable answer text →
 bad response. The answer text is never rejected for its form or structure. Each 200
 response logs its shape (``vision_response_shape``), never its content.
-One retry, after a short pause, is made only for 500/503/504 and network errors. There
-is no OCR fallback and no other provider.
+Retries follow the P8 policy (``queue/resilience.py``; Plan §19.3): up to
+``max_retries`` (default 3) for a connection failure before sending, HTTP 429 (honouring
+``Retry-After``), HTTP 500/502/503 and 200 answers reporting ``aborted`` or
+``insufficient_system_resource``; **never** after a read timeout or a broken connection
+once the request was sent (it may have been processed and billed), never for 504 and
+never for permanent errors. A circuit breaker pauses every request after repeated
+429/5xx failures; a global pacer limits requests per minute; a deadline bounds each pass.
+Every attempt is returned for its own usage row. There is no OCR fallback and no other
+provider.
 
 Privacy: the API key is sent only in the ``Authorization`` header and never logged;
 log events carry the outcome, the HTTP status, token counts and timing only, never
@@ -26,8 +33,10 @@ import asyncio
 import base64
 import json
 import logging
+import random
 import time
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from typing import Any, Final
 
 import aiohttp
@@ -35,13 +44,21 @@ import aiohttp
 from image_inspector.errors import ErrorCode, VisionError
 from image_inspector.log_fields import BoolField, EnumField, IntField
 from image_inspector.logging_setup import declare_event, log_event
+from image_inspector.queue.resilience import (
+    RETRYABLE,
+    CircuitBreaker,
+    RequestPacer,
+    RetryClass,
+    RetryPolicy,
+    parse_retry_after,
+)
 from image_inspector.vision.prompt import SYSTEM_PROMPT, USER_PROMPT
 
 logger = logging.getLogger(__name__)
 
-RETRY_DELAY_SECONDS: Final[float] = 2.0
 MAX_RESPONSE_BYTES: Final[int] = 2 * 1024 * 1024
-_RETRYABLE_STATUS: Final[frozenset[int]] = frozenset({500, 503, 504})
+_SERVER_STATUS: Final[frozenset[int]] = frozenset({500, 502, 503})
+_SERVER_REASONS: Final[frozenset[str]] = frozenset({"aborted", "insufficient_system_resource"})
 _STATUS_CODES: Final[dict[int, ErrorCode]] = {
     400: ErrorCode.VISION_REJECTED,
     401: ErrorCode.VISION_AUTH,
@@ -61,7 +78,10 @@ declare_event(
     "vision_request",
     outcome=EnumField(_OUTCOMES),
     http_status=IntField(0, 599),
-    attempt=IntField(1, 2),
+    attempt=IntField(1, 11),
+    retry_class=EnumField(
+        {"none", "before_send", "rate_limited", "server", "uncertain", "permanent"}
+    ),
     image_kb=IntField(0, 64 * 1024),
     input_units=IntField(0, 10_000_000),
     output_units=IntField(0, 10_000_000),
@@ -166,6 +186,29 @@ class VisionResult:
 class _Reply:
     status: int
     body: bytes
+    retry_after: str | None = None
+
+
+@dataclass
+class Reliability:
+    """Shared retry policy, circuit breaker and pacer (one per process)."""
+
+    policy: RetryPolicy = field(default_factory=RetryPolicy)
+    breaker: CircuitBreaker = field(default_factory=CircuitBreaker)
+    pacer: RequestPacer | None = None
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
+    monotonic: Callable[[], float] = time.monotonic
+    rng: random.Random | None = None
+
+
+def _classify(status: int, reason: str | None) -> RetryClass:
+    if status == 429:
+        return "rate_limited"
+    if status in _SERVER_STATUS or (status == 200 and reason in _SERVER_REASONS):
+        return "server"
+    if status in (504, 408):
+        return "uncertain"
+    return "permanent"
 
 
 def build_request(model: str, image_jpeg: bytes, max_tokens: int) -> dict[str, Any]:
@@ -379,14 +422,24 @@ def _elapsed_ms(started: float) -> int:
 class DeepSeekVision:
     """Sends one image per call to the configured DeepSeek model."""
 
-    def __init__(self, config: VisionConfig, session: aiohttp.ClientSession | None = None):
+    def __init__(
+        self,
+        config: VisionConfig,
+        session: aiohttp.ClientSession | None = None,
+        reliability: Reliability | None = None,
+    ):
         self._config = config
         self._session = session
         self._own_session = session is None
+        self.reliability = reliability or Reliability()
 
     @property
     def configured(self) -> bool:
         return bool(self._config.api_key)
+
+    @property
+    def model(self) -> str:
+        return self._config.model
 
     async def close(self) -> None:
         if self._own_session and self._session is not None:
@@ -413,45 +466,97 @@ class DeepSeekVision:
             if len(data) > MAX_RESPONSE_BYTES:
                 log_shape(ResponseShape(reason="too_large"))
                 raise VisionError(ErrorCode.VISION_BAD_RESPONSE)
-            return _Reply(response.status, data)
+            return _Reply(response.status, data, response.headers.get("Retry-After"))
 
-    async def analyse(self, image_jpeg: bytes) -> VisionResult:
-        """Analyse one prepared JPEG. Raises :class:`VisionError` on any failure."""
+    async def analyse(
+        self, image_jpeg: bytes, *, stop: Callable[[], bool] | None = None
+    ) -> VisionResult:
+        """Analyse one prepared JPEG. Raises :class:`VisionError` on any failure.
+
+        ``stop``: checked before every retry; when it returns True (the job was
+        cancelled in flight) no further request is sent (Plan §19.4)."""
         if not self.configured:
             raise VisionError(ErrorCode.VISION_NOT_CONFIGURED)
         body = json.dumps(
             build_request(self._config.model, image_jpeg, self._config.max_tokens),
             ensure_ascii=False,
         ).encode("utf-8")
-        image_kb = len(image_jpeg) // 1024
+        return await self.send(body, len(image_jpeg) // 1024, stop=stop)
+
+    async def send(
+        self, body: bytes, image_kb: int, *, stop: Callable[[], bool] | None = None
+    ) -> VisionResult:
+        """POST one Chat Completions request under the retry policy."""
+        rel = self.reliability
+        policy = rel.policy
+        deadline = rel.monotonic() + policy.deadline_seconds
         attempts: list[AttemptUsage] = []
-        for attempt in (1, 2):
+        attempt = 0
+        while True:
+            attempt += 1
+            await self._wait_for_breaker(deadline, attempts)
+            if rel.pacer is not None:
+                await rel.pacer.wait_turn()
             started = time.monotonic()
             status = 0
             usage: dict[str, int | None] = {}
+            retry_after: float | None = None
             try:
                 reply = await self._post(body)
                 status = reply.status
                 usage = usage_of(reply.body)
+                retry_after = parse_retry_after(reply.retry_after)
                 if status == 200:
-                    result, p_tokens, c_tokens = parse_response(reply.body)
-                    self._log("ok", status, attempt, image_kb, started, p_tokens, c_tokens)
-                    attempts.append(AttemptUsage(attempt, "ok", _elapsed_ms(started), **usage))
-                    return VisionResult(result.text, result.truncated, tuple(attempts))
-                code = _STATUS_CODES.get(status, ErrorCode.VISION_UNAVAILABLE)
-                retry = status in _RETRYABLE_STATUS
+                    shape, result, code = inspect_response(reply.body)
+                    log_shape(shape)
+                    if result is not None:
+                        rel.breaker.record_success()
+                        self._log("ok", status, attempt, image_kb, started,
+                                  usage["prompt_tokens"] or 0, usage["completion_tokens"] or 0,
+                                  "none")  # fmt: skip
+                        attempts.append(AttemptUsage(attempt, "ok", _elapsed_ms(started), **usage))
+                        return VisionResult(result.text, result.truncated, tuple(attempts))
+                    kind = _classify(status, shape.reason)
+                else:
+                    code = _STATUS_CODES.get(status, ErrorCode.VISION_UNAVAILABLE)
+                    kind = _classify(status, None)
             except VisionError as exc:
-                code, retry = exc.code, False
+                code, kind = exc.code, "permanent"
+            except aiohttp.ClientConnectorError:
+                # The connection was never established: nothing was sent.
+                code, kind = ErrorCode.VISION_NETWORK, "before_send"
             except TimeoutError:
-                code, retry = ErrorCode.VISION_TIMEOUT, False
+                code, kind = ErrorCode.VISION_TIMEOUT, "uncertain"
             except aiohttp.ClientError:
-                code, retry = ErrorCode.VISION_NETWORK, True
-            self._log(code.value, status, attempt, image_kb, started, 0, 0)
+                # Broken after the request may have been sent: may have been billed.
+                code, kind = ErrorCode.VISION_NETWORK, "uncertain"
+            self._log(code.value, status, attempt, image_kb, started, 0, 0, kind)
             attempts.append(AttemptUsage(attempt, code.value, _elapsed_ms(started), **usage))
-            if not retry or attempt == 2:
+            if kind in ("rate_limited", "server"):
+                rel.breaker.record_failure(retry_after)
+            if (
+                kind not in RETRYABLE
+                or attempt > policy.max_retries
+                or (stop is not None and stop())
+            ):
                 raise VisionError(code, tuple(attempts))
-            await asyncio.sleep(RETRY_DELAY_SECONDS)
-        raise VisionError(ErrorCode.VISION_UNAVAILABLE)  # pragma: no cover - loop returns
+            pause = policy.delay(attempt, rel.rng)
+            if retry_after is not None:
+                pause = max(pause, retry_after)
+            if rel.monotonic() + pause > deadline:
+                raise VisionError(code, tuple(attempts))
+            await rel.sleep(pause)
+
+    async def _wait_for_breaker(self, deadline: float, attempts: list[AttemptUsage]) -> None:
+        """An open breaker pauses the request (it waits; nothing is dropped) until the
+        cool-down ends or the pass deadline would be passed."""
+        rel = self.reliability
+        remaining = rel.breaker.remaining()
+        if remaining <= 0:
+            return
+        if rel.monotonic() + remaining > deadline:
+            raise VisionError(ErrorCode.PROVIDER_PAUSED, tuple(attempts))
+        await rel.sleep(remaining)
 
     @staticmethod
     def _log(
@@ -462,6 +567,7 @@ class DeepSeekVision:
         started: float,
         prompt_tokens: int,
         completion_tokens: int,
+        retry_class: str,
     ) -> None:
         log_event(
             logger,
@@ -469,7 +575,8 @@ class DeepSeekVision:
             "vision_request",
             outcome=outcome,
             http_status=status,
-            attempt=attempt,
+            attempt=min(attempt, 11),
+            retry_class=retry_class,
             image_kb=min(image_kb, 64 * 1024),
             input_units=min(prompt_tokens, 10_000_000),
             output_units=min(completion_tokens, 10_000_000),

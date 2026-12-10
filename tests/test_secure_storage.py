@@ -451,7 +451,10 @@ def test_migration_from_v1_backup_and_rerun(tmp_path: Path) -> None:
     db = Database(path, backup_dir=tmp_path / "pre")
     db.open()
     assert db.migration is not None
-    assert (db.migration.from_version, db.migration.to_version) == (1, 2)
+    assert (db.migration.from_version, db.migration.to_version) == (
+        1,
+        migrate_module.target_version(),
+    )
     backup = db.migration.backup
     assert backup is not None
     assert backup.stat().st_mode & 0o077 == 0
@@ -466,7 +469,7 @@ def test_migration_from_v1_backup_and_rerun(tmp_path: Path) -> None:
     db.open()  # re-run: no-op, no second backup
     assert db.migration is not None
     assert db.migration.backup is None
-    assert db.migration.from_version == db.migration.to_version == 2
+    assert db.migration.from_version == db.migration.to_version == migrate_module.target_version()
     db.close()
     assert len(list((tmp_path / "pre").iterdir())) == 1
 

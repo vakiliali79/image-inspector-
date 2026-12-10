@@ -68,7 +68,10 @@ def _count(db: Database, table: str, user_key: str | None = None) -> int:
 
 # The aggregate tables hold no content: the complete, reviewed column set.
 # Any new column must be added here deliberately.
-_AGGREGATE_COST = {"input_tokens", "output_tokens", "cost_micro", "cost_unknown"}
+_AGGREGATE_COST = {
+    "input_tokens", "output_tokens", "cost_micro", "cost_unknown",
+    "requests", "cost_reserved_micro",  # P8: request-job count and limit reservations
+}  # fmt: skip
 EXPECTED_COLUMNS = {
     "user_settings": {"user_key", "settings_json", "created_day", "last_seen_day"},
     "user_daily_usage": {"user_key", "day", "images", "total_ms", "errors"} | _AGGREGATE_COST,

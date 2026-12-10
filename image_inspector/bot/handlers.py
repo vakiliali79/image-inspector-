@@ -5,7 +5,9 @@ IDs or raw Telegram user IDs. The raw user ID is used only for the access check 
 to derive the pseudonymous ``user_key``; it is never passed further.
 """
 
+import asyncio
 import contextlib
+import html
 import logging
 import math
 import time
@@ -51,11 +53,15 @@ from image_inspector.logging_setup import (
     log_event,
 )
 from image_inspector.pricing import format_usd
+from image_inspector.pricing import select as pricing_select
+from image_inspector.queue.idempotency import KeyedHashes, SeenSources
+from image_inspector.queue.scheduler import AdmissionRefused, FairScheduler, Ticket, TicketCancelled
+from image_inspector.queue.usage_limits import LimitDecision, UsageLimits, worst_case_micro
 from image_inspector.security.pseudonym import Pseudonymizer
 from image_inspector.security.tempfiles import TempStorage
 from image_inspector.storage.db import AsyncDatabase, EventStatus, UserSettings
 from image_inspector.storage.keys import KeysUnavailableError
-from image_inspector.storage.vault import QuotaExceededError
+from image_inspector.storage.vault import DuplicateSourceError, QuotaExceededError
 from image_inspector.vision.client import AttemptUsage, VisionResult
 from image_inspector.workers.supervisor import JobOutcome
 
@@ -83,7 +89,17 @@ _AIOGRAM_ERRORS: Final[frozenset[str]] = frozenset(
 BOT_ERROR_TYPE_FIELD: Final[EnumField] = EnumField(EXCEPTION_TYPE_FIELD.values | _AIOGRAM_ERRORS)
 ImageKind = Literal["photo", "document"]
 _STAGES: Final[frozenset[str]] = frozenset(
-    {"precheck", "admission", "download", "worker", "vision", "maintenance", "quota", "storage"}
+    {
+        "precheck",
+        "admission",
+        "download",
+        "worker",
+        "vision",
+        "maintenance",
+        "quota",
+        "storage",
+        "limits",
+    }
 )
 
 declare_event("update_failed", error_type=BOT_ERROR_TYPE_FIELD)
@@ -103,6 +119,15 @@ declare_event(
     txt=EnumField({"none", "long", "requested"}),
 )
 declare_event("report_failed", error_type=BOT_ERROR_TYPE_FIELD)
+# P8 queue events: counts and outcomes only.
+declare_event("duplicate_update")
+declare_event("duplicate_reused")
+declare_event("job_cancelled", stage=EnumField({"queued", "in_flight"}))
+declare_event(
+    "job_cancel_requested",
+    outcome=EnumField({"queued", "in_flight", "not_cancellable", "unknown"}),
+)
+declare_event("jobs_recovered", requeued=IntField(0, 1_000_000), interrupted=IntField(0, 1_000_000))
 
 
 def _error_type(exc: BaseException) -> str:
@@ -116,7 +141,9 @@ class JobRunner(Protocol):
 class VisionAnalyser(Protocol):
     """The DeepSeek client (vision/client.py); raises VisionError on any failure."""
 
-    async def analyse(self, image_jpeg: bytes) -> VisionResult: ...
+    async def analyse(
+        self, image_jpeg: bytes, *, stop: Callable[[], bool] | None = None
+    ) -> VisionResult: ...
 
 
 @dataclass
@@ -132,6 +159,14 @@ class BotContext:
     active_jobs: set[Path] = field(default_factory=set)
     # Secure storage (P7); None when STORAGE_ENABLED is false (earlier behaviour).
     storage: StorageBridge | None = None
+    # P8: fair queue, usage limits, idempotency keys.
+    scheduler: FairScheduler = field(default_factory=FairScheduler)
+    limits: UsageLimits | None = None
+    hashes: KeyedHashes | None = None
+    seen: SeenSources = field(default_factory=SeenSources)
+    # (user_key, content key) -> future resolved with the image ID when that job ends.
+    inflight: dict[tuple[str, str], "asyncio.Future[str | None]"] = field(default_factory=dict)
+    background: set["asyncio.Task[None]"] = field(default_factory=set)
 
 
 # ------------------------------------------------------------------ safe Telegram calls
@@ -235,6 +270,9 @@ CB_TR_PURGE_YES: Final[str] = "tr:purc:"
 CB_TR_EMPTY: Final[str] = "tr:emp"
 CB_TR_EMPTY_YES: Final[str] = "tr:empc"
 CB_TR_NO: Final[str] = "tr:no"
+# P8: cancel a job (job ID follows) and re-analyse a stored image (image ID follows).
+CB_JOB_CANCEL: Final[str] = "job:cx:"
+CB_JOB_REANALYSE: Final[str] = "job:re:"
 TRASH_LIST_MAX: Final[int] = 10
 SETTINGS_CALLBACKS: Final[frozenset[str]] = frozenset(
     {CB_DETAIL, CB_TXT, CB_LOW, CB_DELETE, CB_DELETE_YES, CB_DELETE_NO}
@@ -317,9 +355,13 @@ async def _trash_view(ctx: BotContext, user_key: str) -> tuple[str, InlineKeyboa
         deleted = datetime.fromtimestamp(item.deleted_at or 0, UTC).date().isoformat()
         left = max(0, math.ceil(((item.purge_after or now) - now) / 86_400))
         lines.append(
-            fa.trash_item(index=n, deleted_day=deleted, days_left=left,
-                          size_kb=max(1, item.stored_bytes // 1024))
-        )  # fmt: skip
+            fa.trash_item(
+                index=n,
+                deleted_day=deleted,
+                days_left=left,
+                size_kb=max(1, item.stored_bytes // 1024),
+            )
+        )
     return "\n".join(lines), trash_keyboard([i.id for i in shown])
 
 
@@ -495,6 +537,35 @@ def build_router() -> Router:
         if message is not None:
             await _safe(message.edit_text(text, reply_markup=markup))
 
+    @router.callback_query(F.data.startswith("job:"))
+    async def on_job_button(query: CallbackQuery, ctx: BotContext, event_from_user: User) -> None:
+        user_key = ctx.pseudonymizer.user_key(event_from_user.id)
+        message = query.message if isinstance(query.message, Message) else None
+        data = query.data or ""
+        if data.startswith(CB_JOB_CANCEL):
+            job_id = _image_id(data, CB_JOB_CANCEL)
+            if job_id is None:
+                await _safe(query.answer(fa.CANCEL_NOT_POSSIBLE))
+                return
+            text = await cancel_job(ctx, user_key, job_id)
+            await _safe(query.answer(text))
+            if text != fa.CANCEL_NOT_POSSIBLE and message is not None:
+                await _safe(message.edit_reply_markup(reply_markup=None))
+            return
+        if data.startswith(CB_JOB_REANALYSE):
+            image_id = _image_id(data, CB_JOB_REANALYSE)
+            await _safe(query.answer())
+            if image_id is None or message is None:
+                return
+            if ctx.storage is None:
+                await _safe(message.answer(fa.STORAGE_OFF))
+                return
+            task = asyncio.create_task(reanalyse(ctx, message, user_key, image_id))
+            ctx.background.add(task)
+            task.add_done_callback(ctx.background.discard)
+            return
+        await _safe(query.answer())
+
     @router.message(F.photo)
     async def on_photo(message: Message, ctx: BotContext, bot: Bot, event_from_user: User) -> None:
         photo = message.photo[-1] if message.photo else None
@@ -502,9 +573,15 @@ def build_router() -> Router:
             await _reply(message, fa.NOT_IMAGE_MESSAGE)
             return
         await process_image(
-            message, ctx, bot, event_from_user.id,
-            kind="photo", file_id=photo.file_id, file_size=photo.file_size, mime_type=None,
-        )  # fmt: skip
+            message,
+            ctx,
+            bot,
+            event_from_user.id,
+            kind="photo",
+            file_id=photo.file_id,
+            file_size=photo.file_size,
+            mime_type=None,
+        )
 
     @router.message(F.document)
     async def on_document(
@@ -514,10 +591,15 @@ def build_router() -> Router:
         if document is None:  # pragma: no cover - guaranteed by the filter
             return
         await process_image(
-            message, ctx, bot, event_from_user.id,
-            kind="document", file_id=document.file_id, file_size=document.file_size,
+            message,
+            ctx,
+            bot,
+            event_from_user.id,
+            kind="document",
+            file_id=document.file_id,
+            file_size=document.file_size,
             mime_type=document.mime_type or "application/octet-stream",
-        )  # fmt: skip
+        )
 
     @router.message()
     async def on_other(message: Message) -> None:
@@ -541,10 +623,15 @@ async def _record(
     t = totals(priced or [])
     try:
         await ctx.db.record_job(
-            user_key, status=status, error_code=code, duration_ms=duration_ms,
-            input_tokens=t.input_tokens, output_tokens=t.output_tokens,
-            cost_micro=t.cost_micro, cost_unknown=t.cost_unknown,
-        )  # fmt: skip
+            user_key,
+            status=status,
+            error_code=code,
+            duration_ms=duration_ms,
+            input_tokens=t.input_tokens,
+            output_tokens=t.output_tokens,
+            cost_micro=t.cost_micro,
+            cost_unknown=t.cost_unknown,
+        )
     except StorageError as exc:
         log_event(logger, logging.ERROR, "storage_failed", error_code=exc.code.value)
 
@@ -565,13 +652,15 @@ def usage_lines(priced: list[PricedAttempt]) -> list[str]:
         return []
     lines = [
         fa.usage_line(
-            attempt=a.usage.attempt, attempts=len(priced),
+            attempt=a.usage.attempt,
+            attempts=len(priced),
             input_tokens=a.usage.prompt_tokens if a.usage.usage_available else None,
             output_tokens=a.usage.completion_tokens if a.usage.usage_available else None,
-            total_tokens=_total(a.usage), cost_usd=format_usd(a.cost_micro),
+            total_tokens=_total(a.usage),
+            cost_usd=format_usd(a.cost_micro),
         )
         for a in priced
-    ]  # fmt: skip
+    ]
     return [*lines, fa.USAGE_NOTE]
 
 
@@ -619,6 +708,93 @@ async def _prefs(ctx: BotContext, user_key: str) -> UserSettings:
         return UserSettings()
 
 
+def cancel_keyboard(job_id: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text=fa.BTN_CANCEL, callback_data=CB_JOB_CANCEL + job_id)]
+        ]
+    )
+
+
+def result_keyboard(image_id: str, *, reanalyse: bool = False) -> InlineKeyboardMarkup:
+    rows = [
+        [InlineKeyboardButton(text=fa.BTN_IMAGE_DELETE, callback_data=CB_IMG_DELETE + image_id)]
+    ]
+    if reanalyse:
+        rows.insert(
+            0,
+            [
+                InlineKeyboardButton(
+                    text=fa.BTN_REANALYSE, callback_data=CB_JOB_REANALYSE + image_id
+                )
+            ],
+        )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+@dataclass
+class JobView:
+    """One image's Telegram status message (edited in place, Plan §19.1)."""
+
+    chat: Message | None
+    status: Message | None = None
+    last_text: str | None = None
+
+    async def show(self, text: str, **kwargs: Any) -> None:
+        if text == self.last_text and not kwargs:
+            return
+        self.last_text = text
+        if self.chat is None:  # a job resumed after a restart: no chat to answer
+            return
+        if self.status is None:
+            self.status = await _reply(self.chat, text, **kwargs)
+        else:
+            await _edit(self.status, self.chat, text, **kwargs)
+
+
+async def _limit_check(ctx: BotContext, user_key: str, job_id: str | None) -> LimitDecision | None:
+    """None when no limits are configured (tests that build an old-style context)."""
+    if ctx.limits is None:
+        return None
+    reservation = await _reservation(ctx)
+    today = await ctx.db.today()
+    return await ctx.limits.check(user_key, today, reservation, job_id=job_id)
+
+
+async def _reservation(ctx: BotContext) -> int | None:
+    if ctx.limits is None:
+        return None
+    try:
+        conn = ctx.db.sync.connection
+        version = await ctx.db.run(pricing_select, conn, ctx.settings.deepseek_model, time.time())
+    except StorageError:
+        version = None
+    return worst_case_micro(version, ctx.limits.config)
+
+
+def _warnings(decision: LimitDecision | None) -> list[str]:
+    if decision is None:
+        return []
+    return [fa.limit_warning(w, decision.remaining_today) for w in decision.warnings]
+
+
+async def _source_is_new(ctx: BotContext, message: Message) -> bool | str | None:
+    """Idempotency (Plan §19.5). Returns the source key (or None without hashing), or
+    False when this Telegram message was already accepted."""
+    if ctx.hashes is None:
+        return None
+    key = ctx.hashes.source(message.chat.id, message.message_id)
+    if not ctx.seen.claim(key):
+        return False
+    if ctx.storage is not None:
+        try:
+            if await ctx.storage.source_seen(key):
+                return False
+        except StorageError:
+            pass
+    return key
+
+
 async def process_image(
     message: Message,
     ctx: BotContext,
@@ -630,11 +806,20 @@ async def process_image(
     file_size: int | None,
     mime_type: str | None,
 ) -> None:
-    """Pre-check → admission → download → worker → reply. Always cleans up."""
+    """Intake → admission → download → validation → storage → queue → pass 1 → reply.
+
+    Plan §19: every image is its own job with one status message and a cancel button;
+    the provider stage waits for a fair slot; limits are checked at intake and again
+    before the request; duplicates are idempotent; always cleans up."""
     settings = ctx.settings
     user_key = ctx.pseudonymizer.user_key(telegram_user_id)
     log_event(logger, logging.INFO, "image_received", kind=kind)
     correlation_id = get_correlation_id()
+    source = await _source_is_new(ctx, message)
+    if source is False:
+        log_event(logger, logging.INFO, "duplicate_update")
+        return
+    source_key = source if isinstance(source, str) else None
     try:
         precheck(file_size=file_size, mime_type=mime_type, max_bytes=settings.max_file_size_bytes)
     except ImageRejectedError as exc:
@@ -645,40 +830,122 @@ async def process_image(
         await _reply(message, fa.error(exc.code, correlation_id))
         return
 
-    admission = ctx.admission.try_admit(user_key)
-    if not admission.admitted:
-        code = admission.error_code or ErrorCode.INTERNAL
-        log_event(logger, logging.INFO, "image_rejected", stage="admission", error_code=code.value)
+    rate = ctx.admission.check_rate(user_key)
+    if rate is not None:
+        log_event(logger, logging.INFO, "image_rejected", stage="admission", error_code=rate.value)
+        await _reply(message, fa.error(rate, correlation_id))
+        return
+    bridge = ctx.storage
+    if bridge is not None:
+        # Secure storage: no new image unless the current key is held (Plan §7.2), and
+        # no upload past the quota (Plan §7.5); both before any download or cost.
+        if not await bridge.available():
+            log_event(
+                logger,
+                logging.INFO,
+                "image_rejected",
+                stage="maintenance",
+                error_code=ErrorCode.STORAGE.value,
+            )
+            await _reply(message, fa.MAINTENANCE)
+            return
+        try:
+            await bridge.check_quota(user_key, file_size or settings.max_file_size_bytes)
+        except QuotaExceededError:
+            log_event(
+                logger,
+                logging.INFO,
+                "image_rejected",
+                stage="quota",
+                error_code=ErrorCode.STORAGE.value,
+            )
+            await _reply(message, fa.quota_exceeded(fa.size_text(bridge.quota_bytes)))
+            return
+    decision = await _limit_check(ctx, user_key, None)
+    if decision is not None and not decision.allowed:
+        code = decision.code or ErrorCode.INTERNAL
+        log_event(logger, logging.INFO, "image_rejected", stage="limits", error_code=code.value)
         await _reply(message, fa.error(code, correlation_id))
         return
-
-    started = time.monotonic()
-    job_dir: Path | None = None
-    handed_over = False
-    status: Message | None = None
-    bridge = ctx.storage
     try:
-        if bridge is not None:
-            # Secure storage: no new image unless the current key is held (Plan §7.2),
-            # and no upload past the quota (Plan §7.5); both before any download or cost.
-            if not await bridge.available():
-                log_event(logger, logging.INFO, "image_rejected", stage="maintenance",
-                          error_code=ErrorCode.STORAGE.value)  # fmt: skip
-                await _reply(message, fa.MAINTENANCE)
-                return
-            try:
-                await bridge.check_quota(user_key, file_size or settings.max_file_size_bytes)
-            except QuotaExceededError:
-                log_event(logger, logging.INFO, "image_rejected", stage="quota",
-                          error_code=ErrorCode.STORAGE.value)  # fmt: skip
-                await _reply(message, fa.quota_exceeded(fa.size_text(bridge.quota_bytes)))
-                return
+        ticket = ctx.scheduler.admit(user_key)
+    except AdmissionRefused as refused:
+        log_event(
+            logger, logging.INFO, "image_rejected", stage="admission", error_code=refused.code.value
+        )
+        await _reply(message, fa.error(refused.code, correlation_id))
+        return
+    view = JobView(message)
+    try:
         if kind == "photo":
             await _reply(message, fa.PHOTO_HINT)
-        status = await _reply(message, fa.RECEIVING)
+        await view.show(fa.RECEIVING, reply_markup=cancel_keyboard(ticket.job_id))
         await _safe(bot.send_chat_action(message.chat.id, ChatAction.TYPING))
-        job_dir = ctx.temp.create_job_dir()
-        ctx.active_jobs.add(job_dir)
+        prepared = await _intake(
+            ctx,
+            bot,
+            ticket,
+            view,
+            user_key,
+            kind=kind,
+            file_id=file_id,
+            source_key=source_key,
+            correlation_id=correlation_id,
+        )
+        if prepared is None:
+            return
+        image, image_id, content = prepared
+        try:
+            await _provider_stage(
+                ctx,
+                ticket,
+                view,
+                user_key,
+                image,
+                image_id,
+                correlation_id=correlation_id,
+                warnings=_warnings(decision),
+            )
+        finally:
+            _release_inflight(ctx, user_key, content, image_id)
+    except Exception as exc:
+        log_event(logger, logging.ERROR, "update_failed", error_type=_error_type(exc))
+        await view.show(fa.error(ErrorCode.INTERNAL, correlation_id))
+    finally:
+        ctx.scheduler.finish(ticket)
+
+
+def _release_inflight(
+    ctx: BotContext, user_key: str, content: str | None, image_id: str | None
+) -> None:
+    if content is None:
+        return
+    waiter = ctx.inflight.pop((user_key, content), None)
+    if waiter is not None and not waiter.done():
+        waiter.set_result(image_id)
+
+
+async def _intake(
+    ctx: BotContext,
+    bot: Bot,
+    ticket: Ticket,
+    view: JobView,
+    user_key: str,
+    *,
+    kind: ImageKind,
+    file_id: str,
+    source_key: str | None,
+    correlation_id: str | None,
+) -> tuple[bytes, str | None, str | None] | None:
+    """Download and validate in the worker, then (storage on) handle duplicates and
+    store the image. Returns (prepared JPEG, image ID, content key) or None when the job
+    ended here (rejected, cancelled, reused duplicate)."""
+    settings = ctx.settings
+    started = time.monotonic()
+    job_dir = ctx.temp.create_job_dir()
+    ctx.active_jobs.add(job_dir)
+    handed_over = False
+    try:
         try:
             await download_to_job(
                 bot,
@@ -696,133 +963,432 @@ async def process_image(
                 logger, logging.INFO, "image_rejected", stage="download", error_code=exc.code.value
             )
             await _record(ctx, user_key, stage_status, exc.code, _ms(started))
-            await _edit(status, message, fa.error(exc.code, correlation_id))
-            return
+            await view.show(fa.error(exc.code, correlation_id))
+            return None
+        if ticket.cancel_requested:
+            await view.show(fa.CANCEL_QUEUED)
+            return None
+        bridge = ctx.storage
         # The exact bytes as received (Plan §7.1), read before the supervisor owns the dir.
         original = (job_dir / INPUT_NAME).read_bytes() if bridge is not None else b""
-        waiting = admission.position
-        await _edit(status, message, fa.queued(waiting) if waiting > 0 else fa.PROCESSING)
+        await view.show(fa.PROCESSING, reply_markup=cancel_keyboard(ticket.job_id))
         handed_over = True  # from here on the supervisor owns and deletes job_dir
         outcome = await ctx.runner.run_job(job_dir, INPUT_NAME)
-        if outcome.status == "ok":
-            if outcome.image is None:
-                raise VisionError(ErrorCode.INTERNAL)  # pragma: no cover - pipeline bug
-            stored: tuple[str, str] | None = None
-            if bridge is not None:
-                meta = outcome.metadata
-                try:
-                    stored = await bridge.store_image(
-                        user_key, source=kind, fmt=meta.format if meta else None,
-                        width=meta.original_width if meta else None,
-                        height=meta.original_height if meta else None,
-                        original=original, prepared=outcome.image,
-                        thumb=outcome.thumbnail or b"",
-                    )  # fmt: skip
-                except QuotaExceededError:
-                    log_event(logger, logging.INFO, "image_rejected", stage="quota",
-                              error_code=ErrorCode.STORAGE.value)  # fmt: skip
-                    await _edit(status, message,
-                                fa.quota_exceeded(fa.size_text(bridge.quota_bytes)))  # fmt: skip
-                    return
-                except StorageError as exc:
-                    maintenance = isinstance(exc, KeysUnavailableError)
-                    log_event(logger, logging.ERROR, "image_rejected",
-                              stage="maintenance" if maintenance else "storage",
-                              error_code=ErrorCode.STORAGE.value)  # fmt: skip
-                    await _edit(status, message,
-                                fa.MAINTENANCE if maintenance else fa.STORAGE_FAILED)  # fmt: skip
-                    return
-                finally:
-                    original = b""
-            await _edit(status, message, fa.ANALYSING)
-            try:
-                result = await ctx.vision.analyse(outcome.image)
-            except VisionError as exc:
-                log_event(
-                    logger,
-                    logging.INFO,
-                    "image_rejected",
-                    stage="vision",
-                    error_code=exc.code.value,
-                )
-                priced = await _store_failure(ctx, user_key, stored, exc)
-                await _record(
-                    ctx, user_key, _VISION_STATUS.get(exc.code, "unavailable"), exc.code,
-                    _ms(started), priced,
-                )  # fmt: skip
-                await _edit(status, message, fa.error(exc.code, correlation_id))
-                return
-            priced = await _store_result(ctx, user_key, stored, result)
-            await _record(ctx, user_key, "ok", None, _ms(started), priced)
-            plan = _result_plan(result, await _prefs(ctx, user_key), usage_lines(priced))
-            first, *rest = plan.messages
-            markup = image_keyboard(stored[0]) if stored is not None else None
-            if rest:
-                await _edit(status, message, first, parse_mode=plan.parse_mode)
-                for text in rest[:-1]:
-                    await _reply(message, text, parse_mode=plan.parse_mode)
-                await _reply(message, rest[-1], parse_mode=plan.parse_mode, reply_markup=markup)
-            else:
-                await _edit(status, message, first, parse_mode=plan.parse_mode,
-                            reply_markup=markup)  # fmt: skip
-            for name, data in plan.attachments:
-                await _safe(
-                    message.answer_document(
-                        BufferedInputFile(data, filename=name), caption=vision_fa.TXT_CAPTION
-                    )
-                )
-            return
-        code = outcome.error_code or ErrorCode.INTERNAL
-        log_event(logger, logging.INFO, "image_rejected", stage="worker", error_code=code.value)
-        await _record(ctx, user_key, outcome.status, code, outcome.duration_ms or _ms(started))
-        await _edit(status, message, fa.error(code, correlation_id))
-    except Exception as exc:
-        log_event(logger, logging.ERROR, "update_failed", error_type=_error_type(exc))
-        await _edit(status, message, fa.error(ErrorCode.INTERNAL, correlation_id))
+        if outcome.status != "ok" or outcome.image is None:
+            code = outcome.error_code or ErrorCode.INTERNAL
+            log_event(logger, logging.INFO, "image_rejected", stage="worker", error_code=code.value)
+            status: EventStatus = outcome.status if outcome.status != "ok" else "crashed"
+            await _record(ctx, user_key, status, code, outcome.duration_ms or _ms(started))
+            await view.show(fa.error(code, correlation_id))
+            return None
+        if ticket.cancel_requested:
+            await view.show(fa.CANCEL_QUEUED)
+            return None
+        if bridge is None:
+            return outcome.image, None, None
+        content = ctx.hashes.content(user_key, original) if ctx.hashes is not None else None
+        if content is not None:
+            if await _reuse_duplicate(ctx, view, user_key, content):
+                return None
+            ctx.inflight[(user_key, content)] = asyncio.get_running_loop().create_future()
+        meta = outcome.metadata
+        try:
+            image_id, _ = await bridge.store_image(
+                user_key,
+                source=kind,
+                fmt=meta.format if meta else None,
+                width=meta.original_width if meta else None,
+                height=meta.original_height if meta else None,
+                original=original,
+                prepared=outcome.image,
+                thumb=outcome.thumbnail or b"",
+                content_hmac=content,
+                source_hash=source_key,
+                job_id=ticket.job_id,
+            )
+        except DuplicateSourceError:
+            _release_inflight(ctx, user_key, content, None)
+            log_event(logger, logging.INFO, "duplicate_update")
+            await view.show(fa.DUPLICATE_UPDATE)
+            return None
+        except QuotaExceededError:
+            _release_inflight(ctx, user_key, content, None)
+            log_event(
+                logger,
+                logging.INFO,
+                "image_rejected",
+                stage="quota",
+                error_code=ErrorCode.STORAGE.value,
+            )
+            await view.show(fa.quota_exceeded(fa.size_text(bridge.quota_bytes)))
+            return None
+        except StorageError as exc:
+            _release_inflight(ctx, user_key, content, None)
+            maintenance = isinstance(exc, KeysUnavailableError)
+            log_event(
+                logger,
+                logging.ERROR,
+                "image_rejected",
+                stage="maintenance" if maintenance else "storage",
+                error_code=ErrorCode.STORAGE.value,
+            )
+            await view.show(fa.MAINTENANCE if maintenance else fa.STORAGE_FAILED)
+            return None
+        finally:
+            original = b""
+        ticket.persisted = True
+        return outcome.image, image_id, content
     finally:
-        if job_dir is not None:
-            ctx.active_jobs.discard(job_dir)
-            if not handed_over:
-                with contextlib.suppress(Exception):
-                    ctx.temp.remove_dir(job_dir)
-        ctx.admission.release(user_key)
+        ctx.active_jobs.discard(job_dir)
+        if not handed_over:
+            with contextlib.suppress(Exception):
+                ctx.temp.remove_dir(job_dir)
+
+
+async def _reuse_duplicate(ctx: BotContext, view: JobView, user_key: str, content: str) -> bool:
+    """D14: identical bytes with an active result → show it, no request, no charge.
+    Identical bytes still in flight → wait for that job and reuse its result."""
+    bridge = ctx.storage
+    if bridge is None:
+        return False
+    waiter = ctx.inflight.get((user_key, content))
+    if waiter is not None:
+        await view.show(fa.WAITING_FOR_DUPLICATE)
+        with contextlib.suppress(Exception):
+            await asyncio.shield(waiter)
+    try:
+        found = await bridge.find_reusable(user_key, content)
+    except StorageError:
+        return False
+    if found is None:
+        return False
+    image_id, job_id = found
+    try:
+        text = await bridge.read_extraction(user_key, job_id)
+        priced = await bridge.usage_of_job(user_key, job_id)
+    except StorageError:
+        return False
+    log_event(logger, logging.INFO, "duplicate_reused")
+    plan = _result_plan(VisionResult(text), await _prefs(ctx, user_key), usage_lines(priced))
+    await _send_plan(
+        view, plan, result_keyboard(image_id, reanalyse=True), header=[fa.DUPLICATE_REUSED]
+    )
+    return True
+
+
+async def _send_plan(
+    view: JobView,
+    plan: "ReplyPlan",
+    markup: InlineKeyboardMarkup | None,
+    *,
+    header: list[str] | None = None,
+    footer: list[str] | None = None,
+) -> None:
+    messages = list(plan.messages)
+    if header and plan.parse_mode == "HTML":
+        messages[0] = "\n".join([*(html.escape(h) for h in header), "", messages[0]])
+    elif header:
+        messages[0] = "\n".join([*header, "", messages[0]])
+    if footer:
+        extra = (
+            "\n".join(html.escape(f) for f in footer)
+            if plan.parse_mode == "HTML"
+            else "\n".join(footer)
+        )
+        messages[-1] = messages[-1] + "\n\n" + extra
+    first, *rest = messages
+    if rest:
+        await view.show(first, parse_mode=plan.parse_mode)
+        for text in rest[:-1]:
+            if view.chat is not None:
+                await _reply(view.chat, text, parse_mode=plan.parse_mode)
+        if view.chat is not None:
+            await _reply(view.chat, rest[-1], parse_mode=plan.parse_mode, reply_markup=markup)
+    else:
+        await view.show(first, parse_mode=plan.parse_mode, reply_markup=markup)
+    if view.chat is not None:
+        for name, data in plan.attachments:
+            await _safe(
+                view.chat.answer_document(
+                    BufferedInputFile(data, filename=name), caption=vision_fa.TXT_CAPTION
+                )
+            )
+
+
+QUEUE_STATUS_INTERVAL: Final[float] = 5.0
+
+
+async def _wait_for_slot(ctx: BotContext, ticket: Ticket, view: JobView) -> None:
+    """Wait for a fair processing slot, showing the queue position while waiting."""
+    acquire = asyncio.ensure_future(ctx.scheduler.acquire(ticket))
+    try:
+        await asyncio.sleep(0)  # let acquire() register and be granted if a slot is free
+        if not acquire.done() and (position := ctx.scheduler.position(ticket)) > 0:
+            await view.show(fa.queued(position), reply_markup=cancel_keyboard(ticket.job_id))
+        while True:
+            done, _ = await asyncio.wait(
+                {acquire}, timeout=QUEUE_STATUS_INTERVAL if view.chat else None
+            )
+            if done:
+                acquire.result()
+                return
+            position = ctx.scheduler.position(ticket)
+            if position > 0:
+                await view.show(fa.queued(position), reply_markup=cancel_keyboard(ticket.job_id))
+    finally:
+        if not acquire.done():
+            acquire.cancel()
+            with contextlib.suppress(BaseException):
+                await acquire
+
+
+async def _provider_stage(
+    ctx: BotContext,
+    ticket: Ticket,
+    view: JobView,
+    user_key: str,
+    image: bytes,
+    image_id: str | None,
+    *,
+    correlation_id: str | None,
+    warnings: list[str] | None = None,
+) -> None:
+    """Queue → limit re-check and reservation → pass 1 → persist → reply."""
+    bridge = ctx.storage
+    job_id = ticket.job_id if ticket.persisted else None
+    started = time.monotonic()
+    try:
+        await _wait_for_slot(ctx, ticket, view)
+    except TicketCancelled:
+        log_event(logger, logging.INFO, "job_cancelled", stage="queued")
+        if bridge is not None and job_id is not None:
+            with contextlib.suppress(StorageError):
+                await bridge.finish_job(
+                    user_key, job_id, "cancelled", ErrorCode.CANCELLED.value, stage="cancelled"
+                )
+        await view.show(fa.CANCEL_QUEUED)
+        return
+    decision = await _limit_check(ctx, user_key, ticket.job_id)
+    if decision is not None and not decision.allowed:
+        code = decision.code or ErrorCode.INTERNAL
+        log_event(logger, logging.INFO, "image_rejected", stage="limits", error_code=code.value)
+        if bridge is not None and job_id is not None:
+            with contextlib.suppress(StorageError):
+                await bridge.finish_job(user_key, job_id, "rejected", code.value, stage="failed")
+        await view.show(fa.error(code, correlation_id))
+        return
+    if ctx.limits is not None:
+        ctx.limits.reserve(ticket.job_id, user_key, await _reservation(ctx))
+    try:
+        if bridge is not None and job_id is not None:
+            await bridge.set_stage(user_key, job_id, "pass1")
+        await view.show(fa.ANALYSING, reply_markup=cancel_keyboard(ticket.job_id))
+        try:
+            result = await ctx.vision.analyse(image, stop=lambda: ticket.cancel_requested)
+        except VisionError as exc:
+            log_event(
+                logger, logging.INFO, "image_rejected", stage="vision", error_code=exc.code.value
+            )
+            priced = await _store_failure(ctx, user_key, job_id, exc)
+            await _record_request(
+                ctx,
+                ticket,
+                user_key,
+                _VISION_STATUS.get(exc.code, "unavailable"),
+                exc.code,
+                _ms(started),
+                priced,
+            )
+            header = [fa.CANCELLED_RESULT_HEADER] if ticket.cancel_requested else []
+            await view.show("\n".join([*header, fa.error(exc.code, correlation_id)]))
+            return
+        priced = await _store_result(ctx, user_key, job_id, result)
+        await _record_request(ctx, ticket, user_key, "ok", None, _ms(started), priced)
+        plan = _result_plan(result, await _prefs(ctx, user_key), usage_lines(priced))
+        markup = result_keyboard(image_id) if image_id is not None else None
+        prefix = [fa.CANCELLED_RESULT_HEADER] if ticket.cancel_requested else None
+        await _send_plan(view, plan, markup, header=prefix, footer=warnings or None)
+    finally:
+        if ctx.limits is not None:
+            ctx.limits.settle(ticket.job_id)
+
+
+async def _record_request(
+    ctx: BotContext,
+    ticket: Ticket,
+    user_key: str,
+    status: EventStatus,
+    code: ErrorCode | None,
+    duration_ms: int,
+    priced: list[PricedAttempt],
+) -> None:
+    """Aggregates for a job that reached the provider: one request job; unknown usage
+    keeps its reservation counted for limits (never shown as a cost)."""
+    unknown = any(p.cost_micro is None for p in priced) or not priced
+    reserved = ctx.limits.reservation(ticket.job_id) if (ctx.limits is not None and unknown) else 0
+    t = totals(priced)
+    try:
+        await ctx.db.record_job(
+            user_key,
+            status=status,
+            error_code=code,
+            duration_ms=duration_ms,
+            input_tokens=t.input_tokens,
+            output_tokens=t.output_tokens,
+            cost_micro=t.cost_micro,
+            cost_unknown=t.cost_unknown,
+            requests=1,
+            cost_reserved_micro=reserved,
+        )
+    except StorageError as exc:
+        log_event(logger, logging.ERROR, "storage_failed", error_code=exc.code.value)
 
 
 async def _store_result(
-    ctx: BotContext, user_key: str, stored: tuple[str, str] | None, result: VisionResult
+    ctx: BotContext, user_key: str, job_id: str | None, result: VisionResult
 ) -> list[PricedAttempt]:
     """Persist the pass-1 text exactly as received, the usage rows and the job state.
     Without storage, only price the attempts for the usage line."""
-    if ctx.storage is None:
+    if ctx.storage is None or job_id is None:
         return await _price_only(ctx, result.attempts)
-    job_id = stored[1] if stored is not None else None
     try:
+        await ctx.storage.set_stage(user_key, job_id, "persisting")
         priced = await ctx.storage.record_usage(user_key, job_id, result.attempts)
-        if job_id is not None:
-            await ctx.storage.record_extraction(user_key, job_id, result.text)
-            await ctx.storage.finish_job(user_key, job_id, "ok", None)
+        await ctx.storage.record_extraction(user_key, job_id, result.text)
+        await ctx.storage.finish_job(user_key, job_id, "ok", None)
     except StorageError as exc:
         log_event(logger, logging.ERROR, "storage_failed", error_code=exc.code.value)
-        return []
+        return await _price_only(ctx, result.attempts)
     return priced
 
 
 async def _store_failure(
-    ctx: BotContext, user_key: str, stored: tuple[str, str] | None, exc: VisionError
+    ctx: BotContext, user_key: str, job_id: str | None, exc: VisionError
 ) -> list[PricedAttempt]:
     """Failed requests that report usage are recorded too (Plan §9.1)."""
     attempts = tuple(a for a in exc.attempts if isinstance(a, AttemptUsage))
-    if ctx.storage is None:
+    if ctx.storage is None or job_id is None:
         return await _price_only(ctx, attempts)
-    job_id = stored[1] if stored is not None else None
     try:
         priced = await ctx.storage.record_usage(user_key, job_id, attempts)
-        if job_id is not None:
-            await ctx.storage.finish_job(user_key, job_id, "failed", exc.code.value)
+        await ctx.storage.finish_job(user_key, job_id, "failed", exc.code.value)
     except StorageError as err:
         log_event(logger, logging.ERROR, "storage_failed", error_code=err.code.value)
-        return []
+        return await _price_only(ctx, attempts)
     return priced
+
+
+# ------------------------------------------------------------------ cancel, re-analysis, resume
+
+
+async def cancel_job(ctx: BotContext, user_key: str, job_id: str) -> str:
+    ticket = ctx.scheduler.get(job_id)
+    persisted = ticket is not None and ticket.persisted
+    outcome = ctx.scheduler.cancel(job_id, user_key)
+    if outcome in ("queued", "in_flight") and ctx.storage is not None and persisted:
+        with contextlib.suppress(StorageError):
+            await ctx.storage.request_cancel(user_key, job_id)
+    log_event(logger, logging.INFO, "job_cancel_requested", outcome=outcome)
+    if outcome == "queued":
+        return fa.CANCEL_QUEUED
+    if outcome == "in_flight":
+        return fa.CANCEL_IN_FLIGHT
+    return fa.CANCEL_NOT_POSSIBLE
+
+
+async def reanalyse(ctx: BotContext, message: Message, user_key: str, image_id: str) -> None:
+    """D14: an explicit, charged re-analysis of a stored image (a new job)."""
+    bridge = ctx.storage
+    correlation_id = get_correlation_id()
+    if bridge is None:
+        await _reply(message, fa.STORAGE_OFF)
+        return
+    if not await bridge.available():
+        await _reply(message, fa.MAINTENANCE)
+        return
+    rate = ctx.admission.check_rate(user_key)
+    if rate is not None:
+        await _reply(message, fa.error(rate, correlation_id))
+        return
+    decision = await _limit_check(ctx, user_key, None)
+    if decision is not None and not decision.allowed:
+        await _reply(message, fa.error(decision.code or ErrorCode.INTERNAL, correlation_id))
+        return
+    try:
+        job_id = await bridge.create_job(user_key, image_id)
+        image = await bridge.read_prepared(user_key, image_id)
+    except StorageError:
+        await _reply(message, fa.IMAGE_NOT_FOUND)
+        return
+    try:
+        ticket = ctx.scheduler.admit(user_key, job_id)
+    except AdmissionRefused as refused:
+        with contextlib.suppress(StorageError):
+            await bridge.finish_job(
+                user_key, job_id, "rejected", refused.code.value, stage="failed"
+            )
+        await _reply(message, fa.error(refused.code, correlation_id))
+        return
+    ticket.persisted = True
+    view = JobView(message)
+    try:
+        await view.show(fa.REANALYSE_STARTED, reply_markup=cancel_keyboard(job_id))
+        await _provider_stage(
+            ctx,
+            ticket,
+            view,
+            user_key,
+            image,
+            image_id,
+            correlation_id=correlation_id,
+            warnings=_warnings(decision),
+        )
+    except Exception as exc:
+        log_event(logger, logging.ERROR, "update_failed", error_type=_error_type(exc))
+        await view.show(fa.error(ErrorCode.INTERNAL, correlation_id))
+    finally:
+        ctx.scheduler.finish(ticket)
+
+
+async def resume_jobs(ctx: BotContext) -> tuple[int, int]:
+    """Start-up recovery (Plan §19.7): jobs stored but never sent are re-queued and
+    processed in the background (their results appear in the user's history; no chat ID
+    is stored, so no Telegram reply is possible); jobs that may have been sent become
+    ``interrupted`` and are never re-sent. Returns (re-queued, interrupted)."""
+    bridge = ctx.storage
+    if bridge is None:
+        return 0, 0
+    requeue, interrupted = await bridge.recover_jobs()
+    tasks: list[asyncio.Task[None]] = []
+    for user_key, job_id, image_id in requeue:
+        try:
+            ticket = ctx.scheduler.admit(user_key, job_id)
+        except AdmissionRefused:
+            with contextlib.suppress(StorageError):
+                await bridge.finish_job(
+                    user_key, job_id, "rejected", ErrorCode.QUEUE_FULL.value, stage="failed"
+                )
+            continue
+        ticket.persisted = True
+        tasks.append(asyncio.create_task(_resume_one(ctx, ticket, user_key, image_id)))
+    ctx.background.update(tasks)
+    for task in tasks:
+        task.add_done_callback(ctx.background.discard)
+    log_event(logger, logging.INFO, "jobs_recovered", requeued=len(tasks), interrupted=interrupted)
+    return len(tasks), interrupted
+
+
+async def _resume_one(ctx: BotContext, ticket: Ticket, user_key: str, image_id: str) -> None:
+    try:
+        assert ctx.storage is not None  # noqa: S101 - only scheduled with storage on
+        image = await ctx.storage.read_prepared(user_key, image_id)
+        await _provider_stage(
+            ctx, ticket, JobView(None), user_key, image, image_id, correlation_id=None
+        )
+    except Exception as exc:
+        log_event(logger, logging.ERROR, "update_failed", error_type=_error_type(exc))
+    finally:
+        ctx.scheduler.finish(ticket)
 
 
 async def _price_only(ctx: BotContext, attempts: tuple[AttemptUsage, ...]) -> list[PricedAttempt]:

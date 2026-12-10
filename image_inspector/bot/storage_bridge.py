@@ -99,21 +99,97 @@ class StorageBridge:
         original: bytes,
         prepared: bytes,
         thumb: bytes,
+        content_hmac: str | None = None,
+        source_hash: str | None = None,
+        job_id: str | None = None,
     ) -> tuple[str, str]:
         vault = self._storage.vault
         return await self._db.run(
             lambda: vault.store_image(
                 user_key, source=source, fmt=fmt, width=width, height=height,
                 original=original, prepared=prepared, thumb=thumb,
+                content_hmac=content_hmac, source_hash=source_hash, job_id=job_id,
             )
         )  # fmt: skip
+
+    # ------------------------------------------------------------------ queue (P8)
+
+    async def set_stage(self, user_key: str, job_id: str, stage: str) -> None:
+        await self._db.run(self._storage.vault.set_stage, user_key, job_id, stage)
+
+    async def request_cancel(self, user_key: str, job_id: str) -> None:
+        await self._db.run(self._storage.vault.request_cancel, user_key, job_id)
+
+    async def create_job(self, user_key: str, image_id: str) -> str:
+        vault = self._storage.vault
+        return await self._db.run(lambda: vault.create_job(user_key, image_id))
+
+    async def find_reusable(self, user_key: str, content_hmac: str) -> tuple[str, str] | None:
+        return await self._db.run(self._storage.vault.find_reusable, user_key, content_hmac)
+
+    async def source_seen(self, source_hash: str) -> bool:
+        return await self._db.run(self._storage.vault.source_seen, source_hash)
+
+    async def recover_jobs(self) -> tuple[list[tuple[str, str, str]], int]:
+        return await self._db.run(self._storage.vault.recover_jobs)
+
+    async def read_extraction(self, user_key: str, job_id: str) -> str:
+        return await self._db.run(self._storage.vault.read_extraction, user_key, job_id)
+
+    async def read_prepared(self, user_key: str, image_id: str) -> bytes:
+        return await self._db.run(self._storage.vault.read_blob, user_key, image_id, "prepared")
+
+    async def usage_of_job(self, user_key: str, job_id: str) -> list[PricedAttempt]:
+        """The stored usage rows of a job, for the usage line of a reused result."""
+
+        def work() -> list[PricedAttempt]:
+            rows = self._storage.conn.execute(
+                "SELECT attempt, outcome, duration_ms, input_tokens, output_tokens,"
+                " total_tokens, cache_hit_tokens, cache_miss_tokens, reasoning_tokens,"
+                " estimated_cost_micro FROM token_usage WHERE job_id = ? AND user_key = ?"
+                " AND pass = ? ORDER BY attempt",
+                (job_id, user_key, PASS_EXTRACTION),
+            ).fetchall()
+            return [
+                PricedAttempt(
+                    AttemptUsage(int(r[0]), str(r[1]), int(r[2]), r[3], r[4], r[5], r[6], r[7],
+                                 r[8]),
+                    r[9],
+                )
+                for r in rows
+            ]  # fmt: skip
+
+        return await self._db.run(work)
+
+    async def queue_state(self, name: str) -> str | None:
+        def work() -> str | None:
+            row = self._storage.conn.execute(
+                "SELECT value FROM queue_state WHERE name = ?", (name,)
+            ).fetchone()
+            return str(row[0]) if row else None
+
+        return await self._db.run(work)
+
+    async def set_queue_state(self, name: str, value: str) -> None:
+        def work() -> None:  # one autocommit statement
+            self._storage.conn.execute(
+                "INSERT INTO queue_state (name, value) VALUES (?, ?)"
+                " ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+                (name, value),
+            )
+
+        await self._db.run(work)
 
     async def record_extraction(self, user_key: str, job_id: str, raw_text: str) -> None:
         await self._db.run(self._storage.vault.record_extraction, user_key, job_id, raw_text)
 
-    async def finish_job(self, user_key: str, job_id: str, status: str, reason: str | None) -> None:
+    async def finish_job(
+        self, user_key: str, job_id: str, status: str, reason: str | None, stage: str | None = None
+    ) -> None:
         vault = self._storage.vault
-        await self._db.run(lambda: vault.finish_job(user_key, job_id, status=status, reason=reason))
+        await self._db.run(
+            lambda: vault.finish_job(user_key, job_id, status=status, reason=reason, stage=stage)
+        )
 
     def _price(
         self, attempts: tuple[AttemptUsage, ...]

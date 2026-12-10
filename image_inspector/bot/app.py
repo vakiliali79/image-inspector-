@@ -34,6 +34,7 @@ from image_inspector.bot.handlers import (
     BotContext,
     CorrelationAndErrorBoundary,
     build_router,
+    resume_jobs,
 )
 from image_inspector.bot.limits import AdmissionControl
 from image_inspector.bot.storage_bridge import StorageBridge
@@ -43,13 +44,17 @@ from image_inspector.errors import StorageError
 from image_inspector.keyholder.client import KeyHolderClient
 from image_inspector.log_fields import BoolField, IntField
 from image_inspector.logging_setup import correlation_scope, declare_event, log_event
+from image_inspector.queue.idempotency import KeyedHashes
+from image_inspector.queue.resilience import CircuitBreaker, RequestPacer, RetryPolicy
+from image_inspector.queue.scheduler import FairScheduler
+from image_inspector.queue.usage_limits import LimitConfig, UsageLimits
 from image_inspector.security.pseudonym import Pseudonymizer
 from image_inspector.security.tempfiles import TempStorage
 from image_inspector.storage.db import DB_FILENAME, AsyncDatabase, Database, Retention
 from image_inspector.storage.keys import KeysUnavailableError, alert
 from image_inspector.storage.restore import bot_lock
 from image_inspector.storage.secure import SecureStorage
-from image_inspector.vision.client import DeepSeekVision, VisionConfig
+from image_inspector.vision.client import DeepSeekVision, Reliability, VisionConfig
 from image_inspector.workers.supervisor import SupervisorConfig, WorkerSupervisor
 
 logger = logging.getLogger(__name__)
@@ -121,6 +126,68 @@ def vision_config(settings: Settings) -> VisionConfig:
         timeout_seconds=float(settings.deepseek_timeout_seconds),
         max_tokens=settings.deepseek_max_tokens,
     )
+
+
+def scheduler(settings: Settings) -> FairScheduler:
+    return FairScheduler(
+        global_capacity=settings.queue_capacity,
+        user_capacity=settings.user_queue_capacity,
+        user_concurrency=settings.user_concurrency,
+        provider_concurrency=settings.provider_concurrency,
+    )
+
+
+def limit_config(settings: Settings) -> LimitConfig:
+    return LimitConfig(
+        user_daily_images=settings.user_daily_image_limit,
+        user_monthly_images=settings.user_monthly_image_limit,
+        user_monthly_cost_micro=settings.usd_micro(settings.user_monthly_cost_ceiling_usd),
+        global_daily_cost_micro=settings.usd_micro(settings.global_daily_cost_ceiling_usd),
+        global_monthly_cost_micro=settings.usd_micro(settings.global_monthly_cost_ceiling_usd),
+        reservation_input_tokens=settings.cost_reservation_input_tokens,
+        max_output_tokens=settings.deepseek_max_tokens,
+    )
+
+
+def reliability(settings: Settings) -> Reliability:
+    return Reliability(
+        policy=RetryPolicy(
+            max_retries=settings.provider_max_retries,
+            deadline_seconds=float(settings.provider_pass_deadline_seconds),
+        ),
+        breaker=CircuitBreaker(
+            threshold=settings.circuit_breaker_threshold,
+            cooldown=float(settings.circuit_breaker_cooldown_seconds),
+        ),
+        pacer=RequestPacer(per_minute=settings.provider_requests_per_minute),
+    )
+
+
+BREAKER_STATE: Final[str] = "provider_breaker"
+
+
+async def persist_breaker(
+    bridge: StorageBridge, breaker: CircuitBreaker
+) -> list[asyncio.Task[None]]:
+    """Load the persisted breaker state (Plan §19.4) and keep it saved on every change."""
+    with contextlib.suppress(StorageError, ValueError, KeysUnavailableError):
+        raw = await bridge.queue_state(BREAKER_STATE)
+        if raw:
+            failures, _, open_until = raw.partition(":")
+            breaker.load({"failures": float(failures), "open_until": float(open_until)})
+    pending: list[asyncio.Task[None]] = []
+
+    async def save(value: str) -> None:
+        with contextlib.suppress(StorageError, KeysUnavailableError):
+            await bridge.set_queue_state(BREAKER_STATE, value)
+
+    def changed(b: CircuitBreaker) -> None:
+        task = asyncio.get_running_loop().create_task(save(f"{b.failures}:{b.open_until:.3f}"))
+        pending.append(task)
+        task.add_done_callback(lambda t: pending.remove(t) if t in pending else None)
+
+    breaker.on_change = changed
+    return pending
 
 
 @dataclass
@@ -305,7 +372,11 @@ async def run_bot(settings: Settings) -> bool:
         logging.getLogger(name).setLevel(logging.WARNING)
     services = await start_services(settings)
     bot = make_bot(settings)
-    vision = DeepSeekVision(vision_config(settings))
+    shared = reliability(settings)
+    breaker_saves: list[asyncio.Task[None]] = []
+    if services.storage is not None:
+        breaker_saves = await persist_breaker(services.storage, shared.breaker)
+    vision = DeepSeekVision(vision_config(settings), reliability=shared)
     ctx = BotContext(
         settings=settings,
         pseudonymizer=Pseudonymizer(settings.pseudonym_key),
@@ -315,8 +386,14 @@ async def run_bot(settings: Settings) -> bool:
         admission=services.admission,
         vision=vision,
         storage=services.storage,
+        scheduler=scheduler(settings),
+        limits=UsageLimits(limit_config(settings), services.db.usage_window),
+        hashes=KeyedHashes(settings.pseudonym_key.get_secret_value().encode("utf-8")),
     )
     dispatcher = build_dispatcher(ctx)
+    if services.storage is not None and services.storage.storage.started:
+        with contextlib.suppress(StorageError, KeysUnavailableError):
+            await resume_jobs(ctx)
     maintenance = asyncio.create_task(_maintenance(services, settings, ctx), name="maintenance")
     storage_task = asyncio.create_task(_storage_loop(services, dispatcher), name="storage")
     if services.storage is not None:
@@ -331,6 +408,12 @@ async def run_bot(settings: Settings) -> bool:
         )
     finally:
         log_event(logger, logging.INFO, "bot_stopping")
+        ctx.scheduler.close()
+        for job in list(ctx.background):
+            job.cancel()
+        for job in list(ctx.background) + breaker_saves:
+            with contextlib.suppress(BaseException):
+                await job
         for task in (maintenance, storage_task):
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):

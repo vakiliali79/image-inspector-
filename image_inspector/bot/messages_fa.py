@@ -256,6 +256,33 @@ ERRORS: Final[dict[ErrorCode, str]] = {
     ErrorCode.VISION_BAD_RESPONSE: (
         "⚠️ سرویس تحلیل تصویر پاسخی برنگرداند یا پاسخ آن قابل دریافت نبود. لطفاً دوباره تلاش کنید."
     ),
+    # P8: queue, limits and cost controls.
+    ErrorCode.USER_QUEUE_FULL: (
+        "🚦 حداکثر تعداد تصویرهای در صف شما پر است. لطفاً صبر کنید تا تصویرهای قبلی تمام شوند."
+    ),
+    ErrorCode.DAILY_LIMIT: (
+        f"📊 به سقف روزانهٔ تعداد تصویرهای شما رسیده{Z}اید. فردا دوباره می{Z}توانید تصویر بفرستید."
+    ),
+    ErrorCode.MONTHLY_LIMIT: (
+        f"📊 به سقف ماهانهٔ تعداد تصویرهای شما رسیده{Z}اید. "
+        f"ماه بعد دوباره می{Z}توانید تصویر بفرستید."
+    ),
+    ErrorCode.USER_COST_LIMIT: (
+        f"📊 به سقف هزینهٔ تخمینی ماهانهٔ شما رسیده{Z}اید؛ این تصویر پردازش نشد و هزینه{Z}ای ندارد."
+    ),
+    ErrorCode.GLOBAL_COST_LIMIT: (
+        f"🚧 سقف هزینهٔ سرویس برای این دوره پر شده است؛ تصویر پردازش نشد و هزینه{Z}ای ندارد. "
+        f"لطفاً بعداً دوباره تلاش کنید."
+    ),
+    ErrorCode.CANCELLED: f"🚫 لغو شد؛ درخواستی به پردازشگر تصویر فرستاده نشد و هزینه{Z}ای ندارد.",
+    ErrorCode.INTERRUPTED: (
+        f"⚠️ پردازش این تصویر به{Z}دلیل راه{Z}اندازی مجدد ربات قطع شد. ممکن است درخواست فرستاده و "
+        f"هزینه شده باشد؛ برای جلوگیری از هزینهٔ دوباره، خودکار تکرار نمی{Z}شود."
+    ),
+    ErrorCode.PROVIDER_PAUSED: (
+        f"⏸ ارسال به پردازشگر تصویر به{Z}دلیل خطاهای پیاپی موقتاً متوقف است. لطفاً کمی بعد "
+        f"دوباره تلاش کنید."
+    ),
 }
 _INTERNAL: Final[str] = "❌ خطای داخلی رخ داد. لطفاً دوباره تلاش کنید."
 # Errors that show the correlation ID so that the user can report the problem.
@@ -370,3 +397,34 @@ def error(code: ErrorCode, correlation_id: str | None) -> str:
     if correlation_id and (code in SHOW_REFERENCE or code not in ERRORS):
         text += f"\nکد پیگیری: {correlation_id}"
     return text
+
+
+# ------------------------------------------------------------------ queue (P8)
+
+BTN_CANCEL: Final[str] = "✖️ لغو"
+BTN_REANALYSE: Final[str] = f"🔁 تحلیل دوباره (هزینه{Z}دار)"
+CANCEL_QUEUED: Final[str] = ERRORS[ErrorCode.CANCELLED]
+CANCEL_IN_FLIGHT: Final[str] = (
+    f"⏳ درخواست به پردازشگر تصویر فرستاده شده و قابل پس{Z}گرفتن نیست. نتیجه و هزینهٔ آن "
+    f"ثبت و نمایش داده می{Z}شود و مرحلهٔ دیگری شروع نمی{Z}شود."
+)
+CANCEL_NOT_POSSIBLE: Final[str] = "این تصویر دیگر قابل لغو نیست؛ برای پاک کردن، آن را حذف کنید."
+CANCELLED_RESULT_HEADER: Final[str] = "🚫 لغوشده — نتیجهٔ درخواستِ در جریان"
+DUPLICATE_REUSED: Final[str] = (
+    f"♻️ این تصویر قبلاً تحلیل شده است؛ نتیجهٔ قبلی بدون درخواست تازه و بدون هزینه نمایش "
+    f"داده می{Z}شود."
+)
+REANALYSE_STARTED: Final[str] = f"🔁 تحلیل دوباره در صف قرار گرفت (هزینه{Z}دار)."
+DUPLICATE_UPDATE: Final[str] = f"ℹ️ این پیام قبلاً دریافت شده است و دوباره پردازش نمی{Z}شود."
+WAITING_FOR_DUPLICATE: Final[str] = (
+    f"⏳ همین تصویر هم{Z}اکنون در حال پردازش است؛ نتیجهٔ آن برای این پیام هم نمایش داده می{Z}شود."
+)
+
+
+def limit_warning(kind: str, remaining_today: int | None) -> str:
+    if kind == "daily":
+        left = f" (باقی{Z}مانده امروز: {remaining_today})" if remaining_today is not None else ""
+        return f"⚠️ به 80% سقف روزانهٔ تصویرهای خود رسیده{Z}اید{left}."
+    if kind == "monthly":
+        return f"⚠️ به 80% سقف ماهانهٔ تصویرهای خود رسیده{Z}اید."
+    return f"⚠️ به 80% سقف هزینهٔ تخمینی ماهانهٔ خود رسیده{Z}اید."

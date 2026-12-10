@@ -17,6 +17,7 @@ with field names and messages only.
 import os
 import re
 import tempfile
+from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Final, Literal, Self
 
@@ -176,6 +177,52 @@ class Settings(BaseSettings):
     user_storage_quota_bytes: int = Field(default=2 * 1024**3, ge=1024**2, le=1024**4)
     # Only present to be refused: the bot never holds the KMS credential (Plan §7.3).
     kms_credential: SecretStr | None = None
+
+    # Queue, retries and cost controls (P8; Plan §19-§20; defaults approved as D13).
+    provider_concurrency: int = Field(default=2, ge=1, le=16)
+    user_concurrency: int = Field(default=1, ge=1, le=4)
+    queue_capacity: int = Field(default=50, ge=1, le=10_000)
+    user_queue_capacity: int = Field(default=10, ge=1, le=1_000)
+    provider_max_retries: int = Field(default=3, ge=0, le=10)
+    provider_requests_per_minute: int = Field(default=30, ge=1, le=10_000)
+    provider_pass_deadline_seconds: int = Field(default=600, ge=30, le=3_600)
+    circuit_breaker_threshold: int = Field(default=5, ge=1, le=100)
+    circuit_breaker_cooldown_seconds: int = Field(default=60, ge=5, le=3_600)
+    user_daily_image_limit: int = Field(default=50, ge=1, le=100_000)
+    user_monthly_image_limit: int = Field(default=1_000, ge=1, le=1_000_000)
+    # Optional ceilings in USD (empty = off). Estimates, never billing (Plan §9.3).
+    user_monthly_cost_ceiling_usd: Decimal | None = Field(default=None, ge=0, le=100_000)
+    global_daily_cost_ceiling_usd: Decimal | None = Field(default=None, ge=0, le=1_000_000)
+    global_monthly_cost_ceiling_usd: Decimal | None = Field(default=None, ge=0, le=10_000_000)
+    cost_reservation_input_tokens: int = Field(default=8_000, ge=100, le=1_000_000)
+
+    @field_validator(
+        "user_monthly_cost_ceiling_usd",
+        "global_daily_cost_ceiling_usd",
+        "global_monthly_cost_ceiling_usd",
+        mode="before",
+    )
+    @classmethod
+    def _empty_ceiling_is_off(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @model_validator(mode="after")
+    def _check_queue(self) -> Self:
+        if self.user_queue_capacity > self.queue_capacity:
+            raise ValueError("USER_QUEUE_CAPACITY must not exceed QUEUE_CAPACITY")
+        if self.user_monthly_image_limit < self.user_daily_image_limit:
+            raise ValueError("USER_MONTHLY_IMAGE_LIMIT must not be below USER_DAILY_IMAGE_LIMIT")
+        if self.provider_pass_deadline_seconds < self.deepseek_timeout_seconds:
+            raise ValueError(
+                "PROVIDER_PASS_DEADLINE_SECONDS must be at least DEEPSEEK_TIMEOUT_SECONDS"
+            )
+        return self
+
+    @staticmethod
+    def usd_micro(value: Decimal | None) -> int | None:
+        return None if value is None else int(value * 1_000_000)
 
     @field_validator("allowed_user_ids", "admin_user_ids", mode="before")
     @classmethod

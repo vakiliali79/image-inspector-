@@ -303,13 +303,15 @@ class Database:
         output_tokens: int = 0,
         cost_micro: int = 0,
         cost_unknown: int = 0,
+        requests: int = 0,
+        cost_reserved_micro: int = 0,
     ) -> None:
         """Record one finished job in the per-user counters, events and global stats.
         Tokens and cost are totals of the job's requests whose usage was reported;
         ``cost_unknown`` counts requests whose usage or price was unknown (never 0 cost)."""
         tokens = (
             max(0, int(input_tokens)), max(0, int(output_tokens)), max(0, int(cost_micro)),
-            max(0, int(cost_unknown)),
+            max(0, int(cost_unknown)), max(0, int(requests)), max(0, int(cost_reserved_micro)),
         )  # fmt: skip
         _check_user_key(user_key)
         if status not in EVENT_STATUSES:
@@ -323,15 +325,17 @@ class Database:
         with self._tx() as conn:
             conn.execute(
                 "INSERT INTO user_daily_usage (user_key, day, images, total_ms, errors,"
-                " input_tokens, output_tokens, cost_micro, cost_unknown)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                " input_tokens, output_tokens, cost_micro, cost_unknown, requests,"
+                " cost_reserved_micro) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
                 " ON CONFLICT(user_key, day) DO UPDATE SET"
                 " images = images + excluded.images, total_ms = total_ms + excluded.total_ms,"
                 " errors = errors + excluded.errors,"
                 " input_tokens = input_tokens + excluded.input_tokens,"
                 " output_tokens = output_tokens + excluded.output_tokens,"
                 " cost_micro = cost_micro + excluded.cost_micro,"
-                " cost_unknown = cost_unknown + excluded.cost_unknown",
+                " cost_unknown = cost_unknown + excluded.cost_unknown,"
+                " requests = requests + excluded.requests,"
+                " cost_reserved_micro = cost_reserved_micro + excluded.cost_reserved_micro",
                 (user_key, today, int(ok), duration_ms if ok else 0, int(not ok), *tokens),
             )
             conn.execute(
@@ -346,8 +350,8 @@ class Database:
             counts[status] = counts.get(status, 0) + 1
             conn.execute(
                 "INSERT INTO global_daily_stats (day, images, errors, total_ms, status_counts_json,"
-                " input_tokens, output_tokens, cost_micro, cost_unknown)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                " input_tokens, output_tokens, cost_micro, cost_unknown, requests,"
+                " cost_reserved_micro) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
                 " ON CONFLICT(day) DO UPDATE SET"
                 " images = images + excluded.images, errors = errors + excluded.errors,"
                 " total_ms = total_ms + excluded.total_ms,"
@@ -355,10 +359,37 @@ class Database:
                 " input_tokens = input_tokens + excluded.input_tokens,"
                 " output_tokens = output_tokens + excluded.output_tokens,"
                 " cost_micro = cost_micro + excluded.cost_micro,"
-                " cost_unknown = cost_unknown + excluded.cost_unknown",
+                " cost_unknown = cost_unknown + excluded.cost_unknown,"
+                " requests = requests + excluded.requests,"
+                " cost_reserved_micro = cost_reserved_micro + excluded.cost_reserved_micro",
                 (today, int(ok), int(not ok), duration_ms if ok else 0, json.dumps(counts),
                  *tokens),
             )  # fmt: skip
+
+    def usage_window(self, user_key: str | None, first_day: str, last_day: str) -> tuple[int, int]:
+        """(requests, cost for limits) between two ISO days inclusive, for one user or, with
+        ``user_key=None``, globally. The cost includes reservations of unknown usage."""
+        if user_key is not None:
+            _check_user_key(user_key)
+        with self._tx() as conn:
+            if user_key is None:
+                row = conn.execute(
+                    "SELECT COALESCE(SUM(requests),0), COALESCE(SUM(cost_micro),0)"
+                    " + COALESCE(SUM(cost_reserved_micro),0) FROM global_daily_stats"
+                    " WHERE day BETWEEN ? AND ?",
+                    (first_day, last_day),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT COALESCE(SUM(requests),0), COALESCE(SUM(cost_micro),0)"
+                    " + COALESCE(SUM(cost_reserved_micro),0) FROM user_daily_usage"
+                    " WHERE user_key = ? AND day BETWEEN ? AND ?",
+                    (user_key, first_day, last_day),
+                ).fetchone()
+        return int(row[0]), int(row[1])
+
+    def today(self) -> date:
+        return self._today()
 
     def user_stats(self, user_key: str) -> UsageStats:
         """The user's counters within the retention window (all rows still stored)."""
@@ -495,6 +526,8 @@ class AsyncDatabase:
         output_tokens: int = 0,
         cost_micro: int = 0,
         cost_unknown: int = 0,
+        requests: int = 0,
+        cost_reserved_micro: int = 0,
     ) -> None:
         await self._call(
             self._db.record_job,
@@ -506,7 +539,17 @@ class AsyncDatabase:
             output_tokens=output_tokens,
             cost_micro=cost_micro,
             cost_unknown=cost_unknown,
+            requests=requests,
+            cost_reserved_micro=cost_reserved_micro,
         )
+
+    async def usage_window(
+        self, user_key: str | None, first_day: str, last_day: str
+    ) -> tuple[int, int]:
+        return await self._call(self._db.usage_window, user_key, first_day, last_day)
+
+    async def today(self) -> date:
+        return await self._call(self._db.today)
 
     async def run(self, func: Callable[..., T], *args: object, **kwargs: object) -> T:
         """Run ``func`` on the database thread (the secure store shares the connection)."""

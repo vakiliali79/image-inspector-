@@ -118,9 +118,44 @@ Only private chats are served; messages in groups and channels are ignored.
 | `MAX_FILE_SIZE_MB` | integer, 1–20 | `20` | Upload size limit, checked from Telegram's `file_size` before download and enforced again during download. 20 MB is the Telegram cloud Bot API download limit. |
 | `MAX_IMAGE_PIXELS` | integer, 1,000,000–200,000,000 | `40000000` | Decompression-bomb guard: images with more pixels are rejected from the header, before decoding. |
 | `MIN_IMAGE_SIDE` | integer, 1–1024 | `32` | Images whose shorter side is smaller are rejected. |
-| `RATE_LIMIT_PER_MINUTE` | integer, 1–60 | `5` | Accepted images per user per sliding minute. Each user may also have only one image in progress. |
+| `RATE_LIMIT_PER_MINUTE` | integer, 1–60 | `5` | Accepted images per user per sliding minute (checked at intake). Since P8 a user may have several images in the queue (`USER_QUEUE_CAPACITY`); provider requests per user are limited by `USER_CONCURRENCY`. |
 | `DOWNLOAD_TIMEOUT_SECONDS` | integer, 5–600 | `60` | Deadline for `getFile` plus the download. |
 | `SHUTDOWN_GRACE_SECONDS` | integer, 0–300 | `10` | On SIGTERM, in-flight jobs may finish for this long before the workers are terminated. Compose's `stop_grace_period` must be larger (see below). |
+
+## Processing queue, retries and usage limits (P8)
+
+These apply to the provider stage of every job (Plan §19–§20, decision D13). Images are
+admitted to a fair round-robin queue at intake; capacity is checked before the download.
+
+| Variable | Type | Default | Rules |
+|---|---|---|---|
+| `PROVIDER_CONCURRENCY` | integer, 1–16 | `2` | Provider requests in flight at once, over all users. |
+| `USER_CONCURRENCY` | integer, 1–4 | `1` | Provider requests in flight at once for one user. |
+| `QUEUE_CAPACITY` | integer, 1–10000 | `50` | Unfinished jobs over all users (queued, validating or at the provider). Above it a new image is refused with a "queue full" message. |
+| `USER_QUEUE_CAPACITY` | integer, 1–1000 | `10` | Unfinished jobs of one user. Must not exceed `QUEUE_CAPACITY`. |
+| `PROVIDER_MAX_RETRIES` | integer, 0–10 | `3` | Automatic retries of one request, only for the retryable classes: connection failed before sending, HTTP 429 (honours `Retry-After`), HTTP 500/502/503 and "aborted"/"insufficient resources" answers. A read timeout or broken connection after sending, and HTTP 504/408, are **never** retried (the provider may have processed and billed it). |
+| `PROVIDER_REQUESTS_PER_MINUTE` | integer, 1–10000 | `30` | Global pacing; excess requests wait, they are not refused. |
+| `PROVIDER_PASS_DEADLINE_SECONDS` | integer, 30–3600 | `600` | Deadline for all attempts of one pass, cool-downs included. Must be at least `DEEPSEEK_TIMEOUT_SECONDS`. |
+| `CIRCUIT_BREAKER_THRESHOLD` | integer, 1–100 | `5` | Consecutive retryable failures that open the breaker. |
+| `CIRCUIT_BREAKER_COOLDOWN_SECONDS` | integer, 5–3600 | `60` | Pause of every provider request while the breaker is open (or the `Retry-After` value, if longer). With storage on, the breaker state survives restarts (`queue_state`). |
+| `USER_DAILY_IMAGE_LIMIT` | integer, 1–100000 | `50` | Request jobs per user per UTC day. A reused duplicate result costs nothing and does not count. |
+| `USER_MONTHLY_IMAGE_LIMIT` | integer, 1–1000000 | `1000` | Request jobs per user per calendar month (UTC). Must be ≥ the daily limit. |
+| `USER_MONTHLY_COST_CEILING_USD` | decimal or empty | empty (off) | Per-user monthly cost ceiling. |
+| `GLOBAL_DAILY_COST_CEILING_USD` | decimal or empty | empty (off) | Cost ceiling over all users per day. |
+| `GLOBAL_MONTHLY_COST_CEILING_USD` | decimal or empty | empty (off) | Cost ceiling over all users per month. |
+| `COST_RESERVATION_INPUT_TOKENS` | integer, 100–1000000 | `8000` | Input-token estimate of the worst-case reservation (plus `DEEPSEEK_MAX_TOKENS` output, at the highest price of the pricing version in force). |
+
+Notes:
+
+* Every limit is checked at intake and again just before the request. Jobs in flight are
+  counted through in-memory reservations, so parallel uploads cannot overshoot a limit.
+* A request whose usage stays unknown keeps its worst-case reservation counted for the
+  limits (`cost_reserved_micro`); it is never displayed as a cost.
+* If any cost ceiling is set and no pricing version is in force, every request is refused
+  (fail closed).
+* At 80 % of a per-user limit or ceiling the result carries a Persian warning.
+* `RATE_LIMIT_PER_MINUTE` still applies at intake. `QUEUE_MAX_SIZE` and `WORKER_COUNT`
+  continue to size the CPU validation workers; the job capacity above is separate.
 
 ## Worker supervision
 

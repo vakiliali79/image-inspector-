@@ -103,3 +103,26 @@ Telegram ──(HTTPS)── bot process ──(Unix socket, SO_PEERCRED)── 
 - [x] Deletion deadlines never extended by any failure path (AC-K1, AC-K3, AC-K11).
 - [x] `pip-audit`: no known vulnerabilities (runtime and dev locks; `PHASE_7.md` §4.1).
 - [ ] Owner manual acceptance (test bot) — pending.
+
+## 7. P8 additions: queue, retries, idempotency and cost controls
+
+| Abuse case | Control | Evidence |
+|---|---|---|
+| One user floods the bot to starve others or run up cost | Per-user queue capacity (10), per-user provider concurrency (1), fair round-robin grant order, intake rate limit, daily/monthly request-job limits, optional per-user cost ceiling | `tests/test_queue.py` (fairness with 100 jobs, capacity), `tests/test_bot.py` (bounded queue, provider queue position) |
+| Many users together exhaust the provider budget | Global queue capacity, global provider concurrency and request pacing, optional global daily/monthly cost ceilings with worst-case reservations; a ceiling without pricing refuses (fail closed) | `tests/test_queue.py` (cost ceilings, fail closed) |
+| Telegram redelivers an update, or a client retries the upload | Keyed source hash of (chat ID, message ID) claimed once in memory and stored in `job_sources` (unique) in the job-creating transaction; raw IDs never stored | `tests/test_bot_storage.py` (redelivered update, also after a restart) |
+| Identical image sent again | Per-user keyed content HMAC (not linkable across users); the stored result is shown with no request and no charge; re-analysis only on an explicit button | `tests/test_bot_storage.py` (reuse, re-analyse, simultaneous duplicates) |
+| A retried request is billed twice | Only `before_send`, 429 and 500/502/503 answers are retried; a timeout or broken connection after sending, 504 and 408 are uncertain and never retried; each attempt's usage is recorded | `tests/test_vision.py` |
+| A crash re-sends a request that may already have been billed | Recovery re-queues only `queued` jobs (nothing sent); jobs past `pass1` become `interrupted` and are never re-sent | `tests/test_bot_storage.py` (crash recovery) |
+| A provider outage turns into a retry storm | Circuit breaker (persisted across restarts with storage on), `Retry-After` honoured, per-pass deadline | `tests/test_queue.py`, `tests/test_vision.py` |
+
+Residual risks (P8):
+
+- Without secure storage, source dedupe is in memory only (bounded at 10,000 keys) and is
+  lost on restart; duplicate-result reuse needs storage.
+- Jobs recovered after a restart cannot reply in Telegram (no chat ID is stored by
+  design); their results appear in the user's history once the Mini App exists (P13).
+- Jobs in `received`/`validating` at a crash are lost (no `file_id` or temp file is kept);
+  the user must resend.
+- The provider offers no idempotency key; an uncertain request may be billed without a
+  result. This is shown as an error and counted at its worst-case reservation.

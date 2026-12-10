@@ -275,9 +275,14 @@ def test_truncated_answer_is_marked() -> None:
     assert vision_fa.TRUNCATED in message
 
 
+async def _no_sleep(_: float) -> None:
+    return None
+
+
 def _client(key: str | None = KEY) -> vc.DeepSeekVision:
     return vc.DeepSeekVision(
-        vc.VisionConfig(key, "https://api.deepseek.com", "deepseek-flash", 30.0, 4096)
+        vc.VisionConfig(key, "https://api.deepseek.com", "deepseek-flash", 30.0, 4096),
+        reliability=vc.Reliability(sleep=_no_sleep),
     )
 
 
@@ -294,11 +299,11 @@ async def test_missing_key_is_not_configured() -> None:
     [
         (401, ErrorCode.VISION_AUTH, 1),
         (402, ErrorCode.VISION_BALANCE, 1),
-        (429, ErrorCode.VISION_RATE_LIMITED, 1),
+        (429, ErrorCode.VISION_RATE_LIMITED, 4),  # 1 + 3 retries (P8)
         (400, ErrorCode.VISION_REJECTED, 1),
         (413, ErrorCode.VISION_IMAGE_TOO_LARGE, 1),
-        (503, ErrorCode.VISION_UNAVAILABLE, 2),
-        (504, ErrorCode.VISION_TIMEOUT, 2),
+        (503, ErrorCode.VISION_UNAVAILABLE, 4),
+        (504, ErrorCode.VISION_TIMEOUT, 1),  # may have been processed: never retried
     ],
 )
 async def test_http_errors_map_to_codes(
@@ -311,11 +316,11 @@ async def test_http_errors_map_to_codes(
         return vc._Reply(status, b"{}")
 
     monkeypatch.setattr(vc.DeepSeekVision, "_post", fake_post)
-    monkeypatch.setattr(vc, "RETRY_DELAY_SECONDS", 0.0)
     with pytest.raises(VisionError) as info:
         await _client().analyse(JPEG)
     assert info.value.code is code
     assert len(sent) == calls
+    assert len(info.value.attempts) == calls  # every attempt is reported
     assert KEY.encode() not in sent[0]  # the key goes in a header, never the body
 
 
@@ -327,14 +332,17 @@ async def test_http_errors_map_to_codes(
 async def test_timeouts_and_network_errors(
     monkeypatch: pytest.MonkeyPatch, exc: Exception, code: ErrorCode
 ) -> None:
+    calls: list[int] = []
+
     async def fake_post(self: vc.DeepSeekVision, body: bytes) -> vc._Reply:
+        calls.append(1)
         raise exc
 
     monkeypatch.setattr(vc.DeepSeekVision, "_post", fake_post)
-    monkeypatch.setattr(vc, "RETRY_DELAY_SECONDS", 0.0)
     with pytest.raises(VisionError) as info:
         await _client().analyse(JPEG)
     assert info.value.code is code
+    assert len(calls) == 1  # after sending: uncertain, never retried automatically
 
 
 @pytest.mark.asyncio

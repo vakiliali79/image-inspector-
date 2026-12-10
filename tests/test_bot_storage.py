@@ -16,16 +16,21 @@ from image_inspector.bot.app import build_dispatcher, make_storage, start_storag
 from image_inspector.bot.handlers import (
     CB_DELETE_YES,
     CB_IMG_DELETE,
+    CB_JOB_CANCEL,
+    CB_JOB_REANALYSE,
     CB_TR_EMPTY,
     CB_TR_EMPTY_YES,
     CB_TR_PURGE,
     CB_TR_PURGE_YES,
     CB_TR_RESTORE,
     BotContext,
+    resume_jobs,
 )
 from image_inspector.bot.limits import AdmissionControl
 from image_inspector.clock import TEST_CLOCK_ENV
 from image_inspector.config import load_settings
+from image_inspector.queue.idempotency import KeyedHashes
+from image_inspector.queue.usage_limits import LimitConfig, UsageLimits
 from image_inspector.security.pseudonym import Pseudonymizer
 from image_inspector.security.tempfiles import TempStorage
 from image_inspector.storage.db import DB_FILENAME, AsyncDatabase, Database
@@ -78,6 +83,8 @@ async def bot(
         runner=runner, temp=temp,
         admission=AdmissionControl(workers=1, queue_max=4, per_minute=100),
         vision=vision, storage=bridge,
+        limits=UsageLimits(LimitConfig(), db.usage_window),
+        hashes=KeyedHashes(settings.pseudonym_key.get_secret_value().encode()),
     )  # fmt: skip
     session = FakeSession()
     yield BotHarness(build_dispatcher(ctx), Bot(TOKEN, session=session), session, runner,
@@ -232,7 +239,8 @@ async def test_route_and_command_allow_list() -> None:
     assert commands == {"start", "help", "settings", "stats", "deleted"}
     assert sorted(handlers) == sorted([
         "message:on_start", "message:on_help", "message:on_settings",
-        "callback_query:on_settings_button", "message:on_stats", "message:on_deleted",
+        "callback_query:on_job_button", "callback_query:on_settings_button",
+        "message:on_stats", "message:on_deleted",
         "callback_query:on_item_button", "message:on_photo", "message:on_document",
         "message:on_other",
     ])  # fmt: skip
@@ -240,3 +248,129 @@ async def test_route_and_command_allow_list() -> None:
     for observer_name in ("inline_query", "pre_checkout_query", "shipping_query",
                           "chosen_inline_result", "chat_member", "my_chat_member"):  # fmt: skip
         assert getattr(router, observer_name).handlers == []
+
+
+# ------------------------------------------------------------------ P8: queue and idempotency
+
+
+def _jobs(h: BotHarness) -> list[tuple[str, str, str | None]]:
+    rows = (
+        _vault(h)
+        .conn.execute("SELECT stage, status, reused_from FROM processing_jobs ORDER BY queued_at")
+        .fetchall()
+    )
+    return [(str(r[0]), str(r[1]), r[2]) for r in rows]
+
+
+async def test_redelivered_update_creates_one_job(bot: BotHarness) -> None:
+    h = bot
+    h.session.files["p"] = images.make_jpeg_with_exif()
+    update = message_update(document=("p", "image/jpeg", None, "x.jpg"))
+    await h.feed(update)
+    sent = len(h.session.calls)
+    await h.feed(update)  # the same Telegram message delivered again: a silent no-op
+    assert len(h.vision.images) == 1
+    assert len(await h.ctx.db.run(lambda: _jobs(h))) == 1
+    assert len(h.session.calls) == sent
+    # After a restart (empty in-memory set) the stored source key still refuses it.
+    h.ctx.seen = type(h.ctx.seen)()
+    await h.feed(update)
+    assert len(h.vision.images) == 1
+    assert len(await h.ctx.db.run(lambda: _jobs(h))) == 1
+
+
+async def test_identical_bytes_reuse_previous_result_without_request(bot: BotHarness) -> None:
+    h = bot
+    image_id = await _send_photo(h)
+    await h.feed(message_update(document=("p", "image/jpeg", None, "again.jpg")))
+    assert len(h.vision.images) == 1  # no second provider request
+    assert any(fa.DUPLICATE_REUSED in t for t in h.session.texts())
+    assert CB_JOB_REANALYSE + image_id in _markups(h)
+    count = await h.ctx.db.run(lambda: _vault(h).count_images(h.user_key()))
+    assert count == (1, 0)  # no second copy stored
+    # An explicit re-analysis is a new job and a new request.
+    await h.feed(callback_update(CB_JOB_REANALYSE + image_id))
+    for task in list(h.ctx.background):
+        await task
+    assert len(h.vision.images) == 2
+    stages = [s for s, _, _ in await h.ctx.db.run(lambda: _jobs(h))]
+    assert stages == ["completed", "completed"]
+
+
+async def test_request_job_counted_for_limits(bot: BotHarness) -> None:
+    h = bot
+    await _send_photo(h)
+    stats = await h.ctx.db.usage_window(h.user_key(), "2000-01-01", "2999-12-31")
+    assert stats[0] == 1  # one request job counted for the limits
+
+
+async def test_cancel_in_flight_keeps_result(bot: BotHarness) -> None:
+    import asyncio
+
+    h = bot
+    h.session.files["p"] = images.make_jpeg_with_exif()
+    h.vision.block = asyncio.Event()
+    feeding = asyncio.create_task(
+        h.feed(message_update(document=("p", "image/jpeg", None, "x.jpg")))
+    )
+    await asyncio.wait_for(h.vision.started.wait(), 5)
+    job_id = next(d.removeprefix(CB_JOB_CANCEL) for d in _markups(h) if d.startswith(CB_JOB_CANCEL))
+    await h.feed(callback_update(CB_JOB_CANCEL + job_id))
+    assert h.session.sent(AnswerCallbackQuery)[-1].text == fa.CANCEL_IN_FLIGHT
+    stop = h.vision.stops[-1]
+    assert stop is not None
+    assert stop()  # the client is told not to retry
+    h.vision.block.set()
+    await asyncio.wait_for(feeding, 10)
+    assert any(fa.CANCELLED_RESULT_HEADER in t for t in h.session.texts())
+    assert len(await h.ctx.db.run(lambda: _jobs(h))) == 1  # the result is still recorded
+
+
+async def test_crash_recovery_never_resends_interrupted(bot: BotHarness) -> None:
+    h = bot
+    vault = _vault(h)
+    user = h.user_key()
+
+    def seed() -> tuple[str, str]:
+        common = dict(source="document", fmt="JPEG", width=10, height=10, thumb=b"t")
+        _, sent_job = vault.store_image(user, original=b"a", prepared=b"pa", **common)
+        vault.set_stage(user, sent_job, "pass1")  # the request may have been sent
+        _, queued_job = vault.store_image(user, original=b"b", prepared=b"pb", **common)
+        return sent_job, queued_job
+
+    sent_job, queued_job = await h.ctx.db.run(seed)
+    requeued, interrupted = await resume_jobs(h.ctx)
+    assert (requeued, interrupted) == (1, 1)
+    for task in list(h.ctx.background):
+        await task
+    assert h.vision.images == [b"pb"]  # only the never-sent job is processed
+    assert await h.ctx.db.run(lambda: vault.job_state(user, sent_job)) == (
+        "interrupted",
+        "interrupted",
+    )
+    state = await h.ctx.db.run(lambda: vault.job_state(user, queued_job))
+    assert state is not None
+    assert state[0] == "completed"
+
+
+async def test_two_simultaneous_duplicates_make_one_request(bot: BotHarness) -> None:
+    import asyncio
+
+    h = bot
+    h.session.files["p"] = images.make_jpeg_with_exif()
+    h.vision.block = asyncio.Event()
+    first = asyncio.create_task(h.feed(message_update(document=("p", "image/jpeg", None, "a.jpg"))))
+    await asyncio.wait_for(h.vision.started.wait(), 5)
+    second = asyncio.create_task(
+        h.feed(message_update(document=("p", "image/jpeg", None, "b.jpg")))
+    )
+    for _ in range(100):
+        if fa.WAITING_FOR_DUPLICATE in h.session.texts():
+            break
+        await asyncio.sleep(0.02)
+    assert fa.WAITING_FOR_DUPLICATE in h.session.texts()
+    h.vision.block.set()
+    await asyncio.wait_for(asyncio.gather(first, second), 10)
+    assert len(h.vision.images) == 1
+    assert any(fa.DUPLICATE_REUSED in t for t in h.session.texts())
+    assert await h.ctx.db.run(lambda: _vault(h).count_images(h.user_key())) == (1, 0)
