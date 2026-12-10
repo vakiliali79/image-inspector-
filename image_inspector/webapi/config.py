@@ -85,6 +85,12 @@ class ApiSettings(BaseSettings):
             raise ValueError("Telegram user IDs must be positive integers")
         return value
 
+    @field_validator("user_monthly_cost_ceiling_usd", mode="before")
+    @classmethod
+    def _empty_ceiling_is_off(cls, value: object) -> object:
+        # Same as the bot: an empty value in .env means "no ceiling".
+        return None if isinstance(value, str) and not value.strip() else value
+
     @field_validator("log_level", mode="before")
     @classmethod
     def _upper(cls, value: object) -> object:
@@ -111,10 +117,8 @@ class ApiSettings(BaseSettings):
             raise ValueError("the test profile refuses a non-test PSEUDONYM_KEY")
         if self.app_env != "test" and pseudonym.startswith(TEST_SECRET_PREFIX):
             raise ValueError(f"the {self.app_env} profile refuses a test PSEUDONYM_KEY")
-        if self.app_env == "production":
-            raise ValueError("the API is not available in production before P15")
-        if self.api_host not in LOOPBACK_HOSTS and self.app_env != "development":
-            raise ValueError("API_HOST must be a loopback address before P15")
+        if self.api_host not in LOOPBACK_HOSTS and self.app_env == "test":
+            raise ValueError("API_HOST must be a loopback address in the test profile")
         return self
 
     @property

@@ -110,3 +110,11 @@ def test_pillow_warnings_on_damaged_tiff_do_not_escape(
     data[offset] = value
     _check(tmp_path, bytes(data))
     _check(tmp_path, SEEDS["TIFF"][:8])
+
+
+def test_damaged_tiff_type_error_is_rejected(tmp_path: Path) -> None:
+    """Regression: Hypothesis found a TIFF whose damaged tag makes Pillow raise TypeError
+    ("Missing dimensions"); it must end as a declared rejection, not an internal error."""
+    data = bytearray(SEEDS["TIFF"])
+    data[130] = 1
+    _check(tmp_path, bytes(data))

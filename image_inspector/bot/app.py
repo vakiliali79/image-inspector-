@@ -28,6 +28,7 @@ from typing import Final
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
+from aiogram.types import MenuButtonWebApp, WebAppInfo
 
 from image_inspector.bot.handlers import (
     AccessControl,
@@ -83,6 +84,7 @@ declare_event(
 # A WAL checkpoint after a deletion could not complete (another reader); retried hourly.
 declare_event("db_wal_checkpoint_pending")
 declare_event("bot_polling_started")
+declare_event("webapp_menu_button", ok=BoolField())
 declare_event("bot_stopping")
 declare_event("bot_stopped")
 declare_event("maintenance_failed")
@@ -167,6 +169,22 @@ def reliability(settings: Settings) -> Reliability:
 
 
 BREAKER_STATE: Final[str] = "provider_breaker"
+
+
+WEBAPP_BUTTON_TEXT: Final[str] = "برنامه"
+
+
+async def set_menu_button(bot: Bot, url: str) -> None:
+    """Point Telegram's menu button at the Mini App. A failure is logged and ignored: the
+    bot works without the button."""
+    try:
+        await bot.set_chat_menu_button(
+            menu_button=MenuButtonWebApp(text=WEBAPP_BUTTON_TEXT, web_app=WebAppInfo(url=url))
+        )
+        ok = True
+    except Exception:
+        ok = False
+    log_event(logger, logging.INFO if ok else logging.WARNING, "webapp_menu_button", ok=ok)
 
 
 async def persist_breaker(
@@ -413,6 +431,8 @@ async def run_bot(settings: Settings) -> bool:
     api_sync = asyncio.create_task(_api_sync_loop(ctx), name="api-sync")
     if services.storage is not None:
         start_watchdog(services.storage)
+    if settings.webapp_url:
+        await set_menu_button(bot, settings.webapp_url)
     try:
         log_event(logger, logging.INFO, "bot_polling_started")
         await dispatcher.start_polling(

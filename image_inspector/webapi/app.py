@@ -134,6 +134,8 @@ ROUTES: Final[tuple[tuple[str, str, str], ...]] = (
 # export_download is authenticated by its single-use token alone (Plan §22.2): a download
 # started by Telegram's client cannot carry the session header.
 PUBLIC_ROUTES: Final[frozenset[str]] = frozenset({"health", "session_start", "export_download"})
+# Authenticated routes that need no storage keys (served while storage is unavailable).
+STORAGE_FREE_ROUTES: Final[frozenset[str]] = frozenset({"session_end", "help", "limits"})
 # The Mini App shell (P13): outside /api/v1, public (static files only, no data).
 STATIC_ROUTES: Final[tuple[tuple[str, str, str], ...]] = (
     ("GET", APP_PREFIX, "webapp_root"),
@@ -320,6 +322,10 @@ async def auth_middleware(request: web.Request, handler: Handler) -> web.StreamR
         if wait is not None:
             log_event(logger, logging.WARNING, "api_rate_limited", scope=scope)
             raise ApiError(429, "rate_limited", retry_after=wait)
+    if not ctx.storage.started and name not in STORAGE_FREE_ROUTES:
+        # Storage disabled (no KMS yet) or the key holder unreachable: the Mini App still
+        # opens and shows its "storage unavailable" state; no data route runs without keys.
+        raise ApiError(503, "storage_unavailable", retry_after=30)
     request[USER_KEY] = user_key
     request[TOKEN] = token
     return await handler(request)

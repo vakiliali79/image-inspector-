@@ -173,6 +173,9 @@ class Settings(BaseSettings):
     # (python -m image_inspector.keyholder). Production cannot enable it before the P15
     # deployment work (docs/phases/PHASE_7.md, P7-2).
     storage_enabled: bool = False
+    # Public HTTPS address of the Mini App (the API's /app/ path behind the owner's TLS
+    # proxy). When set, the bot points Telegram's menu button at it on start-up.
+    webapp_url: str | None = None
     keyholder_socket: Path | None = None
     backup_dir: Path | None = None
     offsite_dir: Path | None = None
@@ -264,6 +267,15 @@ class Settings(BaseSettings):
             raise ValueError("BOT_TOKEN is still the placeholder from .env.example")
         if not _BOT_TOKEN_RE.fullmatch(raw):
             raise ValueError("BOT_TOKEN does not have the Telegram bot token format")
+        return value
+
+    @field_validator("webapp_url", mode="before")
+    @classmethod
+    def _check_webapp_url(cls, value: object) -> object:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        if not isinstance(value, str) or not re.fullmatch(r"https://[^\s/?#]+/\S*", value):
+            raise ValueError("WEBAPP_URL must be an https:// URL ending with a path, e.g. /app/")
         return value
 
     @field_validator("pseudonym_key")

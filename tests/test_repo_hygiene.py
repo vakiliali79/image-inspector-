@@ -137,7 +137,12 @@ def test_compose_security_settings() -> None:
     assert not re.search(r"^\s*pid\s*:", active, re.MULTILINE)
     assert "privileged" not in active
     assert "network_mode: host" not in active
-    assert "ports:" not in active
+    # Only the Mini App API publishes a port, and only on the host's loopback (the owner's
+    # HTTPS reverse proxy forwards to it); the bot publishes none.
+    published = re.findall(r"^\s*-\s*\"?([^\"\s]+)\"?\s*$", active.split("ports:", 1)[1], re.M)[:1]
+    assert active.count("ports:") == 1
+    assert published, "the api service publishes its port"
+    assert published[0].startswith("127.0.0.1:"), published
 
 
 # ------------------------------------------------------------------ DeepSeek migration

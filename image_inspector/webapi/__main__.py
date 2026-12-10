@@ -22,12 +22,18 @@ from pathlib import Path
 from aiohttp import web
 
 from image_inspector.clock import clock_from_env
-from image_inspector.errors import ConfigError
+from image_inspector.errors import ConfigError, StorageError
 from image_inspector.export.manager import ExportManager
 from image_inspector.keyholder.client import KeyHolderClient
-from image_inspector.logging_setup import configure_logging, log_event, register_secret
+from image_inspector.logging_setup import (
+    configure_logging,
+    declare_event,
+    log_event,
+    register_secret,
+)
 from image_inspector.security.pseudonym import Pseudonymizer
 from image_inspector.storage.db import DB_FILENAME, AsyncDatabase, Database
+from image_inspector.storage.keys import KeysUnavailableError
 from image_inspector.storage.secure import SecureStorage
 from image_inspector.webapi.app import ApiContext, create_app
 from image_inspector.webapi.auth import SessionStore, derive_webapp_secret
@@ -35,6 +41,9 @@ from image_inspector.webapi.config import LOOPBACK_HOSTS, ApiSettings, load_api_
 from image_inspector.webapi.ratelimit import RateLimiter
 
 logger = logging.getLogger("image_inspector.webapi")
+declare_event("api_storage_unavailable")
+declare_event("api_waiting_for_database")
+DB_WAIT_SECONDS = 2.0
 
 
 def limits_of(settings: ApiSettings) -> dict[str, object]:
@@ -74,9 +83,28 @@ def build_context(settings: ApiSettings, db: AsyncDatabase, storage: SecureStora
     )
 
 
+async def open_database(settings: ApiSettings) -> AsyncDatabase:
+    """Wait until the bot has created and migrated the database (the bot owns the
+    schema), so the API can start before or together with the bot."""
+    path = settings.data_dir / DB_FILENAME
+    waiting = False
+    while True:
+        if path.exists():
+            db = AsyncDatabase(Database(path, owner=False))
+            try:
+                await db.open()
+                return db
+            except StorageError:
+                with contextlib.suppress(Exception):
+                    await db.close()
+        if not waiting:
+            log_event(logger, logging.WARNING, "api_waiting_for_database")
+            waiting = True
+        await asyncio.sleep(DB_WAIT_SECONDS)
+
+
 async def serve(settings: ApiSettings) -> None:
-    db = AsyncDatabase(Database(settings.data_dir / DB_FILENAME, owner=False))
-    await db.open()
+    db = await open_database(settings)
     try:
         storage = SecureStorage(
             conn=db.sync.connection,
@@ -89,7 +117,12 @@ async def serve(settings: ApiSettings) -> None:
             app_env=settings.app_env,
             quota_bytes=settings.user_storage_quota_bytes,
         )
-        await db.run(storage.attach)
+        try:
+            await db.run(storage.attach)
+        except KeysUnavailableError:
+            # Storage disabled (no production KMS yet) or the key holder not running: serve
+            # the Mini App and answer data routes with 503 until the keys become available.
+            log_event(logger, logging.WARNING, "api_storage_unavailable")
         runner = web.AppRunner(create_app(build_context(settings, db, storage)), access_log=None)
         await runner.setup()
         await web.TCPSite(runner, settings.api_host, settings.api_port).start()

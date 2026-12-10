@@ -186,7 +186,7 @@ async def test_api_settings_profile_rules(tmp_path: Path) -> None:
     for bad in (
         {"webapp_secret": "nothex"},
         {"app_env": "production"},
-        {"api_host": "0.0.0.0"},  # noqa: S104 - refused before P15
+        {"api_host": "0.0.0.0"},  # noqa: S104 - refused in the test profile
         {"pseudonym_key": "x" * 40},
     ):
         with pytest.raises(ValueError):  # noqa: PT011 - pydantic ValidationError

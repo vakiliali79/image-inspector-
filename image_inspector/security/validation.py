@@ -113,7 +113,8 @@ def decode_and_sanitize(path: Path, *, max_pixels: int, min_side: int) -> Saniti
         raise
     except (Image.DecompressionBombError, Image.DecompressionBombWarning):
         raise ImageRejectedError(ErrorCode.IMAGE_TOO_LARGE) from None
-    except (UnidentifiedImageError, OSError, ValueError, SyntaxError, EOFError):
+    # TypeError: Pillow's TIFF reader raises it for some damaged tags ("Missing dimensions").
+    except (UnidentifiedImageError, OSError, ValueError, TypeError, SyntaxError, EOFError):
         raise ImageRejectedError(ErrorCode.IMAGE_CORRUPT) from None
     # A brand-new image holds pixels only: no info dict, no EXIF, no ICC profile.
     clean = Image.new("RGB", rgb.size)

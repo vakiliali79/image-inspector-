@@ -68,6 +68,7 @@ image_inspector.keyholder`) that it reaches over `KEYHOLDER_SOCKET`.
 | Variable | Type | Default | Rules |
 |---|---|---|---|
 | `STORAGE_ENABLED` | boolean | `false` | Store each image (original and derivatives, encrypted) with its raw extraction text, per user, with a delete button, Recently Deleted (`/deleted`) and delete-all. Refused with `APP_ENV=production` until P15. Needs `KEYHOLDER_SOCKET` and `BACKUP_DIR`. |
+| `WEBAPP_URL` | `https://` URL with a path | empty | Public address of the Mini App (the API's `/app/` behind the owner's HTTPS proxy). When set, the bot points Telegram's menu button at it on start-up; a failure is logged (`webapp_menu_button`) and ignored. |
 | `KEYHOLDER_SOCKET` | absolute path | empty | Unix socket of the key holder. The bot never holds an epoch key or the KMS credential; it asks the key holder to wrap and unwrap per-user keys. |
 | `BACKUP_DIR` | absolute path | empty | Local backup volume: encrypted backup sets (one per epoch, deleted at `S_e + 6 days`), the second copy of the deletion ledger and pre-migration database copies. Must be separate from `DATA_DIR` (neither inside the other) and not inside `TEMP_ROOT`. |
 | `OFFSITE_DIR` | absolute path | empty | Development/test stand-in for the off-site backup target: each set is also stored there with its expiry, and the target deletes it at `S_e + 6 days` by itself. Same rules as `BACKUP_DIR`. Empty: local sets only. |
@@ -191,6 +192,12 @@ an old `.env` are ignored.
 `python -m image_inspector.webapi` runs the API as a **separate process** with its own
 settings (`image_inspector/webapi/config.py`). It refuses to start when it can see
 `BOT_TOKEN`, `DEEPSEEK_API_KEY` or `KMS_CREDENTIAL` (environment or secrets directory).
+In `compose.yaml` (service `api`) it therefore gets no `env_file`: Compose passes only its
+own variables, interpolated from `.env`. It waits for the bot to create the database. When
+the key holder is not available (storage disabled), the Mini App still opens; data routes
+answer `503 storage_unavailable`. `API_HOST` must be loopback only in the `test` profile;
+the container binds `0.0.0.0` and Compose publishes it on the host's `127.0.0.1` only.
+Owner guide: [DEPLOY_MINIAPP_FA.md](DEPLOY_MINIAPP_FA.md).
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -242,6 +249,8 @@ sized for the real VPS.
 | `CPUS` | `1.0` | Container CPU limit. |
 | `PIDS_LIMIT` | `64` | Maximum number of processes in the container. |
 | `TMPFS_SIZE` | `256m` | Size of the tmpfs mounted at `/app/tmp`. |
+| `API_PUBLISH_PORT` | `8081` | Host port (bound to `127.0.0.1`) of the Mini App API, for the owner's HTTPS reverse proxy. |
+| `API_MEM_LIMIT`, `API_CPUS` | `512m`, `0.5` | Limits of the `api` container. |
 | `STOP_GRACE_PERIOD` | `30s` | Time Compose waits after SIGTERM before SIGKILL. Must exceed `SHUTDOWN_GRACE_SECONDS` + `WORKER_KILL_GRACE_SECONDS` + 5 s. |
 
 ## Process exit codes (`python -m image_inspector`)
