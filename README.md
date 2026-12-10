@@ -191,6 +191,7 @@ THIRD_PARTY_LICENSES.md      # dependency versions and licences
 - [Phases 3–6 notes](docs/phases/PHASE_3.md) (retired OCR system, history only)
 - [DeepSeek migration](docs/phases/DEEPSEEK_MIGRATION.md)
 - [Phase 7 notes](docs/phases/PHASE_7.md) (secure storage and deletion lifecycle)
+- [Owner runbook (Persian)](docs/OWNER_RUNBOOK_FA.md)
 - [Threat model](docs/THREAT_MODEL.md)
 - [Operations (draft)](docs/OPERATIONS.md)
 - [Third-party licences](THIRD_PARTY_LICENSES.md)

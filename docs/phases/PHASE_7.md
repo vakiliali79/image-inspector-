@@ -153,3 +153,14 @@ tests through real processes.
 - Owner manual acceptance in a test bot (DELIVERY_PLAN P7 "Manual acceptance") — **not done**.
 - Closure step C — still open (P7-1).
 - API-side key client tests — P11 (P7-4). Container wiring — P15 (P7-3).
+
+## 5. Owner decision after P7 (2026-12-10)
+
+- PR #4 (by the owner) merged this branch, including P7, into `main`. That merge was not
+  made in this session and is **not** a P7 acceptance record.
+- The owner approved, on 2026-12-10, implementing P8–P14 as one continuous run. Gate rule 1
+  of `DELIVERY_PLAN.md` (written acceptance of the previous phase before the next starts) is
+  therefore **waived by the owner for the start of P8–P14 only**. P7's manual acceptance and
+  closure step C remain **open and are not marked done**; every later phase is recorded as
+  "implemented, not accepted". The owner's outstanding manual actions are listed in
+  [`../OWNER_RUNBOOK_FA.md`](../OWNER_RUNBOOK_FA.md).
