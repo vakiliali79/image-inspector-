@@ -1,7 +1,8 @@
 # Image Inspector - Compose file (DeepSeek vision; docs/phases/DEEPSEEK_MIGRATION.md).
 #
 # Runs the Telegram bot (long polling) with its worker supervisor, and the Mini App API
-# (service `api`, docs/DEPLOY_MINIAPP_FA.md), applying the security
+# (service `api`, docs/DEPLOY_MINIAPP_FA.md), and, only with `--profile kms`, the
+# self-hosted OpenBao KMS and its reaper (docs/OPENBAO_FA.md), applying the security
 # settings from ARCHITECTURE.md section 12. With `init: true` and the private PID
 # namespace, stopping or killing the bot ends the container and every worker and helper
 # in it (L3 of section 11.3). Workers also carry PR_SET_PDEATHSIG (L2), tested without
@@ -111,5 +112,128 @@ services:
         max-size: "10m"
         max-file: "3"
 
+  # ------------------------------------------------------------------ KMS (OpenBao)
+  # Profile `kms`: nothing below starts with a plain `docker compose up`; the owner opts in
+  # with `--profile kms` (docs/OPENBAO_FA.md). Storage stays disabled (STORAGE_ENABLED is
+  # not touched here); the key holder joins in a later step.
+  #
+  # Transport: OpenBao listens on a Unix socket in the `openbao-run` volume, group 10010
+  # (umask 007 because OpenBao 2.7.3 ignores `socket_mode`). No container here has a
+  # network: OpenBao's loopback TCP listener exists only because Raft needs a cluster
+  # address, and nothing outside its own network namespace can reach it.
+
+  # One-shot: owner and mode of the two OpenBao volumes (idempotent, every start).
+  openbao-init:
+    profiles: ["kms"]
+    image: quay.io/openbao/openbao@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9
+    entrypoint:
+      - /bin/sh
+      - -c
+      - chown 100:1000 /openbao/data && chmod 0700 /openbao/data && chown 100:10010 /openbao/run && chmod 2770 /openbao/run
+    user: "0:0"
+    network_mode: none
+    read_only: true
+    volumes:
+      - openbao-data:/openbao/data
+      - openbao-run:/openbao/run
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - FOWNER
+      - FSETID  # keeps the setgid bit of 2770, so the socket inherits group 10010
+    security_opt:
+      - no-new-privileges:true
+    restart: "no"
+
+  # OpenBao (MPL-2.0), pinned by digest (2.7.3). Shamir seal 3/2: after every start it is
+  # sealed until the owner enters two unseal shares (docs/OPENBAO_FA.md). No unseal share
+  # or root token is ever stored on this machine.
+  openbao:
+    profiles: ["kms"]
+    image: quay.io/openbao/openbao@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9
+    depends_on:
+      openbao-init:
+        condition: service_completed_successfully
+    entrypoint:
+      - /bin/sh
+      - -c
+      - umask 007 && exec bao server -config=/openbao/config/openbao.hcl
+    environment:
+      BAO_ADDR: unix:///openbao/run/openbao.sock
+    user: "100:1000"
+    group_add:
+      - "10010"  # lets `socket_group` give the socket to the clients' group
+    network_mode: none
+    read_only: true
+    volumes:
+      - openbao-data:/openbao/data
+      - openbao-run:/openbao/run
+      - ./docker/openbao/openbao.hcl:/openbao/config/openbao.hcl:ro
+      - ./docker/openbao:/openbao/setup:ro
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${OPENBAO_MEM_LIMIT:-256m}
+    cpus: ${OPENBAO_CPUS:-0.5}
+    pids_limit: 128
+    stop_grace_period: 30s
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # Reaper (python -m image_inspector.kms.reaper): deletes every epoch key whose fixed
+  # destruction time has passed, and any invalid `ii-e-` key. Its own uid, its own token
+  # (policy ii-reaper: list, allow deletion, delete; no create, read, encrypt or decrypt).
+  # The token is a Docker secret from ./secrets/reaper_token (owner 10002, mode 0400).
+  reaper:
+    profiles: ["kms"]
+    image: image-inspector:deepseek
+    depends_on:
+      - openbao
+    entrypoint: ["python", "-m", "image_inspector.kms.reaper"]
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+      KMS_OPENBAO_SOCKET: /openbao/run/openbao.sock
+      REAPER_INTERVAL_SECONDS: ${REAPER_INTERVAL_SECONDS:-300}
+    secrets:
+      - reaper_token
+    user: "10002:10002"
+    group_add:
+      - "10010"
+    network_mode: none
+    init: true
+    read_only: true
+    volumes:
+      - openbao-run:/openbao/run
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    cpus: 0.25
+    pids_limit: 16
+    stop_grace_period: 10s
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+secrets:
+  reaper_token:
+    file: ./secrets/reaper_token
+
 volumes:
   bot-data:
+  # OpenBao's Raft storage. Never copy it into a backup kept longer than 6 days: deleted
+  # epoch keys may stay in its files until compaction (docs/OPENBAO_FA.md).
+  openbao-data:
+  openbao-run:

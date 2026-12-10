@@ -3,8 +3,10 @@
 Separate from the bot's settings on purpose: the KMS credential exists only here, and the
 bot never reads it. Environment separation (DELIVERY_PLAN P7): the test profile requires
 test credentials (prefix ``test-``), the production profile refuses them, and production
-refuses the KMS emulator — no production KMS adapter exists before P15, so the key holder
-cannot start in production in this phase.
+refuses the KMS emulator. The production backend is a self-hosted OpenBao server
+(``KMS_BACKEND=openbao``, :mod:`image_inspector.kms.openbao`), reached over its Unix socket.
+The credential is read from the secrets file ``/run/secrets/kms_credential`` when that
+directory exists, so it need not be in any environment file.
 """
 
 import os
@@ -14,7 +16,7 @@ from typing import Annotated, Literal, Self
 from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
-from image_inspector.config import TEST_SECRET_PREFIX
+from image_inspector.config import DEFAULT_SECRETS_DIR, TEST_SECRET_PREFIX
 from image_inspector.epochs import parse_roll_time
 from image_inspector.errors import ConfigError
 
@@ -32,8 +34,9 @@ class KeyHolderSettings(BaseSettings):
     data_dir: Path
     keyholder_socket: Path
     keyholder_allowed_uids: UidSet = frozenset()
-    kms_backend: Literal["emulator"] = "emulator"
+    kms_backend: Literal["emulator", "openbao"] = "emulator"
     kms_emulator_socket: Path | None = None
+    kms_openbao_socket: Path | None = None
     kms_credential: SecretStr
     kms_timeout_seconds: float = Field(default=5.0, ge=0.5, le=60.0)
     roll_time_utc: str = "00:00"
@@ -60,6 +63,8 @@ class KeyHolderSettings(BaseSettings):
     @field_validator("kms_credential")
     @classmethod
     def _check_credential(cls, value: SecretStr) -> SecretStr:
+        # A secrets file usually ends with a newline; it is not part of the credential.
+        value = SecretStr(value.get_secret_value().strip())
         if len(value.get_secret_value()) < 16:
             raise ValueError("KMS_CREDENTIAL must be at least 16 characters")
         return value
@@ -75,6 +80,8 @@ class KeyHolderSettings(BaseSettings):
             raise ValueError("the production profile refuses the KMS emulator")
         if self.kms_backend == "emulator" and self.kms_emulator_socket is None:
             raise ValueError("KMS_EMULATOR_SOCKET is required for the emulator backend")
+        if self.kms_backend == "openbao" and self.kms_openbao_socket is None:
+            raise ValueError("KMS_OPENBAO_SOCKET is required for the openbao backend")
         return self
 
     @property
@@ -86,8 +93,13 @@ class KeyHolderSettings(BaseSettings):
         return self.keyholder_allowed_uids or frozenset({os.geteuid()})
 
 
-def load_keyholder_settings() -> KeyHolderSettings:
+def load_keyholder_settings(secrets_dir: Path | None = None) -> KeyHolderSettings:
+    directory = secrets_dir
+    if directory is None and DEFAULT_SECRETS_DIR.is_dir():
+        directory = DEFAULT_SECRETS_DIR
     try:
+        if directory is not None:
+            return KeyHolderSettings(_secrets_dir=directory)
         return KeyHolderSettings()
     except ValidationError as exc:
         problems = tuple(

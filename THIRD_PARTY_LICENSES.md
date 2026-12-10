@@ -183,6 +183,16 @@ Benchmark fonts (development only, not in any image): Vazirmatn, Noto Naskh Arab
 Sans Arabic, DejaVu Sans (SIL OFL 1.1 / Bitstream Vera-derived free licence), from the
 Ubuntu packages `fonts-vazirmatn`, `fonts-noto-core`, `fonts-dejavu-core`.
 
+## Separate containers (not in the runtime image)
+
+| Component | Version | Licence | Source | Use |
+|---|---|---|---|---|
+| OpenBao | 2.7.3, image `quay.io/openbao/openbao@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9` | MPL-2.0 | https://github.com/openbao/openbao | Self-hosted KMS (Transit engine), own container, Compose profile `kms` (docs/OPENBAO_FA.md). |
+
+No OpenBao code is copied into or linked with Image Inspector; the key holder and the reaper
+talk to it over HTTP on a Unix socket. MPL-2.0 is a file-level copyleft that would apply
+only to modified OpenBao files we distributed; none are modified or distributed.
+
 ## Base image and system components
 
 | Component | Version | Licence | Source |

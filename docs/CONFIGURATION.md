@@ -83,19 +83,37 @@ settings above do not apply to them.
 
 | Variable | Type | Default | Rules |
 |---|---|---|---|
-| `APP_ENV` | `development` \| `test` \| `production` | `development` | `test` requires test credentials (prefix `test-`); `development` and `production` refuse them. `production` refuses the KMS emulator, so the key holder cannot start in production in this phase. |
+| `APP_ENV` | `development` \| `test` \| `production` | `development` | `test` requires test credentials (prefix `test-`); `development` and `production` refuse them. `production` refuses the KMS emulator; it accepts `KMS_BACKEND=openbao`. |
 | `DATA_DIR` | absolute path | — (required) | The bot's data directory; the key holder reads `epoch_keys` through a read-only connection. |
 | `KEYHOLDER_SOCKET` | absolute path | — (required) | Socket path (directory created `0750`, socket `0660`). |
 | `KEYHOLDER_ALLOWED_UIDS` | comma-separated user IDs | the key holder's own UID | Peers are checked with `SO_PEERCRED`; others are refused (alert `peer_refused`). |
-| `KMS_BACKEND` | `emulator` | `emulator` | Only the development/test emulator exists before P15. |
+| `KMS_BACKEND` | `emulator` \| `openbao` | `emulator` | `emulator`: development/test only. `openbao`: the self-hosted OpenBao server (docs/OPENBAO_FA.md). |
 | `KMS_EMULATOR_SOCKET` | absolute path | — (required for the emulator) | Socket of `python -m image_inspector.kms.emulator`. |
-| `KMS_CREDENTIAL` | secret string, ≥ 16 characters | — (required) | KMS credential. Test profile: must start with `test-`. Never logged (registered for redaction). |
+| `KMS_OPENBAO_SOCKET` | absolute path | — (required for `openbao`) | OpenBao's Unix socket (`/openbao/run/openbao.sock` in Compose). The process must be in the socket's group (10010). |
+| `KMS_CREDENTIAL` | secret string, ≥ 16 characters | — (required) | KMS credential (for OpenBao: the `ii-keyholder` token). Read from the environment or, when `/run/secrets` exists, from the secrets file `/run/secrets/kms_credential` (a trailing newline is ignored). Test profile: must start with `test-`. Never logged (registered for redaction). |
 | `KMS_TIMEOUT_SECONDS` | float, 0.5–60 | `5.0` | Per KMS request. |
 | `ROLL_TIME_UTC` | `HH:MM` | `00:00` | As above; must match the bot. |
 | `KEYHOLDER_RECYCLE_SECONDS` | integer, 60–86400 | `86400` | Planned in-memory hand-over to a fresh process (daily). |
 | `KEYHOLDER_HANDOVER_RETRY_SECONDS` | integer, 10–3600 | `3600` | Retry interval after a failed hand-over (with an alert each time). |
 | `BACKUP_DIR`, `OFFSITE_DIR` | absolute paths | — | Restore tool only: where the sets are. |
 | `RESTORE_STAGING_DIR` | absolute path | `BACKUP_DIR/.staging` | Restore tool only: private staging directory (`0700`), removed after each restore. |
+
+### Reaper (`python -m image_inspector.kms.reaper`)
+
+Deletes OpenBao epoch keys whose destruction time (fixed in the key's name) has passed, and
+any `ii-e-` key with an invalid name or a destruction time more than 60 days ahead. Its own
+settings; nothing else applies to it.
+
+| Variable | Type | Default | Rules |
+|---|---|---|---|
+| `APP_ENV`, `LOG_LEVEL`, `LOG_FORMAT` | as for the bot | | |
+| `KMS_OPENBAO_SOCKET` | absolute path | — (required) | As above. |
+| `REAPER_TOKEN` | secret string, ≥ 16 characters | — (required) | The `ii-reaper` token. In Compose: the secrets file `/run/secrets/reaper_token`. Never logged. |
+| `REAPER_INTERVAL_SECONDS` | integer, 10–3600 | `300` | Time between passes; at most an hour, far inside the 24-hour destruction contract. |
+| `KMS_TIMEOUT_SECONDS` | float, 0.5–60 | `5.0` | Per OpenBao request. |
+
+Compose (profile `kms`) also reads `OPENBAO_MEM_LIMIT` (default `256m`) and `OPENBAO_CPUS`
+(default `0.5`) from `.env`.
 
 `II_TEST_CLOCK_FILE` (a simulated clock for the real-process tests) is honoured only with
 `APP_ENV=test`.

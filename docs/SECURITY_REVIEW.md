@@ -30,7 +30,7 @@ requirement cannot be met, or data loss in a plausible incident), **medium**, **
 |---|---|---|---|
 | F-1 | **High** | **Total server loss cannot be recovered.** If the data disk and the whole local backup volume are lost together, no live copy of the deletion ledger survives. The restore tool then refuses the off-site set (exit 3, "no valid ledger copy"), because it cannot know which deletions happened after that set; restoring it anyway could bring deleted images back. This is the fail-closed design of Plan §8.2/§8.7 and is proven by `test_dr_drill.py::test_total_server_loss_is_refused_fail_closed`. The DR requirement "restore from the off-site backup after a simulated server loss" is therefore met only when the backup volume survives (`test_data_disk_loss_restore_from_offsite`). | **Open (owner decision).** Options in §4. Not changed silently: either option changes a privacy guarantee. |
 | F-2 | Medium | **No container image vulnerability scan.** This environment has the Docker CLI but no daemon, and no scanner (Trivy, Grype, Docker Scout). The Python dependencies are audited; the base image's OS packages are not. | Open (owner/P15): run a scanner on the built image before any deployment. |
-| F-3 | Medium | **Production key custody does not exist yet.** There is no production KMS adapter and no real off-site target; the off-site location is a local-directory stand-in. Production refuses to enable storage until they exist (by design). | Open (P15). Not simulated as genuine. |
+| F-3 | Medium | **Production key custody does not exist yet.** There is no production KMS adapter and no real off-site target; the off-site location is a local-directory stand-in. Production refuses to enable storage until they exist (by design). | **Partly addressed (KMS steps 1–3, 2026-12-10):** a self-hosted OpenBao adapter, its policies and a separate reaper exist and were tested against OpenBao 2.7.3 (§5). Storage stays disabled; the off-site target is still open. |
 | F-4 | Medium | **Telegram bridge untested in real clients.** The Mini App uses its own bridge (`js/tg.js`) because Telegram's script has no licence statement. It is tested against the documented protocol in Chromium only. | Open (owner manual acceptance on Android, iOS, Desktop). |
 | F-5 | Low | Export download token is in the URL; a proxy that logs URLs would record it. Single use, 10-minute life. | Open (P15: proxy must not log query paths). |
 | F-6 | Low | Container separation (own Unix user per process, read-only database mount for the key holder) is not in place; separation today is by process and socket peer check. | Open (P15). |
@@ -73,3 +73,42 @@ test; the other new tests stay in the suite as regression coverage.
 
 Recommendation: option 1. It keeps the privacy guarantee and closes the gap; it needs the
 P15 off-site target to support appends or small objects.
+
+## 5. KMS steps 1–3: self-hosted OpenBao (2026-12-10)
+
+Owner decisions: a separate reaper container for scheduled destruction; manual Shamir unseal
+(3 shares, threshold 2), with no share and no root token ever stored on the server; total
+server loss means starting with empty data (accepted for this personal development
+environment). Owner guide: [OPENBAO_FA.md](OPENBAO_FA.md). Storage remains disabled.
+
+**Design.** Each daily epoch version is its own Transit key `ii-e-<destroy_at>-<8 hex>`
+(`aes256-gcm96`, not exportable, no plaintext backup); the destruction time is in the name and
+cannot be changed. Wrap/unwrap are Transit encrypt/decrypt with `associated_data`. The key
+holder's token (`ii-keyholder`) can create, read, encrypt and decrypt `ii-e-*` keys only. The
+reaper's token (`ii-reaper`) can list, allow deletion and delete, nothing else. Both are
+orphan periodic tokens (30 days) in Docker secret files, renewed daily by their holders.
+Transport is a Unix socket (group 10010, mode 0770); OpenBao and the reaper have no network.
+
+**Verified against OpenBao 2.7.3** (sandbox, the repository's `compose.yaml` and policies):
+Shamir 3/2; AAD binding (wrong AAD and tampered ciphertext refused); 18 denied operations for
+the two tokens (export, backup, config changes, delete, list, other key types or names, token
+creation for the key holder; create, read, encrypt, decrypt, rotate, export and other config
+changes for the reaper); due keys deleted and unwrap refused afterwards; invalid and far-future
+keys deleted; keys kept across a restart; sealed → unavailable; the real key holder in the
+production profile bootstraps, stores, reads and backs up; the restore tool restores and
+refuses while sealed; socket refused to processes outside group 10010; root regeneration with
+2 shares. Repeatable offline: `tests/test_kms_openbao.py` (fake OpenBao over a Unix socket,
+including the real key holder and restore tool).
+
+| ID | Severity | Limitation | Status |
+|---|---|---|---|
+| K-1 | Medium | Destruction is enforced by a reaper on the same host, not by an external provider. If the reaper stops, due keys stay until it runs again (after step 4 the backup verifier alerts `kms_destroy_pending` at `S_e + 7 days`). A host root can stop it. | Accepted (owner decision 1). |
+| K-2 | Medium | OpenBao's Raft files may keep deleted key material until compaction; a copy of `openbao-data` would keep it longer. | Accepted; never back up `openbao-data` for longer than 6 days (guide). |
+| K-3 | Medium | OpenBao 2.7 cannot lock memory (`mlock` support removed); key material can reach swap. | Owner action: disable or encrypt swap (guide). |
+| K-4 | Low | Policies cannot restrict key names beyond the `ii-e-` prefix or the destruction horizon, and the key holder can rotate its own keys (a new version, harmless: the code always uses version 1, and deletion removes all versions). | Mitigated: the reaper deletes malformed or > 60-day keys at once; `create_version` re-reads and refuses unsafe settings. |
+| K-5 | Low | Manual unseal: after every reboot the KMS is sealed until the owner enters two shares; after step 4 storage is in maintenance mode meanwhile. | Accepted (owner decision 2). |
+| K-6 | Low | Tokens expire after 30 days without renewal (e.g. the stack stopped that long, or the key holder token before step 4). | Guide: `renew`, or a new root from 2 shares (`new-root`) and new tokens. |
+| K-7 | Low | OpenBao 2.7.3 ignores `socket_mode`; the socket's mode comes from `umask 007` in the container's entrypoint. Verified; an upgrade must re-check it. | Accepted; recheck on upgrade. |
+| K-8 | Low | Unauthenticated root generation is enabled on OpenBao's loopback TCP listener (reachable only via `docker compose exec`, i.e. the host administrator) so a revoked root can be replaced with 2 shares. The Unix socket keeps it disabled (verified). | Accepted. |
+| K-9 | High | Total server loss (including `openbao-data`) or loss of 2 of 3 shares makes every encrypted backup unreadable: data starts empty. | Accepted (owner decision 3) for this personal development environment. |
+

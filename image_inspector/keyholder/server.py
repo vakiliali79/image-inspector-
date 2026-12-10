@@ -699,8 +699,19 @@ class _Server(socketserver.ThreadingUnixStreamServer):
 
 
 def _make_kms(settings: KeyHolderSettings) -> KeyManager:
+    """The KMS client of the key holder and of the restore tool (one place, one choice)."""
     from image_inspector.kms.emulator import EmulatorKeyManager
 
+    if settings.kms_backend == "openbao" and settings.kms_openbao_socket is not None:
+        from image_inspector.kms.openbao import OpenBaoKeyManager
+
+        return OpenBaoKeyManager(
+            str(settings.kms_openbao_socket),
+            settings.kms_credential.get_secret_value(),
+            settings.kms_timeout_seconds,
+            clock_from_env(settings.app_env),
+            settings.app_env,
+        )
     if settings.kms_backend == "emulator" and settings.kms_emulator_socket is not None:
         if settings.app_env == "production":  # also refused by the settings
             raise ConfigError("the production profile refuses the KMS emulator")
