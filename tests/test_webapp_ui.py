@@ -321,22 +321,37 @@ async def test_fallback_without_backdrop_filter(page: Page) -> None:
     )
     assert len(style) > 5
     assert {b for b, _ in style} == {"none"}
-    assert {c for _, c in style} == {"rgb(255, 255, 255)"}  # opaque
+    assert all(c.startswith("rgb(") for _, c in style), style  # opaque tier colours
+    assert "rgb(255, 255, 255)" in {c for _, c in style}
 
 
-async def test_blur_kept_on_capable_devices(page: Page) -> None:
+async def test_glass_blur_on_capable_devices(page: Page) -> None:
+    """Every glass surface blurs what is behind it (owner requirement, MINIAPP_DESIGN.md),
+    in three tiers; the scene itself never blurs or animates."""
     await page.add_init_script(
         "Object.defineProperty(navigator, 'hardwareConcurrency', {get: () => 8});"
     )
     await start(page, MockApi())
     await ready(page)
+    await page.locator("#view .stat").first.wait_for()
     assert not await page.evaluate("document.documentElement.classList.contains('no-blur')")
-    blurred = await page.evaluate(
-        "[...document.querySelectorAll('*')]"
-        ".filter((el) => getComputedStyle(el).backdropFilter.includes('blur'))"
-        ".map((el) => el.id || el.className)"
+    glass = await page.evaluate(
+        "[...document.querySelectorAll('.glass, .topbar')].map((el) => {"
+        " const s = getComputedStyle(el); return [el.id || el.className, s.backdropFilter]; })"
     )
-    assert blurred == ["tabs"]  # only fixed surfaces blur (Plan §12.1), not every card
+    assert len(glass) > 5
+    assert all("blur(" in b for _, b in glass), glass
+    radii = await page.evaluate(
+        "['#tabs', '.topbar', '.stat'].map((q) => getComputedStyle(document.querySelector(q))"
+        ".backdropFilter)"
+    )
+    assert radii == ["blur(30px) saturate(1.65)", "blur(22px) saturate(1.65)",
+                     "blur(16px) saturate(1.65)"]  # fmt: skip
+    scene = await page.evaluate(
+        "(() => { const s = getComputedStyle(document.querySelector('.scene'));"
+        " return [s.position, s.backdropFilter, s.animationName, s.filter]; })()"
+    )
+    assert scene == ["fixed", "none", "none", "none"]
 
 
 async def test_reduced_motion(page: Page) -> None:
@@ -346,6 +361,16 @@ async def test_reduced_motion(page: Page) -> None:
     await ready(page)
     mock.modes["/images"] = "hang"
     await open_screen(page, "history")
+    await page.locator("#view .skeleton > div").first.wait_for()
+    duration = await page.evaluate(
+        "getComputedStyle(document.querySelector('.skeleton > div'), '::after').animationDuration"
+    )
+    assert duration in ("1e-05s", "0.00001s")  # the skeleton's light sweep stops
+    await page.click("#tabs button[data-tab=dashboard]")
+    mock.modes["/dashboard"] = "hang"
+    await page.click("#tabs button[data-tab=history]")
+    await page.click("#tabs button[data-tab=dashboard]")
+    await page.locator("#view .spinner").first.wait_for()
     duration = await page.evaluate(
         "getComputedStyle(document.querySelector('.spinner')).animationDuration"
     )

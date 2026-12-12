@@ -53,15 +53,52 @@ function luminance(hex) {
   return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
 }
 
-/** @param {Record<string, string>} theme */
+/** @param {number} a @param {number} b */
+function contrast(a, b) {
+  const [hi, lo] = a > b ? [a, b] : [b, a];
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+/** @param {string} hex @param {number} alpha */
+function rgba(hex, alpha) {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
+}
+
+const SCENE = { light: '#e9edfa', dark: '#0a0f1f' };
+const ACCENT_VARS = ['--accent', '--accent-text', '--tg-accent', '--accent-glow', '--aurora-accent', '--focus-halo'];
+
+/**
+ * Telegram theme parameters: bg_color decides light or dark; button_color with
+ * button_text_color become the accent only when the pair has 4.5:1 contrast (otherwise our
+ * checked accent stays). The glass palette itself is ours (contrast tested).
+ * @param {Record<string, string>} theme
+ */
 function applyTheme(theme) {
   const bg = luminance(theme.bg_color || '');
   const dark = bg === null ? matchMedia('(prefers-color-scheme: dark)').matches : bg < 0.3;
   const root = document.documentElement;
   root.dataset.theme = dark ? 'dark' : 'light';
-  // Only the accent follows Telegram; the glass palette is ours (contrast checked).
-  if (/^#[0-9a-f]{6}$/i.test(theme.button_color || '')) root.style.setProperty('--tg-accent', theme.button_color);
-  tg.setHeaderColor(dark ? '#0b1020' : '#eef2fb');
+  for (const v of ACCENT_VARS) root.style.removeProperty(v);
+  const hex = (/** @type {string|undefined} */ v) => (/^#[0-9a-f]{6}$/i.test(v || '') ? String(v) : '');
+  const button = hex(theme.button_color);
+  const label = hex(theme.button_text_color);
+  const lb = luminance(button);
+  const ll = luminance(label);
+  if (lb !== null) {
+    root.style.setProperty('--tg-accent', button);
+    root.style.setProperty('--aurora-accent', rgba(button, dark ? 0.26 : 0.20));
+    root.style.setProperty('--focus-halo', rgba(button, 0.35));
+    if (ll !== null && contrast(lb, ll) >= 4.5) {
+      root.style.setProperty('--accent', button);
+      root.style.setProperty('--accent-text', label);
+      root.style.setProperty('--accent-glow', rgba(button, dark ? 0.40 : 0.32));
+    }
+  }
+  const scene = dark ? SCENE.dark : SCENE.light;
+  tg.setHeaderColor(scene);
+  tg.setBackgroundColor(scene);
+  tg.setBottomBarColor(scene);
 }
 
 /** @param {any} inset @param {string} prefix */
@@ -97,7 +134,7 @@ function draw() {
   document.title = screen.title;
   const heading = h('h1', { class: 'title', tabindex: '-1', text: screen.title });
   const body = h('div', { class: 'screen-body' });
-  const bar = h('header', { class: 'topbar' },
+  const bar = h('header', { class: 'topbar', 'data-screen': top.name },
     stack.length > 1 && !tg.inTelegram
       ? h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'بازگشت', onclick: nav.back }, icon('back'))
       : null,
@@ -167,7 +204,7 @@ function init() {
   tg.on('back_button_pressed', () => nav.back());
   addEventListener('keydown', (e) => { if (e.key === 'Escape') nav.back(); });
   const app = /** @type {HTMLElement} */ (document.getElementById('app'));
-  app.replaceChildren(h('main', { id: 'view', class: 'view' }), tabBar());
+  app.replaceChildren(h('div', { class: 'scene', 'aria-hidden': 'true' }), h('main', { id: 'view', class: 'view' }), tabBar());
   tg.ready();
   setInitData(tg.initData);
   boot();

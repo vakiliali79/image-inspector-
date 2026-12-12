@@ -164,4 +164,12 @@ export const tg = {
   setHeaderColor(color) {
     if (this.supports('6.1')) postEvent('web_app_set_header_color', { color });
   },
+  /** Client background behind the Mini App (no seam while it loads or overscrolls). @param {string} color */
+  setBackgroundColor(color) {
+    if (this.supports('6.1')) postEvent('web_app_set_background_color', { color });
+  },
+  /** @param {string} color */
+  setBottomBarColor(color) {
+    if (this.supports('7.10')) postEvent('web_app_set_bottom_bar_color', { color });
+  },
 };

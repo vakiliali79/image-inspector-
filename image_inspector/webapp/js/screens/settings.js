@@ -22,8 +22,8 @@ export function render(el, _p, nav) {
   section(storage, () => api.get('/me/storage'), (s) => {
     const pct = s.quota_bytes ? Math.min(100, Math.round((s.used_bytes / s.quota_bytes) * 100)) : 0;
     return [
-      stat('فضای مصرف\u200cشده', `${bytes(s.used_bytes)} / ${bytes(s.quota_bytes)}`, `${num(pct)}%`),
-      h('div', { class: 'meter', role: 'meter', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(pct), 'aria-label': 'فضای مصرف\u200cشده' }, h('span', { style: { width: `${pct}%` } })),
+      wideStat(stat('فضای مصرف\u200cشده', `${bytes(s.used_bytes)} / ${bytes(s.quota_bytes)}`, `${num(pct)}%`),
+        h('div', { class: 'meter', role: 'meter', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(pct), 'aria-label': 'فضای مصرف\u200cشده' }, h('span', { style: { width: `${pct}%` } }))),
       stat('تصویرها', num(s.images)), stat('حذف\u200cشده\u200cهای اخیر', num(s.recently_deleted)),
     ];
   });
@@ -44,4 +44,11 @@ export function render(el, _p, nav) {
     stat('سقف هزینهٔ ماهانه', l.monthly_cost_ceiling_usd === null ? 'ندارد' : usd(l.monthly_cost_ceiling_usd), 'برآوردی'),
     stat('سهمیهٔ فضا', bytes(l.storage_quota_bytes)),
   ]);
+}
+
+/** Widen a stat card to the full row and append extra content (the meter). @param {HTMLElement} card @param {HTMLElement} extra */
+function wideStat(card, extra) {
+  card.classList.add('wide');
+  card.append(extra);
+  return card;
 }

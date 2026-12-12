@@ -74,3 +74,75 @@ OpenBao 2.7.3 Shamir 3/2, container SQLite 3.40.1): `RESULT: PASS`.
 | Restore (`--profile restore`, bot and key holder stopped): "tombstones applied: 1 images" | pass |
 | After restore: purged image absent; kept image readable; soft-deleted image back in Recently Deleted; post-backup image absent (point in time) | pass |
 | Reaper pass: `failed: 0` | pass |
+
+## 2. Step 5: Mini App redesign ("Frosted Aurora" glass)
+
+The design system is described in [../MINIAPP_DESIGN.md](../MINIAPP_DESIGN.md): visual
+direction, tokens, components, layout, accessibility and performance rules. It replaces the
+P13 decision "blur only on the tab bar" with the owner's glass requirement, plus
+mitigations for slow devices.
+
+**Implementation.** The stack is unchanged: vanilla ES modules, one stylesheet, no new
+dependency. CSP `style-src 'self'` still holds, and no `color-mix()` is used, for older
+Telegram WebViews.
+
+| Area | Change |
+|---|---|
+| `css/app.css` | Rewritten around tokens: scene and aurora colours, three glass tiers (fill, blur, saturate), edges, highlights, recess, three shadows, accent glow, focus halo, radii, spacing, type and motion. Light and dark sets. Every surface (top bar, tab bar, cards, stats, segmented control, filters, inputs, buttons, notices, states, skeletons, sheet, toast) uses the tier classes. |
+| Background | A fixed `.scene` layer: five radial aurora pools over a linear gradient. Never blurred, filtered or animated, so it costs one paint. |
+| Fallbacks | Without `backdrop-filter` (`@supports not`), on low-power devices (`.no-blur`: ≤4 cores or Save-Data), with `prefers-reduced-transparency` or forced colours: opaque solid tiers with the same borders and shadows. Reduced motion stops the sheet, toast and skeleton animations. |
+| States | Loading (spinner, and skeleton rows for lists), empty, error with retry, success, toast with a tone icon, and a bottom-sheet dialog (centred from 560px). |
+| `js/main.js` | Telegram theme: the `button_color` tints the aurora accent and focus halo, and becomes the button colour only at contrast ≥ 4.5:1. The header, background and bottom-bar colours follow the scene. |
+| `js/tg.js` | `setBackgroundColor` (Bot API 6.1) and `setBottomBarColor` (7.10), version-gated. |
+| `js/ui.js` | `skeleton()`, `success()`, `card()`, `toast(text, tone)`; new icon. |
+| Screens | History and records reload lists with skeletons. The filter forms use a two-column grid. The storage meter sits inside a full-width stat card. |
+
+**Tests.** `tests/test_webapp_static.py` checks contrast (≥ 4.5:1) for text over every glass
+tier on the scene and on each aurora colour, and over the solid fallbacks.
+`tests/test_webapp_ui.py` checks:
+- blur on capable devices, with the exact values per tier;
+- the opaque fallback;
+- that the scene has no filter or animation;
+- reduced motion.
+
+`tests/test_webapp_e2e.py` walks every screen. `tests/test_webapp_shots.py` (opt-in through
+`WEBAPP_SCREENSHOTS`) renders the states.
+
+**Screenshots** (`phase15/screens/`, 390×844 at scale 2, synthetic data only, converted to
+WebP). Each was reviewed for layout faults; three were fixed:
+- the retry button's icon picked up the state-icon style;
+- the meter took a grid cell of its own;
+- the filter fields were laid out unevenly.
+
+| Screen | Light | Dark |
+|---|---|---|
+| Dashboard | [light-dashboard](phase15/screens/light-dashboard.webp) | [dark-dashboard](phase15/screens/dark-dashboard.webp) |
+| History | [light-history](phase15/screens/light-history.webp) | [dark-history](phase15/screens/dark-history.webp) |
+| Image details | [light-image](phase15/screens/light-image.webp) | [dark-image](phase15/screens/dark-image.webp) |
+| Financial records | [light-records](phase15/screens/light-records.webp) | [dark-records](phase15/screens/dark-records.webp) |
+| Record details | [light-record](phase15/screens/light-record.webp) | — |
+| Review queue | [light-review](phase15/screens/light-review.webp) | [dark-review](phase15/screens/dark-review.webp) |
+| Processing queue | [light-queue](phase15/screens/light-queue.webp) | [dark-queue](phase15/screens/dark-queue.webp) |
+| More | [light-more](phase15/screens/light-more.webp) | [dark-more](phase15/screens/dark-more.webp) |
+| Storage and settings | [light-settings](phase15/screens/light-settings.webp) | [dark-settings](phase15/screens/dark-settings.webp) |
+| Usage and cost | [light-usage](phase15/screens/light-usage.webp) | [dark-usage](phase15/screens/dark-usage.webp) |
+| Export (and ready) | [light-export](phase15/screens/light-export.webp), [ready](phase15/screens/light-export-ready.webp) | [dark-export](phase15/screens/dark-export.webp) |
+| Recently Deleted | [light-trash](phase15/screens/light-trash.webp) | [dark-trash](phase15/screens/dark-trash.webp) |
+| Delete all data | [light-deleteall](phase15/screens/light-deleteall.webp) | [dark-deleteall](phase15/screens/dark-deleteall.webp) |
+| Help and privacy | [light-help](phase15/screens/light-help.webp) | [dark-help](phase15/screens/dark-help.webp) |
+| Loading | [state-light-loading](phase15/screens/state-light-loading.webp) | [state-dark-loading](phase15/screens/state-dark-loading.webp) |
+| Empty | [state-light-empty](phase15/screens/state-light-empty.webp) | [state-dark-empty](phase15/screens/state-dark-empty.webp) |
+| Error with retry | [state-light-error](phase15/screens/state-light-error.webp) | [state-dark-error](phase15/screens/state-dark-error.webp) |
+| Confirmation sheet | [state-light-dialog](phase15/screens/state-light-dialog.webp) | [state-dark-dialog](phase15/screens/state-dark-dialog.webp) |
+| Toast | [state-light-toast](phase15/screens/state-light-toast.webp) | — |
+| No-blur fallback | [state-light-fallback-dashboard](phase15/screens/state-light-fallback-dashboard.webp) | — |
+
+To regenerate the screenshots:
+`SHOTS=DIR WEBAPP_SCREENSHOTS=DIR uv run --frozen pytest tests/test_webapp_e2e.py tests/test_webapp_shots.py`
+
+**Limitations.**
+- The screenshots come from desktop Chromium emulating a phone.
+- Real Telegram clients (iOS, Android, Desktop, and old WebViews) were not tested here; this
+  is listed among the owner's checks.
+- The low-power heuristic (≤4 cores) turns blur off on many mid-range phones by design;
+  those phones get the solid tiers.

@@ -6,7 +6,8 @@ screen, edits a field, builds and downloads an export and deletes the account. A
 test checks that the mocked API of ``test_webapp_ui`` still has the live API's shape.
 
 Set ``WEBAPP_SCREENSHOTS=<dir>`` to also save the screenshots kept in
-``docs/phases/phase13/`` (synthetic data only).
+``docs/phases/phase15/screens/`` (synthetic data only; device scale 2, every screen in
+both themes).
 """
 
 import io
@@ -140,9 +141,16 @@ async def test_end_to_end(api: Api) -> None:
         browser = await pw.chromium.launch()
         for theme, name in ((DARK, "dark"), (LIGHT, "light")):  # delete-all ends the light pass
             context = await browser.new_context(
-                viewport={"width": 390, "height": 844}, accept_downloads=True, locale="fa-IR"
+                viewport={"width": 390, "height": 844},
+                accept_downloads=True,
+                locale="fa-IR",
+                device_scale_factor=2 if SHOTS else 1,
             )
             page = await context.new_page()
+            if SHOTS:  # the sandbox has 4 cores: show the glass path of a capable phone
+                await page.add_init_script(
+                    "Object.defineProperty(navigator, 'hardwareConcurrency', {get: () => 8});"
+                )
             page.on("pageerror", lambda e: errors.append(str(e)))
             page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
             await page.route("**/api/v1/images/*/thumb", picture)
@@ -156,6 +164,10 @@ async def test_end_to_end(api: Api) -> None:
             await _idle(page)
             await _shot(page, f"{name}-dashboard")
             if name == "dark":
+                if SHOTS:
+                    for screen in ("history", "records", "review", "more", *MORE_ORDER):
+                        await _goto(page, screen)
+                        await _shot(page, f"{name}-{screen}")
                 await _goto(page, "history")
                 await page.locator("#view .list .item").first.click()
                 await _idle(page)

@@ -5,7 +5,7 @@
 import { api, withQuery } from '../api.js';
 import { date, num, usd } from '../fmt.js';
 import { label, valueLabel, L } from '../labels.js';
-import { chip, empty, failure, h, icon, list, loading } from '../ui.js';
+import { chip, empty, failure, h, icon, list, skeleton } from '../ui.js';
 
 export const title = 'تاریخچهٔ تصویرها';
 
@@ -88,7 +88,7 @@ export function render(el, params, nav) {
     h('option', { value: 'reviewed', text: 'بررسی\u200cشده', selected: f.status === 'reviewed' })));
   const form = h('form', { class: 'filters glass', role: 'search', onsubmit: (/** @type {Event} */ e) => { e.preventDefault(); reload(); } },
     h('div', { class: 'row' }, search, h('button', { class: 'icon-btn', type: 'submit', 'aria-label': 'جستجو' }, icon('search'))),
-    h('div', { class: 'row wrap' }, h('label', { class: 'field' }, 'از', from), h('label', { class: 'field' }, 'تا', to), category, status));
+    h('div', { class: 'filter-grid' }, h('label', { class: 'field' }, 'از', from), h('label', { class: 'field' }, 'تا', to), category, status));
   for (const c of [from, to, category, status]) c.addEventListener('change', () => reload());
   el.append(form, results);
 
@@ -126,7 +126,7 @@ export function render(el, params, nav) {
     params.filters = { ...f };
     cursor = null;
     items = [];
-    results.replaceChildren(loading());
+    results.replaceChildren(skeleton(5));
     try {
       const page = await fetchPage();
       items = page.items;

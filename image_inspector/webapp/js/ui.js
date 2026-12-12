@@ -59,6 +59,7 @@ const ICONS = {
   eye: 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',
   edit: 'M4 20h4L19 9l-4-4L4 16zM13 7l4 4',
   check: 'M5 12l5 5 9-10',
+  info: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 11v6M12 7.5h.01',
   x: 'M6 6l12 12M18 6L6 18',
   search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM21 21l-5-5',
   refresh: 'M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6',
@@ -85,6 +86,23 @@ export function icon(name, label) {
 export function loading() {
   return h('div', { class: 'state', role: 'status', 'data-state': 'loading' },
     h('div', { class: 'spinner', 'aria-hidden': 'true' }), h('p', { text: 'در حال بارگذاری…' }));
+}
+
+/** Placeholder rows while a list loads (glass skeletons). @param {number} [rows] */
+export function skeleton(rows = 4) {
+  const box = h('div', { class: 'skeleton', role: 'status', 'aria-label': 'در حال بارگذاری…', 'data-state': 'loading' });
+  for (let i = 0; i < rows; i++) box.append(h('div', { 'aria-hidden': 'true' }));
+  return box;
+}
+
+/** @param {string} text */
+export function success(text) {
+  return h('div', { class: 'state glass success', role: 'status', 'data-state': 'success' }, icon('check'), h('p', { text }));
+}
+
+/** A tier-1 glass card. @param {...any} children */
+export function card(...children) {
+  return h('div', { class: 'card glass' }, ...children);
 }
 
 /** @param {string} text */
@@ -174,11 +192,12 @@ export function stat(label, value, hint) {
     h('strong', { class: 'stat-value', dir: 'ltr', text: value }), hint ? h('small', { text: hint }) : null);
 }
 
-/** @param {string} text */
-export function toast(text) {
+/** @param {string} text @param {'good'|'bad'|'info'} [tone] */
+export function toast(text, tone = 'info') {
   const root = document.getElementById('toasts');
   if (!root) return;
-  const el = h('div', { class: 'toast glass', role: 'status', text });
+  const el = h('div', { class: `toast glass ${tone}`, role: 'status' },
+    icon(tone === 'good' ? 'check' : tone === 'bad' ? 'danger' : 'info'), h('span', { text }));
   root.append(el);
   setTimeout(() => el.remove(), 3500);
 }
@@ -217,11 +236,11 @@ export async function act(fn, success) {
   try {
     const out = await fn();
     tg.haptic('success');
-    if (success) toast(success);
+    if (success) toast(success, 'good');
     return out;
   } catch (err) {
     tg.haptic('error');
-    toast(errorText(err));
+    toast(errorText(err), 'bad');
     throw err;
   }
 }

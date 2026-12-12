@@ -198,9 +198,21 @@ def _ratio(a: tuple[float, ...], b: tuple[float, ...]) -> float:
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
 def test_text_contrast(theme: str) -> None:
+    """Text on every surface of the glass system (docs/MINIAPP_DESIGN.md): the scene, each
+    glass tier over the scene and over the brightest aurora pool, and each opaque tier."""
     v = _themes()[theme]
     bg = _rgba(v["--bg"])
-    surfaces = {"bg": bg, "glass": _rgba(v["--glass"], bg), "solid": _rgba(v["--glass-solid"])}
+    surfaces = {"bg": bg}
+    for stop in ("--scene-0", "--scene-1", "--scene-2"):
+        surfaces[stop] = _rgba(v[stop])
+    for n in (1, 2, 3):
+        for under_name in ("--scene-0", "--scene-2", "--aurora-1", "--aurora-2", "--aurora-3"):
+            scene = _rgba(v["--scene-0"])
+            under = _rgba(v[under_name], scene) if "aurora" in under_name else _rgba(v[under_name])
+            surfaces[f"glass-{n} over {under_name}"] = _rgba(v[f"--glass-{n}"], under)
+        surfaces[f"solid-{n}"] = _rgba(v[f"--solid-{n}"])
+    surfaces["glass"] = _rgba(v["--glass"], bg)
+    surfaces["solid"] = _rgba(v["--glass-solid"])
     low: list[str] = []
     for fg in ("--text", "--muted"):
         for name, surface in surfaces.items():

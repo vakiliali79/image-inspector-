@@ -5,7 +5,7 @@
 import { api, withQuery } from '../api.js';
 import { date, mask, num } from '../fmt.js';
 import { L, label, valueLabel } from '../labels.js';
-import { chip, empty, failure, h, icon, list, loading } from '../ui.js';
+import { chip, empty, failure, h, icon, list, skeleton } from '../ui.js';
 
 export const title = 'سوابق مالی';
 
@@ -91,7 +91,7 @@ export function render(el, params, nav) {
         onclick: () => { Object.assign(f, { kind: k, category: '', role: '' }); drawControls(); reload(); } }, t)));
     const form = h('form', { class: 'filters glass', role: 'search', onsubmit: (/** @type {Event} */ e) => { e.preventDefault(); apply(); } },
       h('div', { class: 'row' }, search, h('button', { class: 'icon-btn', type: 'submit', 'aria-label': 'جستجو' }, icon('search'))),
-      h('div', { class: 'row wrap' }, h('label', { class: 'field' }, 'از', from), h('label', { class: 'field' }, 'تا', to), extra));
+      h('div', { class: 'filter-grid' }, h('label', { class: 'field' }, 'از', from), h('label', { class: 'field' }, 'تا', to), extra));
     for (const c of [from, to, extra]) c?.addEventListener('change', apply);
     controls.replaceChildren(tabs, form);
   };
@@ -127,7 +127,7 @@ export function render(el, params, nav) {
   }
   async function reload() {
     cursor = null;
-    results.replaceChildren(loading());
+    results.replaceChildren(skeleton(5));
     try {
       const page = await fetchPage();
       items = page.items;
