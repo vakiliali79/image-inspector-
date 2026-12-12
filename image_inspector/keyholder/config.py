@@ -38,6 +38,8 @@ class KeyHolderSettings(BaseSettings):
     kms_emulator_socket: Path | None = None
     kms_openbao_socket: Path | None = None
     kms_credential: SecretStr
+    # Used by the restore tool only, which rewrites the database (see the bot setting).
+    data_read_gid: int | None = Field(default=None, ge=1, le=2**31 - 1)
     kms_timeout_seconds: float = Field(default=5.0, ge=0.5, le=60.0)
     roll_time_utc: str = "00:00"
     # Daily recycling of the key holder (Plan §7.3); hourly retries after a failure.
@@ -53,6 +55,11 @@ class KeyHolderSettings(BaseSettings):
                 raise ValueError("must be a comma-separated list of numeric user IDs")
             return frozenset(int(p) for p in parts)
         return value
+
+    @field_validator("data_read_gid", mode="before")
+    @classmethod
+    def _empty_gid_is_none(cls, value: object) -> object:
+        return None if isinstance(value, str) and not value.strip() else value
 
     @field_validator("roll_time_utc")
     @classmethod

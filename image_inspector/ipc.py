@@ -73,8 +73,17 @@ def recv_msg(sock: socket.socket) -> dict[str, Any]:
     return obj
 
 
-def request(path: str, obj: dict[str, Any], timeout: float) -> dict[str, Any]:
-    """One request/response on a fresh connection to the Unix socket at ``path``."""
+class PeerRefusedError(IpcError):
+    """The server runs in a user ID this client must not talk to."""
+
+
+def request(
+    path: str, obj: dict[str, Any], timeout: float, *, refuse_uid: int | None = None
+) -> dict[str, Any]:
+    """One request/response on a fresh connection to the Unix socket at ``path``.
+
+    ``refuse_uid``: raise :class:`PeerRefusedError`, before sending anything, when the
+    server's user ID (``SO_PEERCRED``) is this one."""
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     sock.settimeout(timeout)
     try:
@@ -82,6 +91,8 @@ def request(path: str, obj: dict[str, Any], timeout: float) -> dict[str, Any]:
             sock.connect(path)
         except OSError:
             raise IpcError("connect failed") from None
+        if refuse_uid is not None and peer_credentials(sock)[1] == refuse_uid:
+            raise PeerRefusedError("peer user ID refused")
         send_msg(sock, obj)
         return recv_msg(sock)
     finally:

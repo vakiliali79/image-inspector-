@@ -90,7 +90,7 @@ async def open_database(settings: ApiSettings) -> AsyncDatabase:
     waiting = False
     while True:
         if path.exists():
-            db = AsyncDatabase(Database(path, owner=False))
+            db = AsyncDatabase(Database(path, owner=False, read_gid=settings.data_read_gid))
             try:
                 await db.open()
                 return db
@@ -109,7 +109,9 @@ async def serve(settings: ApiSettings) -> None:
         storage = SecureStorage(
             conn=db.sync.connection,
             clock=clock_from_env(settings.app_env),
-            kh=KeyHolderClient(str(settings.keyholder_socket)),
+            kh=KeyHolderClient(
+                str(settings.keyholder_socket), separate_uid=settings.app_env == "production"
+            ),
             data_dir=settings.data_dir,
             backup_dir=settings.data_dir,  # unused: the API takes no backups
             offsite_dir=None,

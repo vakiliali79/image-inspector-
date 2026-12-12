@@ -405,7 +405,12 @@ class Restorer:
         target = data / DB_FILENAME
         for suffix in ("-wal", "-shm"):
             Path(str(target) + suffix).unlink(missing_ok=True)
-        os.chmod(new_db, 0o600)
+        read_gid = self.settings.data_read_gid
+        if read_gid is None:
+            os.chmod(new_db, 0o600)
+        else:  # the key holder's read group, as the bot's Database keeps it
+            os.chown(new_db, -1, read_gid)
+            os.chmod(new_db, 0o640)
         shutil.move(str(new_db), data / (DB_FILENAME + ".restore"))
         os.replace(data / (DB_FILENAME + ".restore"), target)
         old_blobs = data / "blobs"

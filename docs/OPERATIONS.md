@@ -117,6 +117,12 @@ repaired automatically from the other (alert). If both copies are lost:
 
 ## 8. Processes and start order
 
+In Compose (P15, [DEPLOYMENT.md](DEPLOYMENT.md)): `openbao` (profile `kms`, unsealed by the
+owner), `reaper`, then `keyholder` (profile `storage`), then `bot` and `api`. The key holder
+may start before the bot has given the database to the read group: it then logs
+`keyholder_alert kind=db_unreadable` and retries, serving no keys meanwhile (the bot stays
+in maintenance mode until keys are available).
+
 1. Key holder (`python -m image_inspector.keyholder`).
 2. Bot (`python -m image_inspector`): queue, workers, daily roll, backups, verifier,
    retention jobs.
@@ -133,7 +139,9 @@ answers `503` with `Retry-After`; a bot restart during API use is covered by
 
 - API: `GET /api/v1/health` (no authentication, no content).
 - Queue: the bot's queue events and limits ([phases/PHASE_8.md](phases/PHASE_8.md)).
-- Key management alerts: §2.
+- Key management alerts: §2. `keyholder_alert kind=db_unreadable`: the key holder could
+  not read the database (permissions or damage); it never treats that as an empty
+  database. Check `DATA_READ_GID` on bot and API and the modes in DEPLOYMENT.md.
 - Every log line is a declared, content-free event (`test_log_schemas.py`); logs never hold
   image content, extracted values, Telegram user IDs or image IDs in paths.
 

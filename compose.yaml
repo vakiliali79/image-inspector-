@@ -2,7 +2,8 @@
 #
 # Runs the Telegram bot (long polling) with its worker supervisor, and the Mini App API
 # (service `api`, docs/DEPLOY_MINIAPP_FA.md), and, only with `--profile kms`, the
-# self-hosted OpenBao KMS and its reaper (docs/OPENBAO_FA.md), applying the security
+# self-hosted OpenBao KMS and its reaper (docs/OPENBAO_FA.md), and, only with
+# `--profile storage`, the key holder (docs/DEPLOYMENT.md), applying the security
 # settings from ARCHITECTURE.md section 12. With `init: true` and the private PID
 # namespace, stopping or killing the bot ends the container and every worker and helper
 # in it (L3 of section 11.3). Workers also carry PR_SET_PDEATHSIG (L2), tested without
@@ -36,6 +37,12 @@ services:
       APP_ENV: ${APP_ENV:-production}
       TEMP_ROOT: /app/tmp
       DATA_DIR: /app/data
+      # Secure storage (P15, docs/DEPLOYMENT.md). Empty DATA_READ_GID = the database stays
+      # 0600 in a 0700 directory, as before; STORAGE_ENABLED itself comes from .env and
+      # defaults to false.
+      KEYHOLDER_SOCKET: ${KEYHOLDER_SOCKET:-/app/run/keyholder.sock}
+      BACKUP_DIR: ${BACKUP_DIR:-/app/backup}
+      DATA_READ_GID: ${DATA_READ_GID:-}
     init: true
     read_only: true
     tmpfs:
@@ -43,7 +50,13 @@ services:
     volumes:
       # SQLite database: pseudonymous settings and counters only (ARCHITECTURE 5.2).
       - bot-data:/app/data
+      # Encrypted backup sets (6-day life) and the key holder's socket.
+      - bot-backup:/app/backup
+      - keyholder-run:/app/run
     user: "10001:10001"
+    group_add:
+      - "10020"  # data-read group: gives the database files to the key holder (read only)
+      - "10030"  # key-holder socket group
     cap_drop:
       - ALL
     security_opt:
@@ -85,6 +98,7 @@ services:
       ALLOWED_USER_IDS: ${ALLOWED_USER_IDS:-}
       # Not used while storage is disabled; the API then answers data routes with 503.
       KEYHOLDER_SOCKET: ${KEYHOLDER_SOCKET:-/app/run/keyholder.sock}
+      DATA_READ_GID: ${DATA_READ_GID:-}
       API_TRUST_FORWARDED_FOR: ${API_TRUST_FORWARDED_FOR:-true}
       USER_STORAGE_QUOTA_BYTES: ${USER_STORAGE_QUOTA_BYTES:-2147483648}
       USER_DAILY_IMAGE_LIMIT: ${USER_DAILY_IMAGE_LIMIT:-50}
@@ -96,7 +110,11 @@ services:
     read_only: true
     volumes:
       - bot-data:/app/data
+      - keyholder-run:/app/run
     user: "10001:10001"
+    group_add:
+      - "10020"
+      - "10030"
     cap_drop:
       - ALL
     security_opt:
@@ -115,7 +133,7 @@ services:
   # ------------------------------------------------------------------ KMS (OpenBao)
   # Profile `kms`: nothing below starts with a plain `docker compose up`; the owner opts in
   # with `--profile kms` (docs/OPENBAO_FA.md). Storage stays disabled (STORAGE_ENABLED is
-  # not touched here); the key holder joins in a later step.
+  # not touched here); the key holder is in profile `storage` below.
   #
   # Transport: OpenBao listens on a Unix socket in the `openbao-run` volume, group 10010
   # (umask 007 because OpenBao 2.7.3 ignores `socket_mode`). No container here has a
@@ -227,12 +245,161 @@ services:
         max-size: "10m"
         max-file: "3"
 
+  # ------------------------------------------------------------------ key holder
+  # Profile `storage` (docs/DEPLOYMENT.md): nothing here starts without `--profile storage`.
+  # User IDs and groups (least privilege, docs/SECURITY_REVIEW.md):
+  #   10001  bot and API: own the database and the blobs; no KMS credential
+  #   10002  reaper: deletes expired epoch keys only (token policy ii-reaper)
+  #   10003  key holder: the only long-running holder of the KMS credential and the epoch
+  #          keys; reads the database (epoch_keys) and never writes it
+  #   10010  OpenBao socket group (key holder, reaper, restore tool)
+  #   10020  data-read group: the database files only (0640); every other file in the data
+  #          volume stays 0600/0700 for user 10001
+  #   10030  key-holder socket group (bot and API connect; the key holder checks their
+  #          user ID with SO_PEERCRED, KEYHOLDER_ALLOWED_UIDS)
+  #   10040  KMS-credential group: ./secrets/kms_credential is root:10040, mode 0440
+  #          (key holder and the on-demand restore tool only)
+
+  # One-shot: owner and mode of the key-holder socket and backup volumes (idempotent).
+  storage-init:
+    profiles: ["storage", "restore"]
+    image: quay.io/openbao/openbao@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9
+    entrypoint:
+      - /bin/sh
+      - -c
+      - chown 10003:10030 /kh-run && chmod 2750 /kh-run && chown 10001:10001 /backup && chmod 0700 /backup
+    user: "0:0"
+    network_mode: none
+    read_only: true
+    volumes:
+      - keyholder-run:/kh-run
+      - bot-backup:/backup
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - FOWNER
+      - FSETID
+    security_opt:
+      - no-new-privileges:true
+    restart: "no"
+
+  # Key holder (python -m image_inspector.keyholder, Plan §7.3). No network; OpenBao over
+  # its Unix socket; the database through a read-only mount and a read-only connection.
+  # Core dumps off (ulimit and PR_SET_DUMPABLE), key pages mlocked where allowed.
+  keyholder:
+    profiles: ["storage"]
+    image: image-inspector:deepseek
+    depends_on:
+      storage-init:
+        condition: service_completed_successfully
+    entrypoint: ["python", "-m", "image_inspector.keyholder"]
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+      DATA_DIR: /app/data
+      KEYHOLDER_SOCKET: /app/run/keyholder.sock
+      KEYHOLDER_ALLOWED_UIDS: "10001"
+      KMS_BACKEND: openbao
+      KMS_OPENBAO_SOCKET: /openbao/run/openbao.sock
+      ROLL_TIME_UTC: ${ROLL_TIME_UTC:-00:00}
+    secrets:
+      - kms_credential
+    user: "10003:10003"
+    group_add:
+      - "10010"
+      - "10020"
+      - "10030"
+      - "10040"
+    network_mode: none
+    init: true
+    read_only: true
+    volumes:
+      - bot-data:/app/data:ro
+      - keyholder-run:/app/run
+      - openbao-run:/openbao/run
+    # No memlock override: the key area is a few pages, within Docker's default limit;
+    # whether it is locked is reported in the keyholder_started event (`locked`).
+    ulimits:
+      core: 0
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 32
+    stop_grace_period: 10s
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # Restore tool (python -m image_inspector.storage.restore, Plan §8.6), on demand only:
+  #   docker compose stop bot api keyholder
+  #   docker compose --profile restore run --rm restore --set /app/backup/sets/NAME.iibk
+  # User 10001 (it rewrites the database and the blobs) plus the KMS credential (it
+  # unwraps the set's epoch key); it refuses while the bot holds its lock.
+  restore:
+    profiles: ["restore"]
+    image: image-inspector:deepseek
+    depends_on:
+      storage-init:
+        condition: service_completed_successfully
+    entrypoint: ["python", "-m", "image_inspector.storage.restore"]
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+      DATA_DIR: /app/data
+      BACKUP_DIR: /app/backup
+      KEYHOLDER_SOCKET: /app/run/keyholder.sock
+      KMS_BACKEND: openbao
+      KMS_OPENBAO_SOCKET: /openbao/run/openbao.sock
+      DATA_READ_GID: ${DATA_READ_GID:-}
+      ROLL_TIME_UTC: ${ROLL_TIME_UTC:-00:00}
+    secrets:
+      - kms_credential
+    user: "10001:10001"
+    group_add:
+      - "10010"
+      - "10020"
+      - "10040"
+    network_mode: none
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=0700,uid=10001,gid=10001
+    volumes:
+      - bot-data:/app/data
+      - bot-backup:/app/backup
+      - openbao-run:/openbao/run
+    ulimits:
+      core: 0
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    pids_limit: 16
+    restart: "no"
+
 secrets:
   reaper_token:
     file: ./secrets/reaper_token
+  # root:10040, mode 0440 on the host (docs/DEPLOYMENT.md). Only services that list it
+  # see it; the bot and the API never do.
+  kms_credential:
+    file: ./secrets/kms_credential
 
 volumes:
   bot-data:
+  # Encrypted backup sets (each expires 6 days after its epoch; Plan §8.4).
+  bot-backup:
+  keyholder-run:
   # OpenBao's Raft storage. Never copy it into a backup kept longer than 6 days: deleted
   # epoch keys may stay in its files until compaction (docs/OPENBAO_FA.md).
   openbao-data:

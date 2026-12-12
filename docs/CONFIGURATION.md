@@ -60,14 +60,17 @@ user's settings, daily usage and events at once.
 ## Secure storage (P7)
 
 Secure private storage of images and results (`docs/phases/PHASE_7.md`). **Off by
-default**; in this phase it can be enabled only in `development` and `test`, because no
-production KMS adapter exists before P15 (production refuses `STORAGE_ENABLED=true`).
-When enabled, the bot needs a running key-holder process (`python -m
-image_inspector.keyholder`) that it reaches over `KEYHOLDER_SOCKET`.
+default.** When enabled, the bot needs a running key-holder process (`python -m
+image_inspector.keyholder`, Compose service `keyholder` in profile `storage`) that it
+reaches over `KEYHOLDER_SOCKET`. In production (P15, `docs/DEPLOYMENT.md`) the key holder
+must run in its own user ID backed by OpenBao: the settings require `DATA_READ_GID`, and
+the bot and the API refuse, on every connection, a key holder whose user ID (`SO_PEERCRED`)
+is their own. Turning storage on is an owner step (`docs/DEPLOYMENT_FA.md`).
 
 | Variable | Type | Default | Rules |
 |---|---|---|---|
-| `STORAGE_ENABLED` | boolean | `false` | Store each image (original and derivatives, encrypted) with its raw extraction text, per user, with a delete button, Recently Deleted (`/deleted`) and delete-all. Refused with `APP_ENV=production` until P15. Needs `KEYHOLDER_SOCKET` and `BACKUP_DIR`. |
+| `STORAGE_ENABLED` | boolean | `false` | Store each image (original and derivatives, encrypted) with its raw extraction text, per user, with a delete button, Recently Deleted (`/deleted`) and delete-all. Needs `KEYHOLDER_SOCKET` and `BACKUP_DIR`; with `APP_ENV=production` also `DATA_READ_GID`. |
+| `DATA_READ_GID` | integer ≥ 1 | empty | Group of the separate key-holder process (`10020` in compose.yaml). Set: the data directory becomes `2710` in that group and only the database and its `-wal`/`-shm` files `0640`; everything else stays `0600`/`0700`. The `-wal`/`-shm` files are kept after the last close (a reader in another user ID cannot create them) and the WAL is truncated on close. Empty: `0700`/`0600` as before. The process must be a member of the group. The API, the pricing tool and the restore tool use the same value. |
 | `WEBAPP_URL` | `https://` URL with a path | empty | Public address of the Mini App (the API's `/app/` behind the owner's HTTPS proxy). When set, the bot points Telegram's menu button at it on start-up; a failure is logged (`webapp_menu_button`) and ignored. |
 | `KEYHOLDER_SOCKET` | absolute path | empty | Unix socket of the key holder. The bot never holds an epoch key or the KMS credential; it asks the key holder to wrap and unwrap per-user keys. |
 | `BACKUP_DIR` | absolute path | empty | Local backup volume: encrypted backup sets (one per epoch, deleted at `S_e + 6 days`), the second copy of the deletion ledger and pre-migration database copies. Must be separate from `DATA_DIR` (neither inside the other) and not inside `TEMP_ROOT`. |
@@ -97,6 +100,7 @@ settings above do not apply to them.
 | `KEYHOLDER_HANDOVER_RETRY_SECONDS` | integer, 10–3600 | `3600` | Retry interval after a failed hand-over (with an alert each time). |
 | `BACKUP_DIR`, `OFFSITE_DIR` | absolute paths | — | Restore tool only: where the sets are. |
 | `RESTORE_STAGING_DIR` | absolute path | `BACKUP_DIR/.staging` | Restore tool only: private staging directory (`0700`), removed after each restore. |
+| `DATA_READ_GID` | integer ≥ 1 | empty | Restore tool only: the bot's value, so the restored database keeps the key holder's read group. |
 
 ### Reaper (`python -m image_inspector.kms.reaper`)
 
@@ -223,9 +227,10 @@ Owner guide: [DEPLOY_MINIAPP_FA.md](DEPLOY_MINIAPP_FA.md).
 | `PSEUDONYM_KEY` | — (required, secret) | The same key as the bot (maps Telegram IDs to `user_key`). |
 | `ALLOWED_USER_IDS` | empty (everyone) | The same allow-list as the bot. |
 | `DATA_DIR` | — (required) | The bot's data directory (shared volume). |
-| `KEYHOLDER_SOCKET` | — (required) | The key-holder socket. |
+| `KEYHOLDER_SOCKET` | — (required) | The key-holder socket. In production the API refuses a key holder in its own user ID. |
+| `DATA_READ_GID` | empty | The same value as the bot (otherwise the API would take the key holder's read access away when it opens the database). |
 | `USER_STORAGE_QUOTA_BYTES`, `USER_DAILY_IMAGE_LIMIT`, `USER_MONTHLY_IMAGE_LIMIT`, `USER_MONTHLY_COST_CEILING_USD` | as the bot | Shown by `GET /limits` and `GET /me/storage`; must match the bot's values. |
-| `API_HOST` | `127.0.0.1` | Bind address. Outside `development`, only loopback is accepted before P15. |
+| `API_HOST` | `127.0.0.1` | Bind address. The test profile accepts only loopback. Compose binds `0.0.0.0` inside the container and publishes the port on the host's loopback only. |
 | `API_PORT` | `8081` | Bind port (1024–65535). |
 | `API_RATE_LIMIT_PER_MINUTE` | `120` | Requests per user per minute. |
 | `API_WRITE_RATE_LIMIT_PER_MINUTE` | `30` | Writes (POST/PATCH/DELETE) per user per minute. |
@@ -238,7 +243,7 @@ Owner guide: [DEPLOY_MINIAPP_FA.md](DEPLOY_MINIAPP_FA.md).
 Export files are written to `DATA_DIR/exports/` (directory 0700, files 0600, encrypted with a
 per-export key held only in the API's memory; every file there is deleted when the API starts).
 
-`APP_ENV=production` is refused before P15. Sessions are held in memory: restarting the API
+Sessions are held in memory: restarting the API
 ends every session (the Mini App signs in again with a fresh `initData`).
 
 ## Invalid combinations (rejected at startup)
@@ -253,7 +258,7 @@ ends every session (the Mini App signs in again with a fresh `initData`).
 - `DEEPSEEK_API_KEY` equal to `BOT_TOKEN` or `PSEUDONYM_KEY`.
 - `APP_ENV=test` with a `PSEUDONYM_KEY` that does not start with `test-`; any other profile with one that does.
 - `KMS_CREDENTIAL` given to the bot.
-- `STORAGE_ENABLED=true` with `APP_ENV=production` (until P15), or without `KEYHOLDER_SOCKET` and `BACKUP_DIR`.
+- `STORAGE_ENABLED=true` without `KEYHOLDER_SOCKET` and `BACKUP_DIR`, or with `APP_ENV=production` and no `DATA_READ_GID`.
 - `BACKUP_DIR` or `OFFSITE_DIR` equal to, inside or containing `DATA_DIR`, or inside `TEMP_ROOT`.
 
 ## Compose-only variables (`compose.yaml` interpolation)

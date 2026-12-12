@@ -170,11 +170,25 @@ class Database:
         clock: Callable[[], datetime] = _utc_now,
         backup_dir: Path | None = None,
         owner: bool = True,
+        read_gid: int | None = None,
     ) -> None:
         """``owner``: this process owns the schema and migrates it (the bot). The API
-        process opens with ``owner=False`` and refuses any version mismatch."""
+        process opens with ``owner=False`` and refuses any version mismatch.
+
+        ``read_gid``: the group of the separate key-holder process, which reads the
+        ``epoch_keys`` rows through a read-only connection. With it the data directory
+        is ``2710`` (that group may traverse it but not list it), and only the database
+        and its ``-wal``/``-shm`` files are ``0640`` in that group; everything else in
+        the directory stays private to this user. Without it the directory is ``0700``
+        and the database ``0600`` as before. A reader in another user ID needs the
+        ``-wal`` and ``-shm`` files to exist (it cannot create them), so in this mode
+        the last close does not remove them: :meth:`close` checkpoints and truncates
+        the write-ahead log itself instead (the deletion guarantee above is kept)."""
+        if read_gid is not None and (isinstance(read_gid, bool) or read_gid <= 0):
+            raise StorageError("invalid read group")
         self._path = path
         self._owner = owner
+        self._read_gid = read_gid
         self._clock = clock
         self._backup_dir = backup_dir or path.parent / PRE_MIGRATION_DIRNAME
         self._conn: sqlite3.Connection | None = None
@@ -193,13 +207,22 @@ class Database:
                 raise StorageError("data directory is not a directory")
             if st.st_uid != os.geteuid():
                 raise StorageError("data directory is owned by another user")
-            os.chmod(directory, 0o700)
+            if self._read_gid is None:
+                os.chmod(directory, 0o700)
+            else:
+                os.chown(directory, -1, self._read_gid)
+                os.chmod(directory, 0o2710)  # noqa: S103 - group traverse only, see __init__
             if self._path.is_symlink():
                 raise StorageError("database path must not be a symlink")
-            fd = os.open(self._path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-            os.close(fd)
-            os.chmod(self._path, 0o600)
+            if not os.path.lexists(self._path):
+                # Only a new file is opened here: closing a descriptor of an existing
+                # database would drop the POSIX locks of other connections in this process.
+                fd = os.open(self._path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                os.close(fd)
+            self._set_file_modes()
             conn = sqlite3.connect(self._path, isolation_level=None, check_same_thread=True)
+            if self._read_gid is not None:
+                conn.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
         except StorageError:
             raise
         except (OSError, sqlite3.Error) as exc:
@@ -219,13 +242,38 @@ class Database:
                 self.migration = migrate(conn, self._backup_dir, stamp)
             else:
                 require_current(conn)
+            if self._read_gid is not None:
+                # Make sure -wal and -shm exist, in the reader's group, before a reader
+                # comes: it cannot create them in a directory it may not write.
+                conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+                self._set_file_modes()
         except StorageError:
             conn.close()
             raise
-        except sqlite3.Error as exc:
+        except (OSError, sqlite3.Error) as exc:
             conn.close()
             raise StorageError(f"cannot initialise database ({type(exc).__name__})") from None
         self._conn = conn
+
+    def _set_file_modes(self) -> None:
+        """``0600`` (or ``0640`` in the read group) on the database and its WAL files.
+
+        By path, never through a new file descriptor: closing any descriptor of a file
+        releases every POSIX lock this process holds on it, including SQLite's locks of
+        another open connection (which would then corrupt the shared-memory index)."""
+        for suffix in ("", "-wal", "-shm"):
+            path = Path(str(self._path) + suffix)
+            try:
+                st = os.lstat(path)
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                raise StorageError("database file is not a regular file")
+            if self._read_gid is None:
+                os.chmod(path, 0o600)
+            else:
+                os.chown(path, -1, self._read_gid, follow_symlinks=False)
+                os.chmod(path, 0o640)
 
     @property
     def connection(self) -> sqlite3.Connection:
@@ -238,6 +286,11 @@ class Database:
 
     def close(self) -> None:
         if self._conn is not None:
+            if self._read_gid is not None:
+                # The close keeps the WAL file (see __init__): empty it here. A busy
+                # result (a reader holds a snapshot) leaves it for the next writer.
+                with contextlib.suppress(sqlite3.Error):
+                    self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             self._conn.close()
             self._conn = None
 

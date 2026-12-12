@@ -181,7 +181,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         settings = load_settings()
-        db = Database(Path(settings.data_dir) / DB_FILENAME)
+        db = Database(Path(settings.data_dir) / DB_FILENAME, read_gid=settings.data_read_gid)
         db.open()
     except (ConfigError, StorageError) as exc:
         print(f"pricing: {exc.message}", file=sys.stderr)

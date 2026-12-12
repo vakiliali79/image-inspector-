@@ -37,6 +37,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final
@@ -77,6 +78,13 @@ TEST_FAULTS: Final[frozenset[str]] = frozenset({"crash", "bad_check", "takeover"
 _TICK: Final[float] = 0.2
 _KMS_RETRY: Final[float] = 30.0
 _POST_ROLL_HANDOVER: Final[float] = 3600.0
+_DB_ATTEMPTS: Final[int] = 3
+_DB_RETRY_DELAY: Final[float] = 0.2
+
+
+class _NoTableError(Exception):
+    """The database exists but has no ``epoch_keys`` table yet (not yet migrated)."""
+
 
 _ALERTS: Final[frozenset[str]] = frozenset(
     {
@@ -88,6 +96,7 @@ _ALERTS: Final[frozenset[str]] = frozenset(
         "roll_aborted",
         "peer_refused",
         "client_expired",
+        "db_unreadable",
     }
 )
 declare_event(
@@ -176,25 +185,51 @@ class KeyHolder:
         return aead.aad("epoch-key", self.settings.app_env, epoch, ref)
 
     def db_rows(self) -> list[_Row]:
-        """Committed ``epoch_keys`` rows, read through a read-only connection."""
-        if not self.db_path.exists():
-            return []
+        """Committed ``epoch_keys`` rows, read through a read-only connection.
+
+        Empty only when there is no database yet or it has no ``epoch_keys`` table yet
+        (a fresh install). Any other failure to read raises :class:`UnavailableError`:
+        an unreadable database must never look empty, or a bootstrap would create a
+        second key set over the existing one."""
         try:
-            conn = sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True, timeout=5.0)
-        except sqlite3.Error:
+            os.stat(self.db_path)
+        except FileNotFoundError:
             return []
-        try:
-            rows = conn.execute(
-                "SELECT epoch, key_ref, wrapped_key, key_check, planned_start, state"
-                " FROM epoch_keys ORDER BY epoch"
-            ).fetchall()
-        except sqlite3.Error:
-            return []
-        finally:
-            conn.close()
+        except OSError:
+            # E.g. the data directory not yet in the read group (the bot applies it).
+            log_event(logger, logging.WARNING, "keyholder_alert", kind="db_unreadable")
+            raise UnavailableError("database not readable") from None
+        rows: list[Any] | None = None
+        for attempt in range(_DB_ATTEMPTS):
+            try:
+                rows = self._read_rows()
+                break
+            except _NoTableError:
+                return []
+            except sqlite3.Error:
+                if attempt + 1 < _DB_ATTEMPTS:
+                    time.sleep(_DB_RETRY_DELAY)
+        if rows is None:
+            log_event(logger, logging.WARNING, "keyholder_alert", kind="db_unreadable")
+            raise UnavailableError("database not readable")
         return [
             _Row(int(r[0]), str(r[1]), bytes(r[2]), str(r[3]), float(r[4]), str(r[5])) for r in rows
         ]
+
+    def _read_rows(self) -> list[Any]:
+        conn = sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True, timeout=5.0)
+        try:
+            try:
+                return conn.execute(
+                    "SELECT epoch, key_ref, wrapped_key, key_check, planned_start, state"
+                    " FROM epoch_keys ORDER BY epoch"
+                ).fetchall()
+            except sqlite3.OperationalError as exc:
+                if str(exc).startswith("no such table"):
+                    raise _NoTableError from None
+                raise
+        finally:
+            conn.close()
 
     def db_current(self) -> int | None:
         for row in self.db_rows():
@@ -301,13 +336,16 @@ class KeyHolder:
                 log_event(logger, logging.WARNING, "keyholder_stopped", reason="lifetime")
                 logging.shutdown()
                 os._exit(EXIT_LIFETIME)
-            missing = self.current is None or any(
-                r.epoch not in self.keys and r.state in ("current", "pool")
-                and now < epochs.hard_limit(r.epoch, self.offset)
-                for r in self.db_rows()
-            )  # fmt: skip
+            try:
+                missing = self.current is None or any(
+                    r.epoch not in self.keys and r.state in ("current", "pool")
+                    and now < epochs.hard_limit(r.epoch, self.offset)
+                    for r in self.db_rows()
+                )  # fmt: skip
+            except UnavailableError:
+                missing = False  # alerted; retried on the next tick
             if missing and now - self.last_kms_attempt >= _KMS_RETRY:
-                with contextlib.suppress(KmsError):
+                with contextlib.suppress(KmsError, UnavailableError):
                     self.load_from_db()
             recycle = self.settings.keyholder_recycle_seconds
             retry = self.settings.keyholder_handover_retry_seconds
@@ -530,7 +568,10 @@ class KeyHolder:
             self.last_handover_attempt = now
             if self.roll is not None or self.handed_over.is_set():
                 return False
-            rows = self.db_rows()
+            try:
+                rows = self.db_rows()
+            except UnavailableError:
+                return False  # alerted; retried after the hand-over retry interval
             db_current = next((r.epoch for r in rows if r.state == "current"), None)
             if db_current is None or db_current not in self.keys:
                 return False
@@ -796,7 +837,7 @@ def _successor(holder: KeyHolder, fd: int, fault: str | None) -> int:
             return EXIT_SUCCESSOR_FAILED
         holder.server = _bind(holder, holder.settings.keyholder_socket, replace=True)
         send_msg(channel, {"ok": True, "pid": os.getpid()})
-    except (IpcError, OSError, ValueError, KeyError, TypeError):
+    except (IpcError, UnavailableError, OSError, ValueError, KeyError, TypeError):
         with contextlib.suppress(IpcError):
             send_msg(channel, {"ok": False})
         return EXIT_SUCCESSOR_FAILED
@@ -834,7 +875,7 @@ def main(argv: list[str] | None = None) -> int:
     holder.last_handover_attempt = holder.started
     if args.successor_fd is not None:
         return _successor(holder, args.successor_fd, args.test_fault)
-    with contextlib.suppress(KmsError):
+    with contextlib.suppress(KmsError, UnavailableError):
         holder.load_from_db()
     server = _bind(holder, settings.keyholder_socket, replace=False)
     holder.server = server

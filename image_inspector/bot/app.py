@@ -228,7 +228,9 @@ def make_storage(settings: Settings, db: AsyncDatabase) -> StorageBridge:
     storage = SecureStorage(
         conn=db.sync.connection,
         clock=clock_from_env(settings.app_env),
-        kh=KeyHolderClient(str(settings.keyholder_socket)),
+        kh=KeyHolderClient(
+            str(settings.keyholder_socket), separate_uid=settings.app_env == "production"
+        ),
         data_dir=settings.data_dir,
         backup_dir=settings.backup_dir,
         offsite_dir=settings.offsite_dir,
@@ -262,7 +264,11 @@ async def start_services(settings: Settings) -> Services:
         # Held for the process lifetime; the restore tool takes the same lock.
         locks.enter_context(bot_lock(settings.data_dir))
     backup_dir = settings.backup_dir / "pre-migration" if settings.backup_dir else None
-    db = AsyncDatabase(Database(settings.data_dir / DB_FILENAME, backup_dir=backup_dir))
+    db = AsyncDatabase(
+        Database(
+            settings.data_dir / DB_FILENAME, backup_dir=backup_dir, read_gid=settings.data_read_gid
+        )
+    )
     try:
         await db.open()
     except BaseException:

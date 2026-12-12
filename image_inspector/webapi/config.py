@@ -49,6 +49,10 @@ class ApiSettings(BaseSettings):
 
     data_dir: Path
     keyholder_socket: Path
+    # Group of the separate key-holder process (Compose: 10020). Set, the data directory
+    # becomes 2710 and only the database files 0640 in that group, so the key holder can
+    # read the epoch_keys rows through a read-only connection (docs/DEPLOYMENT.md).
+    data_read_gid: int | None = Field(default=None, ge=1, le=2**31 - 1)
     user_storage_quota_bytes: int = Field(default=2 * 1024**3, ge=1024**2, le=1024**4)
     user_daily_image_limit: int = Field(default=50, ge=1, le=100_000)
     user_monthly_image_limit: int = Field(default=1_000, ge=1, le=1_000_000)
@@ -85,7 +89,7 @@ class ApiSettings(BaseSettings):
             raise ValueError("Telegram user IDs must be positive integers")
         return value
 
-    @field_validator("user_monthly_cost_ceiling_usd", mode="before")
+    @field_validator("user_monthly_cost_ceiling_usd", "data_read_gid", mode="before")
     @classmethod
     def _empty_ceiling_is_off(cls, value: object) -> object:
         # Same as the bot: an empty value in .env means "no ceiling".

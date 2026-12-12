@@ -170,14 +170,18 @@ class Settings(BaseSettings):
 
     # Secure storage (P7; Plan §7-§8). Off by default: the bot then keeps its earlier
     # behaviour and stores no image or text. Enabling it needs a running key holder
-    # (python -m image_inspector.keyholder). Production cannot enable it before the P15
-    # deployment work (docs/phases/PHASE_7.md, P7-2).
+    # (python -m image_inspector.keyholder). Production also needs DATA_READ_GID and a key
+    # holder in its own user ID backed by OpenBao (docs/DEPLOYMENT.md, P15).
     storage_enabled: bool = False
     # Public HTTPS address of the Mini App (the API's /app/ path behind the owner's TLS
     # proxy). When set, the bot points Telegram's menu button at it on start-up.
     webapp_url: str | None = None
     keyholder_socket: Path | None = None
     backup_dir: Path | None = None
+    # Group of the separate key-holder process (Compose: 10020). Set, the data directory
+    # becomes 2710 and only the database files 0640 in that group, so the key holder can
+    # read the epoch_keys rows through a read-only connection (docs/DEPLOYMENT.md).
+    data_read_gid: int | None = Field(default=None, ge=1, le=2**31 - 1)
     offsite_dir: Path | None = None
     roll_time_utc: str = "00:00"
     user_storage_quota_bytes: int = Field(default=2 * 1024**3, ge=1024**2, le=1024**4)
@@ -206,6 +210,7 @@ class Settings(BaseSettings):
         "user_monthly_cost_ceiling_usd",
         "global_daily_cost_ceiling_usd",
         "global_monthly_cost_ceiling_usd",
+        "data_read_gid",
         mode="before",
     )
     @classmethod
@@ -352,10 +357,13 @@ class Settings(BaseSettings):
             raise ValueError("KMS_CREDENTIAL must not be given to the bot (key holder only)")
         if not self.storage_enabled:
             return self
-        if self.app_env == "production":
-            raise ValueError("STORAGE_ENABLED is not available in production before P15")
         if self.keyholder_socket is None or self.backup_dir is None:
             raise ValueError("STORAGE_ENABLED needs KEYHOLDER_SOCKET and BACKUP_DIR")
+        if self.app_env == "production" and self.data_read_gid is None:
+            # Production runs the key holder as its own user (docs/DEPLOYMENT.md), which
+            # reads the database through this group; the bot also refuses a key holder in
+            # its own user ID at run time (KeyHolderClient separate_uid).
+            raise ValueError("STORAGE_ENABLED in production needs DATA_READ_GID")
         for name, path in (("BACKUP_DIR", self.backup_dir), ("OFFSITE_DIR", self.offsite_dir)):
             if path is None:
                 continue

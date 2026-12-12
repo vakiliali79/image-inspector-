@@ -150,3 +150,55 @@ matrix, and the production-like Compose stack with the application's own client)
 - The production-profile key holder created its 6 epoch keys, all marked deletable; the
   reaper container's pass reported `failed: 0`.
 
+
+## 6. P15 step 4: the key holder in its own container (2026-12-12)
+
+Resolves finding F-6 (container separation). Storage stays disabled: `STORAGE_ENABLED`
+defaults to `false`, and nothing here was deployed.
+
+**Separation.** Every long-running process has its own user ID (compose.yaml lists them):
+bot and API 10001 (own the data volume), reaper 10002, key holder 10003. Groups carry the
+only shared access: 10010 OpenBao socket (key holder, reaper, restore tool), 10020 read
+access to the database files, 10030 the key-holder socket (bot, API), 10040 the KMS
+credential file (key holder and the on-demand restore tool; host file `root:10040 0440`).
+The bot and the API have no KMS credential, no OpenBao socket and no network path to
+OpenBao. The key holder has no network, a read-only root file system, a **read-only** mount
+of the data volume, core dumps off (`ulimits core 0` plus `RLIMIT_CORE`/`PR_SET_DUMPABLE`
+in the process), `cap_drop ALL` and `no-new-privileges`.
+
+**Database access.** With `DATA_READ_GID` the bot's `Database` gives the directory mode
+`2710` (the group may traverse, not list) and only the database, `-wal` and `-shm` files
+mode `0640`; the blobs, the ledger and every other file stay `0700`/`0600` for user 10001.
+A reader in another user ID cannot create `-wal`/`-shm`, so the writer sets
+`SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE` (the files survive its last close) and truncates the WAL
+itself on close, keeping the deletion guarantee of `db.py`. The key holder opens the
+database with `mode=ro`; SQLite falls back to a read-only shared-memory mapping.
+
+**Fail-closed reads.** `KeyHolder.db_rows` returns "no rows" only for a fresh install (no
+database file, or no `epoch_keys` table yet). Any other failure (permissions, corruption,
+a busy or unreadable file) is retried, then raises `UnavailableError` and logs
+`keyholder_alert kind=db_unreadable`. Before, an unreadable database read as empty, and a
+bootstrap request could then have produced a second key set.
+
+**Production gate.** The earlier hard refusal of `STORAGE_ENABLED` in production is replaced
+by real preconditions: `KEYHOLDER_SOCKET`, `BACKUP_DIR` and `DATA_READ_GID` are required,
+the key holder refuses the KMS emulator in production, and the bot's and the API's
+`KeyHolderClient` check the key holder's user ID with `SO_PEERCRED` on **every** connection
+and refuse one that runs in their own user ID, before sending a byte.
+
+**Verified** (sandbox, Docker 29, the repository's compose.yaml, OpenBao 2.7.3 with Shamir
+3/2; `scripts/storage_drill/run.sh`): the key holder (uid 10003) reads the epoch rows while
+the bot stand-in (uid 10001) runs and after it stopped; a write is refused; listing the data
+directory and opening the blobs directory are refused; the bot's container has no
+`/run/secrets`; the key holder restarted and reloaded its 6 keys through OpenBao; backup,
+purge, restore (tombstone re-applied) and verification passed; the database stayed `0640`
+in a `2710` directory throughout. Unit tests: `tests/test_db_read_group.py` (including a
+reader in another user ID), `tests/test_compose_storage.py`, `tests/test_profiles.py`.
+
+| ID | Severity | Limitation | Status |
+|---|---|---|---|
+| S-1 | Medium | The key holder can read the whole database, not only `epoch_keys` (SQLite has no per-table permissions). It already holds every epoch key, so it is the trust root either way; it gains no write access, and the blobs stay unreadable to it. | Accepted, documented. |
+| S-2 | Medium | The restore tool runs as the data owner (10001) **and** holds the KMS credential while it runs. | Accepted: on demand only (profile `restore`, `restart: no`), no network, the bot stopped; documented in the guide. |
+| S-3 | Low | Whether the key holder's key pages are locked depends on Docker's default memlock limit (the sandbox allowed it: `locked: true`); raising the limit was not possible in the sandbox, so compose.yaml sets none. | Visible in the `keyholder_started` event (`locked`). |
+| S-4 | Low | The same-user check uses the socket peer's user ID, so it detects a misconfiguration (the key holder started as 10001), not a hostile root. | Accepted (a host root is out of scope, THREAT_MODEL). |
+| S-5 | Low | The OpenBao token file must be `root:10040 0440` on the host; Compose bind-mounts file secrets with the host's owner and mode. | Guide step with a check command. |

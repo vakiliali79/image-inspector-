@@ -1,8 +1,9 @@
 """Development / test / production separation (DELIVERY_PLAN P7; Plan §7.3).
 
 * the test profile requires test secrets (prefix ``test-``); other profiles refuse them;
-* production refuses the KMS emulator, and (until the production KMS adapter of P15)
-  refuses ``STORAGE_ENABLED``;
+* production refuses the KMS emulator, and accepts ``STORAGE_ENABLED`` only with
+  ``DATA_READ_GID`` (a key holder in its own user ID, P15); the bot and the API refuse a
+  production key holder that runs in their own user ID;
 * the bot never accepts the KMS credential; the emulator refuses the production profile.
 """
 
@@ -76,7 +77,7 @@ def test_storage_settings(valid_env: Path, monkeypatch: pytest.MonkeyPatch, tmp_
     assert settings.user_storage_quota_bytes == 2 * 1024**3
 
 
-def test_production_refuses_storage_until_p15(
+def test_production_storage_needs_a_separate_key_holder_user(
     valid_env: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("APP_ENV", "production")
@@ -85,7 +86,63 @@ def test_production_refuses_storage_until_p15(
     monkeypatch.setenv("BACKUP_DIR", str(tmp_path / "backup"))
     with pytest.raises(ConfigError) as exc:
         load_settings()
-    assert "production" in _problems(exc)
+    assert "DATA_READ_GID" in _problems(exc)
+    monkeypatch.setenv("DATA_READ_GID", "10020")
+    settings = load_settings()
+    assert settings.storage_enabled
+    assert settings.data_read_gid == 10020
+
+
+def test_storage_stays_off_by_default_in_production(
+    valid_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.delenv("STORAGE_ENABLED", raising=False)
+    assert load_settings().storage_enabled is False
+
+
+@pytest.mark.parametrize("bad", ["0", "-5", "abc"])
+def test_data_read_gid_is_validated(
+    valid_env: Path, monkeypatch: pytest.MonkeyPatch, bad: str
+) -> None:
+    monkeypatch.setenv("DATA_READ_GID", bad)
+    with pytest.raises(ConfigError) as exc:
+        load_settings()
+    assert "DATA_READ_GID" in _problems(exc)
+
+
+def test_client_refuses_a_key_holder_in_its_own_user_id(tmp_path: Path) -> None:
+    """Production: the key holder must be another user; the check runs before any byte
+    is sent, on every connection (SO_PEERCRED)."""
+    import socket
+    import threading
+
+    from image_inspector.keyholder.client import KeyHolderClient, KeyHolderRefusedError
+
+    path = tmp_path / "kh.sock"
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(str(path))
+    server.listen(4)
+    received: list[bytes] = []
+
+    def accept() -> None:
+        conn, _ = server.accept()
+        conn.settimeout(2.0)
+        try:
+            received.append(conn.recv(64))
+        except OSError:
+            received.append(b"")
+        conn.close()
+
+    thread = threading.Thread(target=accept, daemon=True)
+    thread.start()
+    try:
+        with pytest.raises(KeyHolderRefusedError):
+            KeyHolderClient(str(path), separate_uid=True).status()
+        thread.join(5)
+        assert received == [b""]  # nothing was sent to a same-user key holder
+    finally:
+        server.close()
 
 
 # ---------------------------------------------------------------------- key-holder settings

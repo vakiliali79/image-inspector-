@@ -5,12 +5,13 @@ The client never sees an epoch key or the KMS credential. Errors:
 maintenance) and :class:`KeyHolderRefusedError` (the request is not allowed).
 """
 
+import os
 import time
 from collections.abc import Callable
 from typing import Any, Final
 
 from image_inspector.errors import InspectorError
-from image_inspector.ipc import IpcError, b64, request, unb64
+from image_inspector.ipc import IpcError, PeerRefusedError, b64, request, unb64
 
 _RETRIES: Final[int] = 5
 _RETRY_DELAY: Final[float] = 0.05
@@ -34,9 +35,15 @@ class KeyHolderClient:
         socket_path: str,
         timeout: float = 10.0,
         served_oldest: Callable[[], int | None] | None = None,
+        *,
+        separate_uid: bool = False,
     ) -> None:
+        """``separate_uid`` (production): refuse a key holder that runs in this process's
+        own user ID. The key holder must be a separate user, so the bot's and the API's
+        user never holds the KMS credential or the epoch keys (docs/DEPLOYMENT.md)."""
         self._path = socket_path
         self._timeout = timeout
+        self._refuse_uid = os.geteuid() if separate_uid else None
         # Reports this process's oldest unwrapped generation when it (re-)registers, so a
         # restarted key holder still applies the client's age limit (Plan §7.3).
         self.served_oldest = served_oldest
@@ -63,7 +70,11 @@ class KeyHolderClient:
         last = "unavailable"
         for attempt in range(_RETRIES):
             try:
-                reply = request(self._path, {"op": op, **fields}, self._timeout)
+                reply = request(
+                    self._path, {"op": op, **fields}, self._timeout, refuse_uid=self._refuse_uid
+                )
+            except PeerRefusedError:
+                raise KeyHolderRefusedError("key holder refused (same user ID)") from None
             except (IpcError, TimeoutError, OSError):
                 last = "unavailable"
             else:
