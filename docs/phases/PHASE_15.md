@@ -235,3 +235,48 @@ and from Settings.
   same size and colour.
 
 The dashboard screenshots in `phase15/screens/` were regenerated.
+
+## 5. UI fix: layout issues from the Android recording
+
+Three problems from the owner's Android Telegram recording. The fixes are in the Mini App
+frontend only.
+
+| Issue | Root cause | Fix |
+|---|---|---|
+| Image details scroll sideways | The usage table (6 no-wrap columns) sat in its card without the scroll wrapper the Usage screen uses. At 320–390 px it made the page 494 px wide. In RTL the extra width is on the left, so the whole page panned. Long unbroken values (JSON in "uncertain") also spilled past their card. | The table is in a `.table-wrap` region (keyboard-focusable, scrolls inside the card). `.card` and `.item-main` use `overflow-wrap: anywhere`, which only breaks a value that cannot fit. A guard on `body`, `overflow-x: clip`, stops any future overflow from panning the page; unlike `hidden`, it keeps the sticky top bar working. |
+| Dashboard end under the tab bar | The page's bottom padding was a fixed 104 px. It did not follow the tab bar's real height (taller with large system fonts or Android text zoom). It also ignored Telegram's `viewport_changed`, which reports when the client's sheet still covers the bottom of the WebView. | `main.js` measures the tab bar (`--tabs-h`, via ResizeObserver). It also applies Telegram's stable viewport height (`--vp-gap`): heights marked `is_state_stable: false` are ignored, and the gap is capped at half the screen. The page padding, the tab bar, the toasts and the dialog sheet use both. The default still adds up to 104 px. |
+| History loading | Five 64 px placeholder bars stood in for image cards about 108 px tall (136 px below 360 px), so the page jumped when the data came. A slower answer for older filters (or a "load more" page) could also replace a newer one. That gave wrong loading, empty and error transitions. | Three placeholders the size of a card, so the first card lands exactly where its placeholder was. Every reload carries a sequence number, and an answer for older filters is dropped. The shared `section()` helper does the same per target, for example a quick chart-mode switch on the dashboard. |
+
+What was not changed: the dashboard card links (§4), back navigation and scroll restore,
+the glass design, other screens' loading states, and everything outside the Mini App.
+
+**Tests.** `tests/test_webapp_layout_fixes.py`, 24 tests. 12 of them fail on the previous
+frontend.
+- Image details at 320, 360, 390 and 768 px: no element outside the viewport, no content
+  spilling past its box, page width equal to the viewport, RTL kept.
+- The usage table scrolls inside its region.
+- The page cannot pan sideways, and the top bar stays sticky.
+- The dashboard's last block and last tile clear the tab bar at four widths and two heights.
+- The clearance holds with a taller tab bar, Telegram safe areas, and a Telegram viewport
+  that covers the bottom (unstable and nonsense heights included).
+- Dashboard links still work.
+- History placeholders match the cards; only the latest filters' answer is shown;
+  loading → error → retry → results → empty → results.
+- `section()` keeps only its latest load.
+
+**Screenshots.** `test_webapp_shots.py::test_layout_fix_screenshots` runs at 360 px, dark
+theme:
+- [image text](phase15/screens/fix-image-text.webp)
+- [usage table](phase15/screens/fix-image-table.webp)
+- [dashboard end](phase15/screens/fix-dashboard-end.webp)
+- [history loading](phase15/screens/fix-history-loading.webp)
+- [history loaded](phase15/screens/fix-history-loaded.webp)
+
+The history loading state screenshots were regenerated.
+
+**Limits.** Nothing was tested on a real Android device. Telegram's sheet behaviour is
+emulated with its documented `viewport_changed` event. In the recording the dashboard had
+not been scrolled to the end. With the default tab bar the end already cleared it; the
+overlap showed up with a taller tab bar and with a covered viewport, and both now leave a
+24 px gap. The full image on the details screen still has no reserved space while it
+loads, because history was the screen in scope for loading states.

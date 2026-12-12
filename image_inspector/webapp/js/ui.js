@@ -88,9 +88,12 @@ export function loading() {
     h('div', { class: 'spinner', 'aria-hidden': 'true' }), h('p', { text: 'در حال بارگذاری…' }));
 }
 
-/** Placeholder rows while a list loads (glass skeletons). @param {number} [rows] */
-export function skeleton(rows = 4) {
-  const box = h('div', { class: 'skeleton', role: 'status', 'aria-label': 'در حال بارگذاری…', 'data-state': 'loading' });
+/**
+ * Placeholder rows while a list loads (glass skeletons).
+ * @param {number} [rows] @param {string} [shape] 'items': rows as tall as an image card
+ */
+export function skeleton(rows = 4, shape = '') {
+  const box = h('div', { class: `skeleton ${shape}`.trim(), role: 'status', 'aria-label': 'در حال بارگذاری…', 'data-state': 'loading' });
   for (let i = 0; i < rows; i++) box.append(h('div', { 'aria-hidden': 'true' }));
   return box;
 }
@@ -152,15 +155,24 @@ export function failure(err, retry) {
  * @param {(data: any) => Node|Node[]|null} render
  */
 export async function section(target, load, render) {
+  // Only the latest load of a target may fill it (a quick second load, e.g. a chart mode
+  // switch, must not be overwritten by the slower first answer).
+  const run = (sectionRuns.get(target) || 0) + 1;
+  sectionRuns.set(target, run);
   target.replaceChildren(loading());
   try {
     const data = await load();
+    if (sectionRuns.get(target) !== run) return;
     const out = render(data);
     target.replaceChildren(...(Array.isArray(out) ? out : [out]).filter((n) => n));  // null would render as text
   } catch (err) {
+    if (sectionRuns.get(target) !== run) return;
     target.replaceChildren(failure(err, () => section(target, load, render)));
   }
 }
+
+/** @type {WeakMap<HTMLElement, number>} */
+const sectionRuns = new WeakMap();
 
 // ------------------------------------------------------------------ small components
 

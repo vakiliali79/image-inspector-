@@ -108,11 +108,11 @@ export function render(el, params, nav) {
       ? h('div', { class: 'list' }, d.records.map((/** @type {any} */ r) => recordSummary(r, nav)))
       : h('p', { text: 'هیچ رسید، تراکنش، کارت یا حسابی شناسایی نشد.' })));
     out.push(card('مصرف و هزینهٔ برآوردی', (d.usage || []).length
-      ? h('table', { class: 'table' }, h('thead', null, h('tr', null, ...['مرحله', 'تلاش', 'ورودی', 'خروجی', 'کل', 'هزینهٔ برآوردی'].map((t) => h('th', { scope: 'col', text: t })))),
+      ? h('div', { class: 'table-wrap', role: 'region', tabindex: '0', 'aria-label': 'جدول مصرف و هزینه' }, h('table', { class: 'table' }, h('thead', null, h('tr', null, ...['مرحله', 'تلاش', 'ورودی', 'خروجی', 'کل', 'هزینهٔ برآوردی'].map((t) => h('th', { scope: 'col', text: t })))),
         h('tbody', null, d.usage.map((/** @type {any} */ u) => h('tr', null,
           h('td', { text: u.pass === 1 ? 'استخراج اولیه' : 'بازبینی و اصلاح' }), h('td', { dir: 'ltr', text: num(u.attempt) }),
           h('td', { dir: 'ltr', text: u.usage_available ? num(u.input_tokens) : 'نامشخص' }), h('td', { dir: 'ltr', text: u.usage_available ? num(u.output_tokens) : 'نامشخص' }),
-          h('td', { dir: 'ltr', text: u.usage_available ? num(u.total_tokens) : 'نامشخص' }), h('td', { dir: 'ltr', text: usd(u.estimated_cost_usd) })))))
+          h('td', { dir: 'ltr', text: u.usage_available ? num(u.total_tokens) : 'نامشخص' }), h('td', { dir: 'ltr', text: usd(u.estimated_cost_usd) }))))))
       : h('p', { class: 'muted', text: 'مصرفی ثبت نشده است.' })));
     const audit = h('div', null);
     out.push(card('سابقهٔ تغییرات', audit));

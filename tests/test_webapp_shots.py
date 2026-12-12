@@ -13,7 +13,16 @@ import pytest
 import pytest_asyncio
 from playwright.async_api import Browser, Page, async_playwright
 
-from tests.webapp_support import DARK, LIGHT, SCREENS, MockApi, launch_url, open_screen, ready
+from tests.webapp_support import (
+    DARK,
+    LIGHT,
+    SCREENS,
+    MockApi,
+    launch_url,
+    long_image_details,
+    open_screen,
+    ready,
+)
 
 SHOTS = os.environ.get("WEBAPP_SCREENSHOTS")
 pytestmark = [
@@ -32,9 +41,13 @@ async def browser() -> AsyncIterator[Browser]:
             await b.close()
 
 
-async def _page(browser: Browser, theme: dict[str, str], mock: MockApi, *, init: str = "") -> Page:
+async def _page(
+    browser: Browser, theme: dict[str, str], mock: MockApi, *, init: str = "", width: int = 390
+) -> Page:
     context = await browser.new_context(
-        viewport={"width": 390, "height": 844}, locale="fa-IR", device_scale_factor=2
+        viewport={"width": width, "height": 844 if width >= 390 else 760},
+        locale="fa-IR",
+        device_scale_factor=2,
     )
     page = await context.new_page()
     await page.add_init_script(
@@ -89,4 +102,33 @@ async def test_toast_and_fallback_screenshots(browser: Browser) -> None:
     await page.context.close()
     page = await _page(browser, LIGHT, MockApi(), init="CSS.supports = () => false;")
     await _shot(page, "state-light-fallback-dashboard")
+    await page.context.close()
+
+
+async def test_layout_fix_screenshots(browser: Browser) -> None:
+    """The screens fixed after the Android recording, on a narrow (360 px) phone: image
+    details with long values (top and at the usage table), the dashboard scrolled to its
+    end above the tab bar, and history's card-shaped loading placeholders."""
+    mock = MockApi()
+    long_image_details(mock)
+    page = await _page(browser, DARK, mock, width=360)
+    await page.locator("#view .chart").wait_for()
+    await page.evaluate("scrollTo(0, document.documentElement.scrollHeight)")
+    await _shot(page, "fix-dashboard-end")
+    mock.modes[SCREENS["history"][0]] = "hang"
+    await open_screen(page, "history")
+    await page.locator("#view .skeleton.items").wait_for()
+    await _shot(page, "fix-history-loading")
+    del mock.modes[SCREENS["history"][0]]
+    await mock._api(mock.hanging.pop(), "GET", "/images", "")
+    await page.locator("#view .results .item").first.wait_for()
+    await _shot(page, "fix-history-loaded")
+    await page.locator("#view .results .item").first.click()
+    await page.locator("#view .zoom-img").wait_for()
+    await page.evaluate("document.querySelector('#view .card').scrollIntoView()")
+    await _shot(page, "fix-image-text")
+    await page.evaluate(
+        "document.querySelector('#view .table-wrap').scrollIntoView({block: 'center'})"
+    )
+    await _shot(page, "fix-image-table")
     await page.context.close()

@@ -110,6 +110,33 @@ function applyInsets(inset, prefix) {
   }
 }
 
+/** Keep the page's bottom padding equal to the tab bar's real height. @param {HTMLElement} bar */
+function trackTabBar(bar) {
+  new ResizeObserver(() => {
+    if (bar.offsetHeight) document.documentElement.style.setProperty('--tabs-h', `${Math.ceil(bar.offsetHeight)}px`);
+  }).observe(bar);
+}
+
+/** @type {number} last stable visible height Telegram reported (0: none) */
+let visibleHeight = 0;
+
+/**
+ * Telegram's sheet can cover the bottom of the WebView (before it is expanded, or on some
+ * Android clients): lift the tab bar and the page's end above it, as Telegram advises for
+ * bottom-pinned elements (viewportStableHeight).
+ * @param {any} [d] viewport_changed data
+ */
+function applyViewport(d) {
+  if (d) {
+    const height = Number(d.height);
+    if (!Number.isFinite(height) || height <= 0 || d.is_state_stable === false) return;
+    visibleHeight = height;
+  }
+  if (!visibleHeight) return;
+  const gap = Math.min(Math.max(0, innerHeight - visibleHeight), innerHeight / 2);
+  document.documentElement.style.setProperty('--vp-gap', `${Math.round(gap)}px`);
+}
+
 function lowPower() {
   const nav = /** @type {any} */ (navigator);
   const weak = (nav.hardwareConcurrency && nav.hardwareConcurrency <= 4) || (nav.deviceMemory && nav.deviceMemory <= 2);
@@ -237,10 +264,13 @@ function init() {
   tg.on('theme_changed', (d) => applyTheme((d && d.theme_params) || {}));
   tg.on('safe_area_changed', (d) => applyInsets(d, 'tg-safe'));
   tg.on('content_safe_area_changed', (d) => applyInsets(d, 'tg-content'));
+  tg.on('viewport_changed', applyViewport);
+  addEventListener('resize', () => applyViewport());
   tg.on('back_button_pressed', () => nav.back());
   addEventListener('keydown', (e) => { if (e.key === 'Escape') nav.back(); });
   const app = /** @type {HTMLElement} */ (document.getElementById('app'));
   app.replaceChildren(h('div', { class: 'scene', 'aria-hidden': 'true' }), h('main', { id: 'view', class: 'view' }), tabBar());
+  trackTabBar(/** @type {HTMLElement} */ (document.getElementById('tabs')));
   tg.ready();
   setInitData(tg.initData);
   boot();

@@ -97,6 +97,8 @@ export function render(el, params, nav) {
   /** @type {string|null} */
   let cursor = null;
   let busy = false;
+  // Bumped by every reload: an answer for older filters (or a page of them) is dropped.
+  let run = 0;
 
   const open = (/** @type {string} */ id) => nav.go('image', { id });
   const draw = () => {
@@ -110,15 +112,17 @@ export function render(el, params, nav) {
   async function more() {
     if (busy || !cursor) return;
     busy = true;
+    const mine = run;
     try {
       const page = await fetchPage();
+      if (mine !== run) return;
       items = items.concat(page.items);
       cursor = page.next_cursor;
       draw();
     } catch (err) {
-      results.append(failure(err, () => { more(); }));
+      if (mine === run) results.append(failure(err, () => { more(); }));
     } finally {
-      busy = false;
+      if (mine === run) busy = false;  // a reload already cleared it for the new filters
     }
   }
   async function reload() {
@@ -126,14 +130,18 @@ export function render(el, params, nav) {
     params.filters = { ...f };
     cursor = null;
     items = [];
-    results.replaceChildren(skeleton(5));
+    busy = false;
+    const mine = ++run;
+    // Card-shaped placeholders: about one screen of them, as tall as the cards they stand for.
+    results.replaceChildren(skeleton(3, 'items'));
     try {
       const page = await fetchPage();
+      if (mine !== run) return;
       items = page.items;
       cursor = page.next_cursor;
       draw();
     } catch (err) {
-      results.replaceChildren(failure(err, reload));
+      if (mine === run) results.replaceChildren(failure(err, reload));
     }
   }
   reload();

@@ -75,6 +75,7 @@ class MockApi:
     tokens_issued: int = 0
     hanging: list[Route] = field(default_factory=list)
     foreign: list[str] = field(default_factory=list)
+    image: bytes | None = None  # the full image (default: the small PNG)
 
     async def handle(self, route: Route) -> None:
         request = route.request
@@ -129,7 +130,8 @@ class MockApi:
             await self._json(route, mode[0], {"error": mode[1]})
             return
         if pattern.endswith(("/thumb", "/image")):
-            await route.fulfill(status=200, body=png(), headers={"Content-Type": "image/png"})
+            body = self.image if self.image and pattern.endswith("/image") else png()
+            await route.fulfill(status=200, body=body, headers={"Content-Type": "image/png"})
             return
         if method != "GET":
             await self._json(route, 200, self._write_answer(pattern))
@@ -202,3 +204,52 @@ async def settle(page: Page, check: Callable[[], Any] | None = None) -> None:
     await asyncio.sleep(0)
     if check is not None:
         await check()
+
+
+def long_image_details(mock: MockApi) -> None:
+    """Image details as the Android recording showed them: a tall phone-screenshot receipt,
+    long Persian lines, unbroken IBAN and tracking numbers, JSON in "uncertain", every
+    quality chip, and two usage rows (synthetic values only)."""
+    d = mock.data["/images/{id}"]
+    text = (
+        "\u062f\u0631 \u0627\u06cc\u0646 \u062a\u0635\u0648\u06cc\u0631"
+        " \u0627\u0637\u0644\u0627\u0639\u0627\u062a \u0632\u06cc\u0631"
+        " \u062e\u0648\u0627\u0646\u062f\u0647 \u0634\u062f:\n"
+        "\u0634\u0628\u0627: IR290190000000215335461003\n"
+        "\u0645\u0628\u0644\u063a: 100,000,000\n"
+        "\u0634\u0645\u0627\u0631\u0647 \u067e\u06cc\u06af\u06cc\u0631\u06cc:"
+        " 140503132026532620563602736360140503132026\n"
+        "https://bank.invalid/transfer/receipt/averylongpathsegmentwithoutanybreaks1234567890\n"
+    )
+    d["section1"]["raw_text"] = text
+    d["section2"]["corrected_text"] = text
+    d["section2"]["corrections"] = [
+        {"original": "IR29019000000021533546100300000", "corrected": "IR290190000000215335461003",
+         "reason": "\u0627\u0635\u0644\u0627\u062d \u0631\u0642\u0645 \u0634\u0628\u0627"},
+    ]  # fmt: skip
+    d["section2"]["uncertain"] = [
+        "140503132026532620563602736360140503132026",
+        {"field": "tracking", "value": "1405031320265326205636027363601405"},
+    ]
+    d["section2"]["suspicious_numbers"] = [
+        {"value": "140503132026532620563602736360140503", "reason": "checksum_mismatch"}
+    ]
+    d["quality"]["issues"] = [
+        "blurry",
+        "lighting_or_glare",
+        "cropped_or_incomplete",
+        "low_resolution",
+    ]
+    d["usage"] = [
+        {"pass": 1, "attempt": 1, "usage_available": True, "input_tokens": 1830,
+         "output_tokens": 707, "total_tokens": 2537, "estimated_cost_usd": 0.001234},
+        {"pass": 2, "attempt": 2, "usage_available": True, "input_tokens": 1831,
+         "output_tokens": 708, "total_tokens": 2539, "estimated_cost_usd": 0.0012345},
+    ]  # fmt: skip
+    mock.data["/images/{id}/audit"] = {"items": [{
+        "at": "2026-01-01T01:00:00Z", "action": "edit_field",
+        "old_value": "IR290190000000215335461003000", "new_value": "IR290190000000215335461003",
+    }]}  # fmt: skip
+    out = io.BytesIO()
+    Image.new("RGB", (1080, 2400), (30, 33, 40)).save(out, "PNG")
+    mock.image = out.getvalue()

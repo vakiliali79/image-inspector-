@@ -100,6 +100,10 @@
   --tg-content-left: 0px;
   --tg-content-right: 0px;
   --pad-top: calc(max(env(safe-area-inset-top, 0px), var(--tg-safe-top)) + var(--tg-content-top));
+  /* Measured by main.js: the tab bar's real height (text zoom, badge) and the part of the
+     WebView that Telegram's sheet still covers (viewport_changed). */
+  --tabs-h: 68px;
+  --vp-gap: 0px;
   --pad-bottom: calc(max(env(safe-area-inset-bottom, 0px), var(--tg-safe-bottom)) + var(--tg-content-bottom));
   --pad-left: calc(max(env(safe-area-inset-left, 0px), var(--tg-safe-left)) + var(--tg-content-left));
   --pad-right: calc(max(env(safe-area-inset-right, 0px), var(--tg-safe-right)) + var(--tg-content-right));
@@ -164,6 +168,8 @@ body {
   /* Transparent: the base colour is on html, so the fixed scene (z-index -1) shows. */
   background: transparent;
   -webkit-tap-highlight-color: transparent;
+  /* Guard: nothing may pan the page sideways (clip keeps the sticky top bar working). */
+  overflow-x: clip;
 }
 
 /* The scene: a fixed, static layer of gradients and three aurora light pools. Glass
@@ -240,7 +246,7 @@ small, .small { font-size: var(--fs-xs); }
 /* ================================================================= layout */
 
 .app {
-  padding: calc(var(--pad-top) + var(--s-2)) calc(var(--pad-right) + var(--s-3)) calc(var(--pad-bottom) + 104px) calc(var(--pad-left) + var(--s-3));
+  padding: calc(var(--pad-top) + var(--s-2)) calc(var(--pad-right) + var(--s-3)) calc(var(--pad-bottom) + var(--vp-gap) + var(--s-3) + var(--tabs-h) + var(--s-6)) calc(var(--pad-left) + var(--s-3));
   max-width: 760px;
   margin: 0 auto;
 }
@@ -287,6 +293,9 @@ small, .small { font-size: var(--fs-xs); }
 .filters .filter-grid .field { padding: 0; }
 .sticky { position: sticky; top: calc(var(--pad-top) + 80px); z-index: 5; padding: var(--s-2); border-radius: var(--r-md); }
 .card { padding: var(--s-4); }
+/* Long unbroken values (IBANs, tracking numbers, JSON) wrap inside their card instead of
+   spilling past it on narrow phones. Only breaks where nothing else fits. */
+.card, .item-main { overflow-wrap: anywhere; }
 .card > * + * { margin-top: var(--s-3); }
 .card > summary { cursor: pointer; font-weight: 700; min-height: 44px; display: flex; align-items: center; list-style: none; }
 .card > summary::-webkit-details-marker { display: none; }
@@ -481,6 +490,9 @@ button.stat-link .stat-label { padding-inline-end: 20px; }
 /* Skeleton rows: glass placeholders with a slow light sweep (off with reduced motion). */
 .skeleton { display: flex; flex-direction: column; gap: var(--s-2); }
 .skeleton > div { height: 64px; border-radius: var(--r-md); background: var(--glass-1); border: 1px solid var(--edge); position: relative; overflow: hidden; }
+/* History: the size of an image card (64 px thumbnail, date, category, usage line). */
+.skeleton.items > div { height: 108px; }
+@media (max-width: 359px) { .skeleton.items > div { height: 136px; } }  /* the card's top row wraps */
 .skeleton > div::after {
   content: ''; position: absolute; inset: 0;
   background: linear-gradient(100deg, transparent 20%, rgba(255, 255, 255, 0.35) 50%, transparent 80%);
@@ -504,7 +516,7 @@ button.stat-link .stat-label { padding-inline-end: 20px; }
 .tabs {
   position: fixed; z-index: 20; display: flex; justify-content: space-around; gap: var(--s-1);
   inset-inline: calc(var(--pad-left) + var(--s-3)) calc(var(--pad-right) + var(--s-3));
-  bottom: calc(var(--pad-bottom) + var(--s-3)); padding: 6px; border-radius: var(--r-pill);
+  bottom: calc(var(--pad-bottom) + var(--vp-gap) + var(--s-3)); padding: 6px; border-radius: var(--r-pill);
 }
 .tabs[hidden] { display: none; }
 .tabs button {
@@ -532,7 +544,7 @@ button.stat-link .stat-label { padding-inline-end: 20px; }
 /* Dialog: a bottom sheet on phones, a centred floating card from 560 px. */
 .scrim {
   position: fixed; inset: 0; z-index: 40; display: flex; align-items: flex-end; justify-content: center;
-  padding: var(--s-3) calc(var(--pad-right) + var(--s-3)) calc(var(--pad-bottom) + var(--s-3)) calc(var(--pad-left) + var(--s-3));
+  padding: var(--s-3) calc(var(--pad-right) + var(--s-3)) calc(var(--pad-bottom) + var(--vp-gap) + var(--s-3)) calc(var(--pad-left) + var(--s-3));
   background: var(--scrim);
   -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px);
   animation: fade var(--t-med) var(--ease);
@@ -547,7 +559,7 @@ button.stat-link .stat-label { padding-inline-end: 20px; }
 @keyframes rise { from { transform: translateY(24px); opacity: 0; } }
 
 .toasts {
-  position: fixed; z-index: 50; inset-inline: var(--s-3); bottom: calc(var(--pad-bottom) + 96px);
+  position: fixed; z-index: 50; inset-inline: var(--s-3); bottom: calc(var(--pad-bottom) + var(--vp-gap) + var(--tabs-h) + 28px);
   display: flex; flex-direction: column; align-items: center; gap: var(--s-2); pointer-events: none;
 }
 .toast {

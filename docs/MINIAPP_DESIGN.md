@@ -67,7 +67,7 @@ Every component is a class on plain elements built by `js/ui.js` (no framework).
 | Stat tile | `stat()` → `.stat.glass` | 1 | Label, large tabular number, hint. |
 | Linked stat tile | `linkStat()` → `button.stat.glass.stat-link` | 1 → 2 on hover | Same size and colours as a stat tile; the whole card is one native button. Adds a quiet chevron at the inline end, the shared press scale, a tier-2 hover (through the tier variables, so the solid fallback stays opaque) and a visible focus ring. Used only where a matching screen exists. |
 | Top bar | `.topbar` | 2 | Sticky floating capsule: back button (outside Telegram) and the large title. |
-| Tab bar | `.tabs.glass` | 3 | Floating pill at the bottom with an active "bubble"; badge on Review. |
+| Tab bar | `.tabs.glass` | 3 | Floating pill at the bottom with an active "bubble"; badge on Review. The page's bottom padding follows its measured height (`--tabs-h`) and Telegram's stable viewport (`--vp-gap`). |
 | Segmented control | `segmented()` → `.segmented.glass` | 2 | Pill track, active segment as a lit glass bubble. |
 | Button | `.btn` (`.primary`, `.danger`, `.small`, `.ghost`) | 2 | Glass by default; primary is a luminous accent fill with a highlight. 44 px targets. |
 | Icon button | `.icon-btn` | 2 | 44 × 44, round-rect. |
