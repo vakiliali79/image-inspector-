@@ -146,3 +146,44 @@ To regenerate the screenshots:
   is listed among the owner's checks.
 - The low-power heuristic (≤4 cores) turns blur off on many mid-range phones by design;
   those phones get the solid tiers.
+
+## 3. Step 6: deployment preparation and final review
+
+**Documents.**
+- [../DEPLOYMENT_FA.md](../DEPLOYMENT_FA.md) (new): the owner's exact Persian steps.
+  - Prerequisites.
+  - A: record the commit, copy the data volume read-only, update.
+  - B: `DATA_READ_GID=10020` and a mode check.
+  - C: KMS credential `root:10040 0440`, start the key holder, isolation checks.
+  - D: enabling `STORAGE_ENABLED`, the owner's decision, with the next-day checks.
+  - Also: after a restart; restore; rollback; troubleshooting; limitations.
+- [../DEPLOYMENT.md](../DEPLOYMENT.md): rewritten from "not ready" into the prepared state,
+  with the component and privilege table, a readiness checklist and the activation order.
+- [../RECOVERY.md](../RECOVERY.md), [../OPERATIONS.md](../OPERATIONS.md) and
+  [../OPENBAO_FA.md](../OPENBAO_FA.md): the restore service, the credential move, and
+  stale "P15" references.
+- [../SECURITY_REVIEW.md](../SECURITY_REVIEW.md) §7.
+
+**Backup and restore verification.** The container drill in §1 covered:
+- backup creation;
+- verification (all checks true);
+- point-in-time restore through the `restore` service, with a tombstone re-applied
+  (`tombstones applied: 1 images`) and a purged image staying gone;
+- a reaper pass.
+
+The automated DR drills of P14 (`tests/test_dr_drill.py`, `tests/test_secure_storage.py`)
+also run in every gate. The drill was not repeated after steps 5–6 because those steps change
+no Python or Compose code.
+
+**Final gate.** `make check` on the final commit: see the commit message and the final report.
+Known intermittent test (existing, not a regression):
+`tests/test_container_containment.py::test_bot_kill_in_container_leaves_no_worker_or_helper`
+failed in 1 of 6 runs during step 4, on the baseline and on the new code alike, and passed
+in every full gate since. The `test_log_schemas` tests fail when run alone, on the baseline
+too (they depend on import order). They pass in the full gate.
+
+**Not done (needs the owner's approval):**
+- deploying to the VPS;
+- enabling `STORAGE_ENABLED`;
+- merging into `main`;
+- any release.

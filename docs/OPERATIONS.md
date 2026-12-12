@@ -1,9 +1,10 @@
 # Operations
 
-Final development version (P14, 2026-12-10); first drafted in P7. Nothing here has been
-run against a production system: production refuses to enable storage until a production
-KMS adapter exists (P15), and nothing has been deployed (see
-[DEPLOYMENT.md](DEPLOYMENT.md)). Incident procedures are in [RECOVERY.md](RECOVERY.md); the
+Updated for P15 (2026-12-12); first drafted in P7. Nothing here has been run against the
+owner's server: P15 prepared the production containers (self-hosted OpenBao, key holder,
+restore service) and the activation guide, but nothing has been deployed and storage stays
+disabled until the owner activates it (see [DEPLOYMENT.md](DEPLOYMENT.md) and
+[DEPLOYMENT_FA.md](DEPLOYMENT_FA.md)). Incident procedures are in [RECOVERY.md](RECOVERY.md); the
 security findings in [SECURITY_REVIEW.md](SECURITY_REVIEW.md). Settings are in
 [CONFIGURATION.md](CONFIGURATION.md); the design is
 [phases/CATEGORIZATION_PLAN.md](phases/CATEGORIZATION_PLAN.md) §7–§8.
@@ -145,14 +146,15 @@ answers `503` with `Retry-After`; a bot restart during API use is covered by
 - Every log line is a declared, content-free event (`test_log_schemas.py`); logs never hold
   image content, extracted values, Telegram user IDs or image IDs in paths.
 
-Production monitoring and alert delivery are P15.
+Alert delivery (where these events are sent) is the owner's choice and not set up; until
+then, read the logs as in DEPLOYMENT_FA.md («عیب‌یابی»).
 
 ## 10. Exports
 
 Exports are built in the API's memory (it needs about twice `EXPORT_MAX_BYTES` free during
 a generation), kept as a temporary file until a single download or 10 minutes, and removed
-at restart. The download token is in the URL: the P15 reverse proxy must not log query
-strings.
+at restart. The download token is in the URL: the owner's reverse proxy must not log query
+strings ([DEPLOY_MINIAPP_FA.md](DEPLOY_MINIAPP_FA.md)).
 
 ## 11. Capacity (development measurement)
 
@@ -160,5 +162,5 @@ strings.
 4-vCPU development container (client and server sharing one event loop), 50 concurrent
 clients over 20 users with 25 images each gave 583 requests/s, p95 115 ms, p99 198 ms, all
 `200`, and no foreign ID in any response (`phases/PHASE_14.md` §4). Re-measure on the
-production host in P15.
+owner's server after deployment.
 

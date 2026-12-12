@@ -32,8 +32,10 @@ policy. Nothing from the image or the answer is stored or logged by the bot.
 **Phase 7 (development branch, not accepted, not deployed):** optional encrypted, per-user
 storage of images and pass-1 text with Recently Deleted, purge, delete-all, a deletion
 ledger, expiring encrypted backups and cryptographic erasure through daily KMS key
-versions. It is off unless `STORAGE_ENABLED=true` (test/development only; production
-refuses it until P15) and needs the separate key-holder process. See
+versions. It is off unless `STORAGE_ENABLED=true`. Production also needs the separate key-holder
+container, the self-hosted OpenBao KMS and `DATA_READ_GID` (P15, prepared, not deployed:
+[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md), owner guide
+[docs/DEPLOYMENT_FA.md](docs/DEPLOYMENT_FA.md)). See
 [docs/phases/PHASE_7.md](docs/phases/PHASE_7.md), [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)
 and [docs/OPERATIONS.md](docs/OPERATIONS.md).
 

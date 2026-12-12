@@ -1,10 +1,12 @@
 # Disaster recovery runbook
 
-Status: complete for the development and test profiles (P14). **Not exercised on any
-production system**: production storage is refused until a production KMS adapter and a
-real off-site target exist (P15). Procedures for the production host, its monitoring and the
-quarterly drill are P15. Background: [OPERATIONS.md](OPERATIONS.md) §2–§6,
-[phases/CATEGORIZATION_PLAN.md](phases/CATEGORIZATION_PLAN.md) §7–§8.
+Status: complete for the development and test profiles (P14), and as Compose services for
+production (P15: `restore` profile, container drill PASS, [phases/PHASE_15.md](phases/PHASE_15.md)
+§1). **Not exercised on the owner's server.** The production KMS is the self-hosted OpenBao,
+and no off-site target is configured, so total server loss is not recoverable (finding F-1;
+owner decision). Background: [OPERATIONS.md](OPERATIONS.md) §2–§6,
+[phases/CATEGORIZATION_PLAN.md](phases/CATEGORIZATION_PLAN.md) §7–§8. The owner's exact
+commands are in [DEPLOYMENT_FA.md](DEPLOYMENT_FA.md) («بازیابی از پشتیبان»).
 
 ## 1. What can be recovered, and what cannot
 
@@ -38,9 +40,8 @@ swapping it in.
 
 ## 3. Triage
 
-1. Stop the bot and the API processes (the compose file defines only the bot service so
-   far; the key-holder and API containers are P15). Leave the key holder running if its
-   host is healthy.
+1. Stop the bot and the API (`docker compose stop bot api`). Leave OpenBao running and
+   unsealed; stop the key holder only for a restore (§4.2).
 2. Decide what is lost, using §1. Do **not** delete `ledger_head`, edit the database, or start
    the bot with a fresh ledger.
 3. Record the incident time and what is lost (no content, no user IDs).
@@ -62,6 +63,10 @@ access, then restart the key holder.
    newest off-site object.
 4. Run one of:
    ```bash
+   # Compose (production): bot, API and key holder stopped, OpenBao unsealed
+   docker compose --profile storage stop bot api keyholder
+   docker compose --profile restore run --rm restore --set /app/backup/sets/NAME.iibk
+   # Without Compose (development, test)
    python -m image_inspector.storage.restore --set PATH
    python -m image_inspector.storage.restore --offsite NAME
    ```

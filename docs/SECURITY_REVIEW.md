@@ -202,3 +202,31 @@ reader in another user ID), `tests/test_compose_storage.py`, `tests/test_profile
 | S-3 | Low | Whether the key holder's key pages are locked depends on Docker's default memlock limit (the sandbox allowed it: `locked: true`); raising the limit was not possible in the sandbox, so compose.yaml sets none. | Visible in the `keyholder_started` event (`locked`). |
 | S-4 | Low | The same-user check uses the socket peer's user ID, so it detects a misconfiguration (the key holder started as 10001), not a hostile root. | Accepted (a host root is out of scope, THREAT_MODEL). |
 | S-5 | Low | The OpenBao token file must be `root:10040 0440` on the host; Compose bind-mounts file secrets with the host's owner and mode. | Guide step with a check command. |
+
+## 7. P15 steps 5–6: Mini App redesign and deployment preparation (2026-12-12)
+
+**Mini App.** The redesign changes only CSS, the UI helpers and the theme handling.
+- No dependency was added.
+- The CSP is unchanged (`style-src 'self'`; styles set through CSSOM only).
+- No inline script was added.
+- The token handling, the API calls and the authentication flow did not change.
+
+Telegram theme colours are validated as hex before use. A theme's `button_color` becomes the
+button colour only when its contrast with the button text is at least 4.5:1; otherwise it
+only tints decorative light. The screenshots in `phases/phase15/screens/` show synthetic data
+only (test receipt, masked card); no token, key or real user data appears in them.
+
+**Deployment guide.** [DEPLOYMENT_FA.md](DEPLOYMENT_FA.md):
+- keeps unseal shares and the root token off the server (as OPENBAO_FA.md);
+- moves the KMS credential to `root:10040 0440` (S-5) with a check command;
+- never deletes a volume, and backs the data up read-only before any change;
+- keeps `STORAGE_ENABLED` as a separate, final owner decision with a rollback for each step.
+
+The commands that read file modes and copy the volume were run against a scratch volume in
+the sandbox. The full sequence has not been run on the owner's server.
+
+No new finding. The open items are unchanged:
+- F-1, total server loss (owner decision);
+- F-2, image scan on the target host;
+- S-1 to S-5 above;
+- real-Telegram checks of the Mini App.

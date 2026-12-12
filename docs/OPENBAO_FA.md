@@ -155,6 +155,9 @@
 
    (اگر با کاربر root کار می‌کنید، `sudo` لازم نیست.)
 
+   در گام 4، مالک `secrets/kms_credential` به `root:10040` و مجوزش به `0440` تغییر می‌کند تا فقط
+   key holder و ابزار بازیابی آن را بخوانند ([DEPLOYMENT_FA.md](DEPLOYMENT_FA.md)، مرحلهٔ ج).
+
 9. اجرای reaper:
 
    ```bash
@@ -191,7 +194,7 @@ docker compose --profile kms exec openbao bao operator unseal
 docker compose --profile kms exec openbao bao operator unseal
 ```
 
-(بعد از گام 4، تا باز شدن مهر، ذخیره‌سازی در حالت نگه‌داری می‌ماند؛ جزئیات در راهنمای گام 4.)
+(بعد از گام 4، تا باز شدن مهر، ذخیره‌سازی در حالت نگه‌داری می‌ماند؛ جزئیات در [DEPLOYMENT_FA.md](DEPLOYMENT_FA.md).)
 
 ## تمدید توکن‌ها
 
