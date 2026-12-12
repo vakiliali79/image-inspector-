@@ -187,3 +187,51 @@ too (they depend on import order). They pass in the full gate.
 - enabling `STORAGE_ENABLED`;
 - merging into `main`;
 - any release.
+
+## 4. UI fix: dashboard cards open their screens
+
+This is a Mini App bug fix, not a new phase. No backend API, schema, storage, KMS, key
+holder, authentication or deployment file changed.
+
+**Card to destination.** Navigation goes through the shell's screen stack (`nav.go`), with no
+reload. Back works three ways: the top-bar button outside Telegram, Escape, and Telegram's
+BackButton.
+
+"30-day window" below means `from` is set to UTC today − 29 days. That is the same window
+as the API's `range=30d`, which the dashboard counts use.
+
+| Card | Destination | Context carried |
+|---|---|---|
+| تصویرهای ارسالی | History (`history`) | `from` = the 30-day window |
+| خطای فنی | Processing queue (`queue`) | state filter «ناموفق» (`failed`), the same target as the records screen's «پردازش‌های ناموفق» link |
+| رسیدها / تراکنش‌ها / کارت‌ها / حساب‌ها و شباها | Financial records (`records`) | kind tab (`receipt` / `transaction` / `card` / `account`) and `from` = the 30-day window |
+| نیازمند بازبینی | Review queue (`review`) | none (the queue lists only items that need review) |
+| توکن ورودی / خروجی, کل توکن‌ها, هزینهٔ برآوردی | Usage and cost (`usage`) | none |
+| فضای مصرف‌شده | Storage and settings (`settings`) | none |
+| پردازش موفق, کیفیت پایین یا ناخوانا, میانگین زمان پردازش | not clickable | No screen lists exactly these: the queue has no "done" filter, history and review have no quality filter, and the average has no detail screen. |
+
+The dashboard has no "deleted images" card, so Recently Deleted stays reachable from More
+and from Settings.
+
+**Other details.**
+- Each click builds fresh parameters, because screens write their filter state back into
+  them. Clicking a card again therefore never inherits filters changed on an earlier visit.
+- Found by the new tests: on back, the shell restored the scroll position before the
+  screen's data had loaded, so the page was still short and the dashboard jumped to the top.
+  `restoreScroll` now keeps trying while the page grows. It stops when the position is
+  reached, when the user scrolls, touches or types, or after 3 s.
+
+**Tests.** `tests/test_webapp_dashboard_nav.py`, 21 tests:
+- every linked card reaches its screen, with the expected API query;
+- back returns to the dashboard without a reload;
+- the filter controls show the carried context;
+- repeated clicks and a fast double tap;
+- plain cards stay non-interactive;
+- Enter and Space;
+- accessible names, and no nested controls;
+- Telegram BackButton events;
+- scrolling over cards does not navigate, and the scroll position is restored;
+- RTL and no horizontal overflow at 320, 360 and 390 px, with linked and plain cards the
+  same size and colour.
+
+The dashboard screenshots in `phase15/screens/` were regenerated.

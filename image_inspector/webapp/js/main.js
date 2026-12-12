@@ -146,8 +146,44 @@ function draw() {
     const on = /** @type {HTMLElement} */ (b).dataset.tab === stack[0].name;
     b.setAttribute('aria-current', on ? 'page' : 'false');
   }
-  scrollTo(0, top.scroll || 0);
+  restoreScroll(top.scroll || 0);
   heading.focus({ preventScroll: true });
+}
+
+/** @type {(() => void)|undefined} */
+let stopRestore;
+
+/**
+ * Return to a saved scroll position. Screens load their content asynchronously, so the page
+ * may still be too short right after drawing: keep trying while it grows, until the
+ * position is reached, the user scrolls or touches, or 3 s pass.
+ * @param {number} y
+ */
+function restoreScroll(y) {
+  if (stopRestore) stopRestore();
+  scrollTo(0, y);
+  if (y <= 0 || Math.abs(scrollY - y) <= 1) return;
+  const root = document.documentElement;
+  const observer = new ResizeObserver(() => {
+    scrollTo(0, y);
+    if (Math.abs(scrollY - y) <= 1) stop();
+  });
+  const timer = setTimeout(() => stop(), 3000);
+  const opts = { passive: true, once: true };
+  const stop = () => {
+    observer.disconnect();
+    clearTimeout(timer);
+    removeEventListener('wheel', stop);
+    removeEventListener('touchstart', stop);
+    removeEventListener('keydown', stop);
+    stopRestore = undefined;
+  };
+  addEventListener('wheel', stop, opts);
+  addEventListener('touchstart', stop, opts);
+  addEventListener('keydown', stop, opts);
+  observer.observe(root);
+  observer.observe(view());
+  stopRestore = stop;
 }
 
 /** @type {Nav} */

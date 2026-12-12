@@ -192,6 +192,20 @@ export function stat(label, value, hint) {
     h('strong', { class: 'stat-value', dir: 'ltr', text: value }), hint ? h('small', { text: hint }) : null);
 }
 
+/**
+ * A stat card that opens a related screen: the whole card is one native button (Enter and
+ * Space work; a tap that turns into a scroll does not fire). The accessible name says the
+ * value and where it leads; the chevron is decorative.
+ * @param {string} label @param {string} value @param {string|undefined} hint
+ * @param {string} dest where it leads, for the accessible name @param {() => void} open
+ */
+export function linkStat(label, value, hint, dest, open) {
+  return h('button', { type: 'button', class: 'stat glass stat-link', 'aria-label': `${label}: ${value}${hint ? `، ${hint}` : ''}. ${dest}`, onclick: open },
+    h('span', { class: 'stat-label', text: label }),
+    h('strong', { class: 'stat-value', dir: 'ltr', text: value }), hint ? h('small', { text: hint }) : null,
+    h('span', { class: 'stat-go', 'aria-hidden': 'true' }, icon('back')));
+}
+
 /** @param {string} text @param {'good'|'bad'|'info'} [tone] */
 export function toast(text, tone = 'info') {
   const root = document.getElementById('toasts');

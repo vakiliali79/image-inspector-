@@ -371,6 +371,8 @@ button.item:active { transform: scale(0.985); }
   .btn.primary:hover:not(:disabled) { filter: brightness(1.07); }
   .btn.danger:hover:not(:disabled) { background-color: #c42a1e; }
   button.item:hover { background-color: var(--glass-2); }
+  button.stat-link:hover { --g: var(--glass-2); --g-solid: var(--solid-2); --g-shadow: var(--shadow-2); }
+  button.stat-link:hover .stat-go { opacity: 1; }
 }
 
 .icon-btn {
@@ -427,6 +429,18 @@ legend { padding: 0 var(--s-2); font-weight: 700; }
 .stat-label { color: var(--muted); font-size: var(--fs-sm); font-weight: 600; }
 .stat-value { font-size: var(--fs-num); font-weight: 800; text-align: start; letter-spacing: -0.01em; }
 .stat small { color: var(--muted); }
+/* Clickable stat (dashboard): same card, plus a quiet chevron and the shared press, hover
+   and focus feedback. No size or colour change at rest. */
+button.stat-link {
+  position: relative; width: 100%; color: inherit; font: inherit; text-align: start; cursor: pointer;
+  touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+  transition: transform var(--t-fast) var(--ease), background-color var(--t-med) var(--ease), box-shadow var(--t-med) var(--ease);
+}
+button.stat-link:active { transform: scale(var(--press-scale)); }
+button.stat-link:focus-visible { outline: 3px solid var(--text); outline-offset: 2px; }
+.stat-go { position: absolute; inset-inline-end: var(--s-3); inset-block-start: var(--s-3); display: inline-flex; color: var(--muted); opacity: 0.6; transform: scaleX(-1); transition: opacity var(--t-med) var(--ease); }
+.stat-go .icon { width: 16px; height: 16px; }
+button.stat-link .stat-label { padding-inline-end: 20px; }
 .stat.wide { grid-column: 1 / -1; min-height: 0; }
 .stat.wide .meter { margin-top: var(--s-2); }
 
